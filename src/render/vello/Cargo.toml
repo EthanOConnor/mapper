@@ -14,4 +14,4 @@ cxx = "1.0.199"
 flume = { version = "0.12.0", default-features = false, features = ["select"] }
 pollster = "1.0.1"
 raw-window-handle = "0.6.2"
-vello = "0.9.0"
+vello = "0.10.0"
