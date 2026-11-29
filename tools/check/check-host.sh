@@ -30,6 +30,10 @@ run)
     # Lower priority: these machines also run rating-pool, GPU and household jobs.
     export CMAKE_BUILD_PARALLEL_LEVEL=${CHECK_JOBS:-$(( cores / 2 ))}
     run_tests=(ctest --preset "$preset" --output-on-failure --parallel "${CHECK_JOBS:-4}")
+    # Qt print support asks CUPS for the default printer; on a host whose CUPS
+    # client config points at an unreachable server, that blocks for minutes in
+    # connect(). The tests need no printer: fail fast, as on CI runners.
+    [[ "$platform" == linux ]] && export CUPS_SERVER=/nonexistent/mapper-check-cups.sock
     [[ "$platform" == linux ]] && run_tests=(xvfb-run --auto-servernum "${run_tests[@]}")
     if [[ "$platform" == macos ]] && ioreg -l -w0 2>/dev/null | grep -q '"CGSSessionScreenIsLocked"=Yes'; then
       # macOS never presents windows on a locked console. Skip only the tests

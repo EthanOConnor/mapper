@@ -81,6 +81,10 @@ Traps found while setting these up:
   `download.osgeo.org` returning 502 for GEOS). Copy the archive from another
   host's `vcpkg/downloads/` (same baseline; vcpkg verifies the SHA-512) and
   rerun.
+- **CUPS hangs:** Qt print support asks CUPS for the default printer. On a host
+  whose CUPS client points at an unreachable server, that blocks every printing
+  test for minutes. `check-host.sh` points `CUPS_SERVER` at a missing socket on
+  Linux hosts.
 - **Locked macOS console:** a locked screen never presents windows, so the
   three tests that need a visible window time out. On a locked macOS host,
   `check-host.sh` sets `MAPPER_TEST_SKIP_ONSCREEN=1`, those tests skip, and the
