@@ -2,7 +2,7 @@
 
 Mapper uses one CMake build on Linux, macOS, Windows, Android, and iOS. Ninja
 drives the desktop and Android builds; iOS uses CMake's Xcode generator and the
-official Qt iOS toolchain. The project baseline is CMake 4.4.2, Ninja 1.13.2,
+official Qt iOS toolchain. The project baseline is CMake 4.4.2 or newer (CI pins 4.4.5), Ninja 1.13.2,
 a C++23 compiler, and Qt 6.10.3 for desktop and Android. The validated iOS
 baseline is the official Qt 6.11.1 kit. The same checked-in presets drive local
 and hosted builds.
@@ -79,16 +79,33 @@ cmake --build --preset dev-macos-vcpkg
 ctest --preset dev-macos-vcpkg
 ```
 
-CMake 4.4's generated `test_prep/<test-name>` targets are enabled by the base
-preset. They build the executable and explicit dependencies for one test
-without requiring a full build, for example:
+The same configure, build and test sequence is one command as a workflow
+preset: `check-macos-vcpkg`, `check-linux-vcpkg` and `check-windows-vcpkg`
+(managed dependencies), or `check-macos`, `check-linux` and `check-windows`
+(system dependencies, for example Homebrew via `CMAKE_PREFIX_PATH`):
+
+```sh
+cmake --workflow --preset check-macos-vcpkg
+```
+
+The managed macOS preset uses the release-only `arm64-osx-release` triplet,
+like CI: a Debug Mapper links fine against release-built dependencies, and
+vcpkg builds each dependency once instead of twice.
+
+With the Ninja generator (all macOS and Linux presets), CMake 4.4's generated
+`test_prep/<test-name>` targets are enabled by the base preset. They build the
+executable and explicit dependencies for one test without requiring a full
+build, for example:
 
 ```sh
 cmake --build --preset dev-macos-vcpkg --target test_prep/vello_renderer_t
 ctest --preset dev-macos-vcpkg -R '^vello_renderer_t$'
 ```
 
-The corresponding presets are `dev-linux-vcpkg` and `dev-windows-vcpkg`.
+The corresponding presets are `dev-linux-vcpkg` and `dev-windows-vcpkg`. The
+Windows presets use the Visual Studio generator, which does not generate
+`test_prep` targets; build the test target itself instead, for example
+`cmake --build --preset dev-windows-vcpkg --target vello_renderer_t`.
 Release/package configurations are the `ci-linux`, `ci-macos`, and `ci-windows`
 presets. For example:
 

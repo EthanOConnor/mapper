@@ -19,15 +19,7 @@ if(ANDROID OR IOS)
 endif()
 
 if(APPLE)
-	set_target_properties(Mapper PROPERTIES
-		MACOSX_BUNDLE_BUNDLE_NAME "Mapper"
-		MACOSX_BUNDLE_BUNDLE_VERSION "${Mapper_VERSION}"
-		MACOSX_BUNDLE_COPYRIGHT "${Mapper_COPYRIGHT}"
-		MACOSX_BUNDLE_GUI_IDENTIFIER "org.openorienteering.mapper"
-		MACOSX_BUNDLE_ICON_FILE "Mapper.icns"
-		MACOSX_BUNDLE_INFO_STRING "OpenOrienteering Mapper ${Mapper_VERSION_DISPLAY}"
-		MACOSX_BUNDLE_SHORT_VERSION_STRING "${Mapper_VERSION}"
-	)
+	# Bundle properties live with the target in src/CMakeLists.txt.
 	install(
 		FILES "${PROJECT_SOURCE_DIR}/images/mapper-icon/Mapper.icns"
 		DESTINATION "${MAPPER_DATA_DESTINATION}"
