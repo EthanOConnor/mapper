@@ -83,6 +83,11 @@ check_local_mac() {
   (cd "$wt" && "$cmake_bin" --preset dev-macos -B "$build_dir" \
     -DCMAKE_PREFIX_PATH="/opt/homebrew/opt/qt;/opt/homebrew/opt/icu4c;/opt/homebrew") || return 1
   "$cmake_bin" --build "$build_dir" || return 1
+  # A locked screen never presents windows (cf. check-host.sh).
+  if [[ "$(ioreg -l -w0 2>/dev/null)" == *'"CGSSessionScreenIsLocked"=Yes'* ]]; then
+    export MAPPER_TEST_SKIP_ONSCREEN=1
+    echo "check-host: on-screen tests skipped: the console screen is locked"
+  fi
   "$ctest_bin" --test-dir "$build_dir" --output-on-failure -j"$(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || echo 6)" || return 1
   # The suite must not modify tracked files (cf. symbol_set_t).
   if [[ -n "$(git -C "$wt" status --porcelain --untracked-files=no)" ]]; then
