@@ -39,7 +39,10 @@ windows   windows   winbox-wsl                             /mnt/d/oom-check
 ```
 
 - `local` builds the `dev-macos` preset (Homebrew Qt) in a dedicated detached
-  worktree.
+  worktree. A full build and test run makes the Mac it runs on sluggish. Leave
+  `local` out (comment the line) on a Mac someone is working at, and let a
+  spare Mac (`mac-ci` above) cover macOS. That's how ours is set up: the M1
+  checks macOS and the M3 stays free for interactive work.
 - Remote `linux` and `macos` hosts build the `ci-linux` / `ci-macos` presets:
   Qt from the Qt installer plus vcpkg, as in CI.
 - `windows` builds `ci-windows` natively. It reaches the Windows side through
