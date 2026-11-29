@@ -34,6 +34,7 @@
 #include <QFile>
 #include <QFileDevice>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QFlags>
 #include <QIODevice>
 #include <QLatin1Char>
@@ -688,7 +689,14 @@ void saveIfDifferent(const QString& path, Map* map, MapView* view = nullptr)
 	buffer.close();
 	QVERIFY(exporter.warnings().empty());
 	
-	if (new_data != existing_data)
+	// Objects which this tool creates get fresh random UUIDs on every run.
+	// Keep the existing file when nothing but such UUIDs would change, so
+	// that running the tests leaves the source tree unchanged.
+	auto without_uuids = [](const QByteArray& data) {
+		static const QRegularExpression uuid_attribute(QStringLiteral(" uuid=\"[0-9a-f-]{36}\""));
+		return QString::fromUtf8(data).remove(uuid_attribute);
+	};
+	if (new_data != existing_data && without_uuids(new_data) != without_uuids(existing_data))
 	{
 		QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
 		file.write(new_data);
