@@ -834,7 +834,7 @@ jobs:
           grep -Fx 'base/manifest/AndroidManifest.xml' "$aab_entries"
           grep -Fx 'base/dex/classes.dex' "$aab_entries"
           grep -Fx 'base/lib/arm64-v8a/libMapper_arm64-v8a.so' "$aab_entries"
-          grep -F "package: name='org.openorienteering.mapper'" "$badging"
+          grep -F "package: name='org.openorienteering.mapper.qt612test'" "$badging"
           grep -Fx "sdkVersion:'28'" "$badging"
           grep -Fx "targetSdkVersion:'36'" "$badging"
           grep -Fx "native-code: 'arm64-v8a'" "$badging"
