@@ -480,6 +480,12 @@ if(WIN32)
 endif()
 
 qt_add_executable(Mapper WIN32 MACOSX_BUNDLE ${Mapper_SRCS})
+# Qt >= 6.11.1 embeds a generated application manifest (Windows 10/11
+# compatibility, long-path awareness) in Windows executables; without an
+# identifier it names the assembly com.yourcompany.<target>. Older Qt ignores
+# the property.
+set_target_properties(Mapper PROPERTIES
+	QT_WINDOWS_APP_PROJECT_IDENTIFIER "org.openorienteering.mapper")
 
 if(APPLE AND NOT IOS)
 	# CMake's default bundle plist has no privacy usage descriptions, and
@@ -715,7 +721,9 @@ if(NOT ANDROID AND NOT IOS)
 		QT_NO_CAST_TO_ASCII
 		QT_USE_QSTRINGBUILDER
 	)
-	set_target_properties(MapperMapRenderer PROPERTIES OUTPUT_NAME "mapper-map-render")
+	set_target_properties(MapperMapRenderer PROPERTIES
+		OUTPUT_NAME "mapper-map-render"
+		QT_WINDOWS_APP_PROJECT_IDENTIFIER "org.openorienteering.mapper.maprender")
 	install(TARGETS MapperMapRenderer RUNTIME DESTINATION "${MAPPER_RUNTIME_DESTINATION}")
 endif()
 

@@ -226,10 +226,20 @@ if(NOT Mapper_MOBILE)
 	list(APPEND mapper_qt_components PrintSupport)
 endif()
 find_package(Qt6 6.10.3 REQUIRED COMPONENTS ${mapper_qt_components})
+# The shared minimum stays at 6.10.3 while Android builds with it (Qt 6.12.1
+# breaks QMenu on Android, QTBUG-152545; fixed in 6.12.2). Raise it, and the
+# REQUIRES below, to 6.12 once Android and iOS have moved; the iOS guard then
+# becomes redundant.
 if(IOS AND Qt6_VERSION VERSION_LESS 6.11.1)
 	message(FATAL_ERROR
 		"The validated iOS foundation requires the official Qt 6.11.1 kit "
 		"or newer.")
+endif()
+if(NOT Mapper_MOBILE AND Qt6_VERSION VERSION_LESS 6.12)
+	message(WARNING
+		"Desktop builds are validated with Qt 6.12 (LTS). Qt ${Qt6_VERSION} "
+		"misses security fixes in QtNetwork, QtSvg and QtCore and gets no "
+		"further open-source patches.")
 endif()
 qt_standard_project_setup(REQUIRES 6.10.3)
 
