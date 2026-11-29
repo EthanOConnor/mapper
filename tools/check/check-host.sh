@@ -7,8 +7,8 @@
 # toolchain from the setup-*-host.sh scripts, and the build directories.
 #
 # The commit under test decides its own pins: the Qt version and modules
-# (ci.yml), the vcpkg baseline (vcpkg.json) and the Rust toolchain
-# (rust-toolchain.toml). This script installs a missing Qt version, moves
+# (ci.yml), the vcpkg baseline (vcpkg.json), the Rust toolchain
+# (rust-toolchain.toml) and the CMake version (requirements-build.txt). This script installs a missing Qt version, moves
 # vcpkg to the baseline, and builds in a directory keyed by those pins, so
 # branches with different pins each keep a warm, consistent build tree
 # (CMake and Corrosion cache Qt and Rust paths at configure time).
@@ -41,6 +41,7 @@ qt_modules=$(sed -n 's/^ *modules: *//p' <<<"$ci_yml" | head -1)
 qt_arch=$(awk -v p="ci-$platform" '$0 ~ "preset: "p"$" {f=1} f && /qt-arch:/ {print $2; exit}' <<<"$ci_yml")
 baseline=$(pin vcpkg.json | sed -n 's/.*"builtin-baseline": *"\([0-9a-f]*\)".*/\1/p' | head -1)
 rust_pin=$(pin rust-toolchain.toml | cksum | cut -d' ' -f1)
+cmake_version=$(pin requirements-build.txt | sed -n 's/^cmake==\([0-9.]*\).*/\1/p' | head -1)
 [[ -n "$qt_version" && -n "$qt_arch" && -n "$baseline" ]] \
   || { echo "check-host: could not read pins (qt '$qt_version' arch '$qt_arch' baseline '$baseline')"; exit 1; }
 key=$(printf '%s %s %s %s' "$qt_version" "$qt_arch" "$baseline" "$rust_pin" | cksum | cut -d' ' -f1)
@@ -58,10 +59,14 @@ qt_dir="$dir/Qt/$qt_version/$qt_subdir"
 if [[ ! -d "$qt_dir" ]]; then
   echo "check-host: installing Qt $qt_version $qt_arch"
   case "$platform" in linux) aqt_host=linux ;; macos) aqt_host=mac ;; windows) aqt_host=windows ;; esac
-  if [[ -x "$dir/tools/bin/aqt" ]]; then aqt=("$dir/tools/bin/aqt"); else aqt=(uv tool run --quiet --from aqtinstall aqt); fi
-  # shellcheck disable=SC2086  # modules are words
-  "${aqt[@]}" install-qt "$aqt_host" desktop "$qt_version" "$qt_arch" -m $qt_modules -O "$dir/Qt" </dev/null >/dev/null \
-    || { echo "check-host: Qt installation failed"; exit 1; }
+  # The released aqtinstall may not know the newest Qt yet: fall back to its git head.
+  installed=0
+  for from in aqtinstall git+https://github.com/miurahr/aqtinstall; do
+    # shellcheck disable=SC2086  # modules are words
+    if uv tool run --quiet --from "$from" aqt install-qt "$aqt_host" desktop "$qt_version" "$qt_arch" \
+         -m $qt_modules -O "$dir/Qt" </dev/null >/dev/null; then installed=1; break; fi
+  done
+  ((installed)) || { echo "check-host: Qt installation failed"; exit 1; }
 fi
 
 # Keep the three most recently used build trees of this preset.
@@ -73,16 +78,31 @@ prune_builds() {  # <src dir>
 
 if [[ "$platform" == windows ]]; then
   root_win=$(wslpath -w "$dir") || exit 1
+  cmake_dir="$dir/cmake-$cmake_version"
+  if [[ -n "$cmake_version" && ! -x "$cmake_dir/bin/cmake.exe" ]]; then
+    echo "check-host: installing CMake $cmake_version for Windows"
+    zip="$dir/downloads/cmake-$cmake_version.zip"
+    mkdir -p "$dir/downloads"
+    curl -fsSL -o "$zip" "https://github.com/Kitware/CMake/releases/download/v$cmake_version/cmake-$cmake_version-windows-x86_64.zip" </dev/null \
+      && (cd "$dir" && python3 -m zipfile -e "$zip" . && mv "cmake-$cmake_version-windows-x86_64" "cmake-$cmake_version") \
+      || { echo "check-host: CMake installation failed"; exit 1; }
+  fi
   prune_builds "$dir/src"
   /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -ExecutionPolicy Bypass \
     -File "$root_win\\check-windows.ps1" -Root "$root_win" -Sha "$sha" -Baseline "$baseline" \
-    -QtDir "$(wslpath -w "$qt_dir")" -BuildDir "$build_dir" </dev/null | tr -d '\r'
+    -QtDir "$(wslpath -w "$qt_dir")" -BuildDir "$build_dir" \
+    -CMakeDir "$(wslpath -w "$dir/cmake-$cmake_version")" </dev/null | tr -d '\r'
   exit "${PIPESTATUS[0]}"
 fi
 
 # Linux and macOS.
 [[ -f "$dir/env.sh" ]] && source "$dir/env.sh"  # from setup-*-host.sh
 export CMAKE_PREFIX_PATH="$qt_dir" PATH="$qt_dir/bin:$PATH"
+if [[ -n "$cmake_version" && "$(cmake --version 2>/dev/null | head -1)" != "cmake version $cmake_version" ]]; then
+  echo "check-host: installing CMake $cmake_version"
+  uv pip install --quiet --python "$dir/tools/bin/python" "cmake==$cmake_version" </dev/null \
+    || { echo "check-host: CMake installation failed"; exit 1; }
+fi
 
 vcpkg="${VCPKG_ROOT:-$dir/vcpkg}"
 if [[ "$(cat "$vcpkg/.mapper-baseline" 2>/dev/null)" != "$baseline" ]]; then

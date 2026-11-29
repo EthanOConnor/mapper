@@ -8,7 +8,8 @@ param(
     [Parameter(Mandatory = $true)][string]$Sha,
     [Parameter(Mandatory = $true)][string]$Baseline,
     [Parameter(Mandatory = $true)][string]$QtDir,
-    [Parameter(Mandatory = $true)][string]$BuildDir
+    [Parameter(Mandatory = $true)][string]$BuildDir,
+    [string]$CMakeDir = ''
 )
 $ErrorActionPreference = 'Continue'
 $src = Join-Path $Root 'src'
@@ -50,6 +51,8 @@ cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
 # The commit's Qt version.
 $env:CMAKE_PREFIX_PATH = $QtDir
 $env:PATH = (Join-Path $QtDir 'bin') + ';' + $env:PATH
+# The commit's CMake version, if check-host.sh provided one.
+if ($CMakeDir -and (Test-Path (Join-Path $CMakeDir 'bin\cmake.exe'))) { $env:PATH = (Join-Path $CMakeDir 'bin') + ';' + $env:PATH }
 
 # Windows never presents to windows on a locked desktop (LogonUI showing).
 # Skip only the tests that need a visible window, and say so.

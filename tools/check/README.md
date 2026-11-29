@@ -45,9 +45,11 @@ windows   windows   winbox-wsl                             /mnt/d/oom-check
 - `windows` builds `ci-windows` natively. It reaches the Windows side through
   the WSL on that machine; `remote-dir` must be on a Windows drive.
 - The commit under test sets its own pins: the Qt version and modules
-  (`ci.yml`), the vcpkg baseline (`vcpkg.json`) and the Rust toolchain
-  (`rust-toolchain.toml`). The host installs a missing Qt version, moves vcpkg
-  to that baseline, and builds in `src/build/<preset>-<pin key>`. Branches
+  (`ci.yml`), the vcpkg baseline (`vcpkg.json`), the Rust toolchain
+  (`rust-toolchain.toml`) and CMake (`requirements-build.txt`). The host
+  installs a missing Qt or CMake version (aqtinstall, falling back to its git
+  head for Qt releases the PyPI version doesn't know yet), moves vcpkg to that
+  baseline, and builds in `src/build/<preset>-<pin key>`. Branches
   with different pins therefore each keep a warm, consistent tree; CMake and
   Corrosion would otherwise keep a cached Qt or Rust. Each host keeps the three
   most recent trees per preset. The local Mac keys its tree by the Rust
