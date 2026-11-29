@@ -212,11 +212,11 @@ void ImagerySourceModel::rebuild()
 				{
 					map_hub = std::make_unique<Node>();
 					map_hub->type = NodeType::Provider;
-					map_hub->name = tr("Map Hub");
+					map_hub->name = tr("Map Studio");
 					map_hub->status = tr("Authorized online imagery");
 					map_hub->tooltip = tr(
 						"Imagery available through your connected Map Hub account.");
-					map_hub->search_text = tr("Map Hub authorized online imagery");
+					map_hub->search_text = tr("Map Studio authorized online imagery");
 				}
 				catalog->parent = map_hub.get();
 				catalog->row = int(map_hub->children.size());

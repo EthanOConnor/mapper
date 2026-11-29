@@ -348,7 +348,7 @@ void OnlineImageryDialogTest::exposesMapHubProviderBeforeAdvancedPaths()
 	QVERIFY(refresh);
 	QVERIFY(manual);
 	QVERIFY(provider->isAncestorOf(status));
-	QVERIFY(status->text().contains(QStringLiteral("Map Hub")));
+	QVERIFY(status->text().contains(QStringLiteral("Map Studio")));
 	QVERIFY(manual->text().contains(QStringLiteral("URL")));
 }
 

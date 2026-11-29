@@ -55,7 +55,8 @@ bool MapHubReadOnlyDocument::isValid() const {
          !local_map_path.isEmpty() &&
          MapHubApiClient::isAcceptableServerUrl(
              QUrl::fromUserInput(server_url)) &&
-         validCanonicalUuid(organization_id) &&
+         // Map Studio has no organizations.
+         (organization_id.isEmpty() || validCanonicalUuid(organization_id)) &&
          validCanonicalUuid(project_id) && validCanonicalUuid(revision_id) &&
          revision_number > 0 && validSha256(revision_sha256) &&
          revision_size_bytes > 0 && !artifact_kind.isEmpty() &&

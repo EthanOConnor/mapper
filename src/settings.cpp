@@ -159,10 +159,17 @@ Settings::Settings()
 	registerSetting(PaintOnTemplateTool_Colors, "PaintOnTemplateTool/colors", QLatin1String("FF0000,FFFF00,00FF00,DB00D9,0000FF,D15C00,000000"));
 
 	// Connected Map Hub. Bearer credentials deliberately do not live here.
-	registerSetting(MapHub_ServerUrl, "MapHub/server_url", QLatin1String("https://maps.zudark.net"));
+	// Cascade Map Studio (API v2) since 0.2.5; the key name is kept from Map Hub.
+	registerSetting(MapHub_ServerUrl, "MapHub/server_url", QLatin1String("https://mapstudio.zudark.net"));
 	registerSetting(MapHub_WorkspaceRoot, "MapHub/workspace_root", QVariant(QString{}));
 
 	QSettings settings;
+	
+	// 0.2.5 moved from Map Hub (maps.zudark.net, API v1) to Cascade Map Studio
+	// (API v2). A Map Hub token is not valid there, so Mapper asks to reconnect.
+	if (settings.value(QLatin1String("MapHub/server_url")).toString().trimmed()
+	    == QLatin1String("https://maps.zudark.net"))
+		settings.setValue(QLatin1String("MapHub/server_url"), QLatin1String("https://mapstudio.zudark.net"));
 	
 #ifndef MAPPER_MOBILE
 	// Overwrite default value with actual setting

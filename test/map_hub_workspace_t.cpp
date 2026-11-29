@@ -35,7 +35,6 @@
 #include "collaboration/map_hub_imagery_catalog.h"
 #include "collaboration/map_hub_read_only_document.h"
 #include "collaboration/map_hub_sync_queue.h"
-#include "collaboration/map_hub_work_item_projection.h"
 #include "collaboration/map_hub_workspace.h"
 #include "collaboration/oom_json.h"
 #include "collaboration/zstd_codec.h"
@@ -75,7 +74,7 @@ private:
     const auto request_line = request.left(request.indexOf("\r\n"));
     QByteArray payload;
     if (request_count == 0) {
-      if (!request_line.startsWith("POST /api/v1/auth/mapper/connect HTTP/1.1"))
+      if (!request_line.startsWith("POST /api/v2/auth/device/connect HTTP/1.1"))
         error = QStringLiteral("unexpected start request");
       payload =
           QStringLiteral(
@@ -86,7 +85,7 @@ private:
     } else if (request_count == 1) {
       if (!request_line.startsWith(
               "POST "
-              "/api/v1/auth/mapper/connect/"
+              "/api/v2/auth/device/connect/"
               "11111111-1111-1111-1111-111111111111/exchange HTTP/1.1"))
         error = QStringLiteral("unexpected exchange request");
       respond(socket, "202 Accepted",
@@ -95,7 +94,7 @@ private:
       respond(
           socket, "201 Created",
           QByteArrayLiteral(
-              R"({"status":"connected","token":"cocm_connected","organization":{"name":"Cascade Orienteering Club"}})"));
+              R"({"status":"connected","token":"cocm_connected","user":{"id":"22222222-2222-4222-8222-222222222222","username":"ethan","display_name":"Ethan O'Connor","role":"admin"}})"));
     } else {
       error = QStringLiteral("unexpected extra connection request");
       respond(socket, "500 Internal Server Error", QByteArrayLiteral("{}"));
@@ -181,17 +180,15 @@ void MapHubWorkspaceTest::boundsZstdTransportFrames() {
   QVERIFY(!error.isEmpty());
 }
 
-void MapHubWorkspaceTest::workspaceSyncStateDecodesBoundedZstd() {
+void MapHubWorkspaceTest::workingFileStateDecodesBoundedZstd() {
   QTcpServer server;
   if (!server.listen(QHostAddress::LocalHost))
     QSKIP("The test sandbox does not permit a loopback listener");
 
-  const auto workspace_id =
-      QStringLiteral("60000000-0000-4000-8000-000000000081");
-  const auto client_instance_id =
-      QStringLiteral("80000000-0000-4000-8000-000000000081");
+  const auto map_id = QStringLiteral("60000000-0000-4000-8000-000000000081");
   const QByteArray json =
-      "{\"protocol\":\"oom-map-ops/1\",\"stream\":{\"head_sequence\":0}}";
+      "{\"working_file\":{\"id\":\"70000000-0000-4000-8000-000000000081\","
+      "\"generation\":3}}";
   QString compression_error;
   const auto compressed = ZstdCodec::compress(json, 3, &compression_error);
   QVERIFY2(!compressed.isEmpty(), qPrintable(compression_error));
@@ -228,25 +225,25 @@ void MapHubWorkspaceTest::workspaceSyncStateDecodesBoundedZstd() {
   QEventLoop loop;
   bool decoded = false;
   MapHubApiClient::Error corrupt_error;
-  client.workspaceSyncState(
-      workspace_id, client_instance_id, QStringLiteral("\"sync-v0\""),
-      QStringLiteral("fixture-lease"),
+  client.workingFile(
+      map_id, QStringLiteral("\"sync-v0\""),
       [&](const QJsonObject &state, const QString &etag, bool not_modified,
           const MapHubApiClient::Error &error) {
         QVERIFY2(!error, qPrintable(error.message));
         QVERIFY(!not_modified);
         QCOMPARE(etag, QStringLiteral("\"sync-v1\""));
-        QCOMPARE(state.value(QStringLiteral("protocol")).toString(),
-                 QStringLiteral("oom-map-ops/1"));
+        QCOMPARE(state.value(QStringLiteral("working_file"))
+                     .toObject()
+                     .value(QStringLiteral("generation"))
+                     .toInt(),
+                 3);
         decoded = true;
-        client.workspaceSyncState(
-            workspace_id, client_instance_id, {},
-            QStringLiteral("fixture-lease"),
-            [&](const QJsonObject &, const QString &, bool,
-                const MapHubApiClient::Error &error) {
-              corrupt_error = error;
-              loop.quit();
-            });
+        client.workingFile(map_id, {},
+                           [&](const QJsonObject &, const QString &, bool,
+                               const MapHubApiClient::Error &error) {
+                             corrupt_error = error;
+                             loop.quit();
+                           });
       });
   QTimer::singleShot(5000, &loop, &QEventLoop::quit);
   loop.exec();
@@ -254,14 +251,11 @@ void MapHubWorkspaceTest::workspaceSyncStateDecodesBoundedZstd() {
   QVERIFY(decoded);
   QCOMPARE(corrupt_error.code, QStringLiteral("invalid_compressed_response"));
   QCOMPARE(requests.size(), 2);
+  QVERIFY(requests[0].startsWith(
+      "GET /api/v2/maps/60000000-0000-4000-8000-000000000081/working-file "));
   QVERIFY(requests[0].toLower().contains("accept-encoding: zstd"));
   QVERIFY(requests[0].toLower().contains("if-none-match: \"sync-v0\""));
-  QVERIFY(requests[0].contains("X-Editing-Lease: fixture-lease"));
-  const QByteArray client_header =
-      QByteArrayLiteral("X-Editing-Client-Instance: ") +
-      client_instance_id.toUtf8();
-  QVERIFY(requests[0].contains(client_header));
-  QVERIFY(requests[1].contains(client_header));
+  QVERIFY(requests[0].contains("Authorization: Bearer test-token"));
 }
 
 void MapHubWorkspaceTest::initTestCase() {
@@ -273,173 +267,6 @@ void MapHubWorkspaceTest::initTestCase() {
   qputenv("MAPPER_MANAGED_WORKSPACE_ROOT", record_directory.path().toUtf8());
   qputenv("MAPPER_MAP_HUB_SYNC_ROOT", record_directory.path().toUtf8());
   qputenv("MAPPER_MAP_HUB_READ_ONLY_ROOT", record_directory.path().toUtf8());
-}
-
-void MapHubWorkspaceTest::assignmentStartUsesResolvedEditingContext() {
-  QTcpServer server;
-  if (!server.listen(QHostAddress::LocalHost))
-    QSKIP("The test sandbox does not permit a loopback listener");
-
-  const auto assignment_id =
-      QStringLiteral("60000000-0000-4000-8000-000000000071");
-  const auto client_id = QStringLiteral("80000000-0000-4000-8000-000000000071");
-  const auto etag = QStringLiteral("\"") + QString(64, QLatin1Char('a')) +
-                    QStringLiteral("\"");
-  QList<QByteArray> requests;
-  QEventLoop loop;
-  bool completed = false;
-  MapHubApiClient::Error callback_error;
-
-  connect(&server, &QTcpServer::newConnection, this, [&] {
-    auto *socket = server.nextPendingConnection();
-    connect(socket, &QTcpSocket::readyRead, this,
-            [&, socket, bytes = QByteArray{}, responded = false]() mutable {
-              if (responded)
-                return;
-              bytes.append(socket->readAll());
-              const auto header_end = bytes.indexOf("\r\n\r\n");
-              if (header_end < 0)
-                return;
-              const QRegularExpression length_pattern(
-                  QStringLiteral("(?im)^Content-Length:\\s*(\\d+)\\s*$"));
-              const auto length_match = length_pattern.match(
-                  QString::fromLatin1(bytes.left(header_end)));
-              const auto content_length = length_match.hasMatch()
-                                              ? length_match.captured(1).toInt()
-                                              : 0;
-              if (bytes.size() < header_end + 4 + content_length)
-                return;
-              responded = true;
-              requests.append(bytes);
-              const auto first = requests.size() == 1;
-              const QByteArray body =
-                  first ? QByteArrayLiteral("{\"schema_version\":1}")
-                        : QByteArrayLiteral("{\"started\":true}");
-              QByteArray response =
-                  "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n";
-              if (first)
-                response += "ETag: " + etag.toUtf8() + "\r\n";
-              response += "Content-Length: " + QByteArray::number(body.size()) +
-                          "\r\nConnection: close\r\n\r\n" + body;
-              socket->write(response);
-              socket->disconnectFromHost();
-            });
-  });
-
-  MapHubApiClient client(
-      QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort()),
-      QStringLiteral("test-token"));
-  client.assignmentEditingContext(
-      assignment_id, client_id,
-      [&](const QJsonObject &, const QString &returned_etag,
-          const MapHubApiClient::Error &error) {
-        if (error) {
-          callback_error = error;
-          loop.quit();
-          return;
-        }
-        QCOMPARE(returned_etag, etag);
-        client.startAssignment(assignment_id, client_id, returned_etag,
-                               [&](const QJsonObject &,
-                                   const MapHubApiClient::Error &start_error) {
-                                 callback_error = start_error;
-                                 completed = true;
-                                 loop.quit();
-                               });
-      });
-  QTimer::singleShot(5000, &loop, &QEventLoop::quit);
-  loop.exec();
-
-  QVERIFY2(completed, "Assignment context/start exchange timed out");
-  QVERIFY2(!callback_error, qPrintable(callback_error.message));
-  QCOMPARE(requests.size(), 2);
-  const QByteArray context_request =
-      QByteArrayLiteral("GET /api/v1/assignments/") + assignment_id.toUtf8() +
-      QByteArrayLiteral("/editing-context ");
-  const QByteArray start_request =
-      QByteArrayLiteral("POST /api/v1/assignments/") + assignment_id.toUtf8() +
-      QByteArrayLiteral("/start ");
-  const QByteArray client_header =
-      QByteArrayLiteral("X-Editing-Client-Instance: ") + client_id.toUtf8();
-  QVERIFY(requests[0].startsWith(context_request));
-  QVERIFY(requests[0].contains(client_header));
-  QVERIFY(requests[1].startsWith(start_request));
-  const QByteArray etag_header =
-      QByteArrayLiteral("If-Match: ") + etag.toUtf8();
-  QVERIFY(requests[1].contains(etag_header));
-  QVERIFY(requests[1].contains(client_header));
-  QVERIFY(requests[1].endsWith("{}"));
-}
-
-void MapHubWorkspaceTest::consolidatesWorkItemsAndKeepsHistoryCollapsed() {
-  const auto project_id =
-      QStringLiteral("30000000-0000-4000-8000-000000000001");
-  const auto current_assignment =
-      QStringLiteral("60000000-0000-4000-8000-000000000001");
-  const auto old_assignment =
-      QStringLiteral("60000000-0000-4000-8000-000000000002");
-  const auto current_package =
-      QStringLiteral("50000000-0000-4000-8000-000000000001");
-  const auto old_package =
-      QStringLiteral("50000000-0000-4000-8000-000000000002");
-  const QJsonObject current_participation{
-      {QStringLiteral("assignment_id"), current_assignment},
-      {QStringLiteral("work_package_id"), current_package},
-      {QStringLiteral("status"), QStringLiteral("active")},
-      {QStringLiteral("assigned_at"), QStringLiteral("2026-08-13T11:00:00Z")},
-      {QStringLiteral("start_url"),
-       QStringLiteral("/api/v1/assignments/current/start")},
-      {QStringLiteral("editing_context_url"),
-       QStringLiteral("/api/v1/assignments/current/editing-context")}};
-  const QJsonObject old_participation{
-      {QStringLiteral("assignment_id"), old_assignment},
-      {QStringLiteral("work_package_id"), old_package},
-      {QStringLiteral("status"), QStringLiteral("complete")}};
-  const QJsonObject library{
-      {QStringLiteral("work_items"),
-       QJsonArray{QJsonObject{
-           {QStringLiteral("id"),
-            QStringLiteral("workspace:70000000-0000-4000-8000-000000000001")},
-           {QStringLiteral("project_id"), project_id},
-           {QStringLiteral("workspace_id"),
-            QStringLiteral("70000000-0000-4000-8000-000000000001")},
-           {QStringLiteral("lifecycle_bucket"), QStringLiteral("active")},
-           {QStringLiteral("actionable"), true},
-           {QStringLiteral("current_participation"), current_participation},
-           {QStringLiteral("current_participation_error"), QJsonValue::Null},
-           {QStringLiteral("participations"),
-            QJsonArray{current_participation, old_participation}},
-           {QStringLiteral("task_history"),
-            QJsonArray{
-                QJsonObject{
-                    {QStringLiteral("work_package_id"), current_package},
-                    {QStringLiteral("title"),
-                     QStringLiteral("Current field update")},
-                    {QStringLiteral("type"), QStringLiteral("update")},
-                    {QStringLiteral("status"), QStringLiteral("active")},
-                    {QStringLiteral("updated_at"),
-                     QStringLiteral("2026-08-13T12:00:00Z")}},
-                QJsonObject{
-                    {QStringLiteral("work_package_id"), old_package},
-                    {QStringLiteral("title"),
-                     QStringLiteral("Outdated assignment")},
-                    {QStringLiteral("type"), QStringLiteral("update")},
-                    {QStringLiteral("status"), QStringLiteral("complete")},
-                    {QStringLiteral("updated_at"),
-                     QStringLiteral("2026-08-12T12:00:00Z")}}}}}}}};
-
-  const auto projection = MapHubWorkItemProjection::fromLibrary(library);
-  QVERIFY(projection.contract_available);
-  QCOMPARE(projection.rows.size(), 1);
-  QCOMPARE(projection.rows[0].project_id, project_id);
-  QCOMPARE(projection.rows[0].assignment_id, current_assignment);
-  QCOMPARE(projection.rows[0].task_title,
-           QStringLiteral("Current field update"));
-  QVERIFY(projection.rows[0].actionable);
-  QVERIFY(std::none_of(
-      projection.rows.cbegin(), projection.rows.cend(), [](const auto &row) {
-        return row.task_title == QLatin1String("Outdated assignment");
-      }));
 }
 
 void MapHubWorkspaceTest::storesMacCredentialsInOwnerOnlyFile() {
@@ -616,39 +443,6 @@ void MapHubWorkspaceTest::validatesServerTransport() {
       QUrl(QStringLiteral("file:///tmp/map"))));
 }
 
-void MapHubWorkspaceTest::identifiesMapperWorkspacePackageTypes() {
-  for (const auto &package_type :
-       {QStringLiteral("basemap"), QStringLiteral("new_mapping"),
-        QStringLiteral("remap"), QStringLiteral("update"),
-        QStringLiteral("field_check"), QStringLiteral("review")}) {
-    QVERIFY2(MapHubApiClient::isMapperWorkspacePackageType(package_type),
-             qPrintable(package_type));
-  }
-
-  for (const auto &package_type :
-       {QStringLiteral("course_design"), QStringLiteral("production"),
-        QStringLiteral(""), QStringLiteral("future_package")}) {
-    QVERIFY2(!MapHubApiClient::isMapperWorkspacePackageType(package_type),
-             qPrintable(package_type));
-  }
-}
-
-void MapHubWorkspaceTest::classifiesWorkspaceBaselines() {
-  using WorkspaceBaseline = MapHubApiClient::WorkspaceBaseline;
-  QCOMPARE(MapHubApiClient::classifyWorkspaceBaseline({}),
-           WorkspaceBaseline::NoRevision);
-  QCOMPARE(MapHubApiClient::classifyWorkspaceBaseline(
-               {{QStringLiteral("id"), QStringLiteral("revision-id")}}),
-           WorkspaceBaseline::IncompleteRevision);
-  QCOMPARE(MapHubApiClient::classifyWorkspaceBaseline(
-               {{QStringLiteral("download_url"), QStringLiteral("http://[")}}),
-           WorkspaceBaseline::IncompleteRevision);
-  QCOMPARE(MapHubApiClient::classifyWorkspaceBaseline(
-               {{QStringLiteral("download_url"),
-                 QStringLiteral("https://maps.example.test/artifacts/map")}}),
-           WorkspaceBaseline::ArtifactReference);
-}
-
 void MapHubWorkspaceTest::hashesArtifactsExactly() {
   QTemporaryDir directory;
   QVERIFY(directory.isValid());
@@ -727,145 +521,9 @@ void MapHubWorkspaceTest::completesBrowserMediatedConnection() {
   QTRY_VERIFY_WITH_TIMEOUT(complete, 5000);
   QVERIFY2(!error, qPrintable(error.message));
   QCOMPARE(result.token, QStringLiteral("cocm_connected"));
-  QCOMPARE(result.organization_name,
-           QStringLiteral("Cascade Orienteering Club"));
+  QCOMPARE(result.organization_name, QStringLiteral("Ethan O'Connor"));
   QCOMPARE(server.requestCount(), 3);
   QVERIFY2(server.valid(), qPrintable(server.failure()));
-}
-
-void MapHubWorkspaceTest::editAccessUsesNativeIdempotentEndpoints() {
-  QTcpServer server;
-  if (!server.listen(QHostAddress::LocalHost))
-    QSKIP("The test sandbox does not permit a loopback listener");
-
-  const auto project_id =
-      QStringLiteral("20000000-0000-4000-8000-000000000001");
-  const auto request_id =
-      QStringLiteral("40000000-0000-4000-8000-000000000001");
-  QList<QByteArray> requests;
-  connect(&server, &QTcpServer::newConnection, this, [&] {
-    auto *socket = server.nextPendingConnection();
-    connect(
-        socket, &QTcpSocket::readyRead, this,
-        [&, socket, bytes = QByteArray{}, responded = false]() mutable {
-          if (responded)
-            return;
-          bytes.append(socket->readAll());
-          const auto header_end = bytes.indexOf("\r\n\r\n");
-          if (header_end < 0)
-            return;
-          const QRegularExpression length_pattern(
-              QStringLiteral("(?im)^Content-Length:\\s*(\\d+)\\s*$"));
-          const auto match =
-              length_pattern.match(QString::fromLatin1(bytes.left(header_end)));
-          const auto content_length =
-              match.hasMatch() ? match.captured(1).toLongLong() : 0;
-          if (bytes.size() < header_end + 4 + content_length)
-            return;
-          responded = true;
-          requests.push_back(bytes);
-          const auto request_number = requests.size();
-          if (request_number == 2) {
-            socket->write("HTTP/1.1 304 Not Modified\r\n"
-                          "ETag: \"request-v1\"\r\n"
-                          "Content-Length: 0\r\n"
-                          "Connection: close\r\n\r\n");
-          } else {
-            const auto status = request_number == 1 ? QByteArray("pending")
-                                                    : QByteArray("cancelled");
-            const auto response_body =
-                QByteArray("{\"schema_version\":1,\"request\":{\"id\":\"") +
-                request_id.toUtf8() + QByteArray("\",\"project_id\":\"") +
-                project_id.toUtf8() +
-                QByteArray("\",\"requested_revision_id\":null,\"status\":\"") +
-                status +
-                QByteArray("\",\"message\":\"Field work tomorrow\","
-                           "\"created_at\":\"2026-07-28T12:00:00Z\","
-                           "\"updated_at\":\"2026-07-28T12:00:00Z\","
-                           "\"expires_at\":\"2026-08-04T12:00:00Z\","
-                           "\"resolved_at\":null,\"already_authorized\":false,"
-                           "\"assignment\":null,\"poll_url\":\"https://maps."
-                           "example.test/poll\",\"cancel_url\":\"https://maps."
-                           "example.test/cancel\"}}");
-            socket->write(
-                QByteArray("HTTP/1.1 200 OK\r\nContent-Type: "
-                           "application/json\r\nETag: \"request-v1\"\r\n"
-                           "Content-Length: ") +
-                QByteArray::number(response_body.size()) +
-                QByteArray("\r\nConnection: close\r\n\r\n") + response_body);
-          }
-          socket->disconnectFromHost();
-        });
-  });
-
-  MapHubApiClient client(
-      QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort()),
-      QStringLiteral("test-token"));
-  QEventLoop loop;
-  MapHubApiClient::Error callback_error;
-  bool saw_not_modified = false;
-  bool completed = false;
-  client.createEditAccessRequest(
-      project_id, QStringLiteral("Field work tomorrow"),
-      QStringLiteral("edit-access-fixture"),
-      [&](const QJsonObject &created,
-          const MapHubApiClient::Error &create_error) {
-        if (create_error) {
-          callback_error = create_error;
-          loop.quit();
-          return;
-        }
-        QCOMPARE(created.value(QStringLiteral("request"))
-                     .toObject()
-                     .value(QStringLiteral("status"))
-                     .toString(),
-                 QStringLiteral("pending"));
-        client.editAccessRequest(
-            request_id, QStringLiteral("\"request-v1\""),
-            [&](const QJsonObject &, const QString &, bool not_modified,
-                const MapHubApiClient::Error &poll_error) {
-              if (poll_error) {
-                callback_error = poll_error;
-                loop.quit();
-                return;
-              }
-              saw_not_modified = not_modified;
-              client.cancelEditAccessRequest(
-                  request_id, [&](const QJsonObject &cancelled,
-                                  const MapHubApiClient::Error &cancel_error) {
-                    callback_error = cancel_error;
-                    completed = true;
-                    QCOMPARE(cancelled.value(QStringLiteral("request"))
-                                 .toObject()
-                                 .value(QStringLiteral("status"))
-                                 .toString(),
-                             QStringLiteral("cancelled"));
-                    loop.quit();
-                  });
-            });
-      });
-  QTimer::singleShot(5000, &loop, &QEventLoop::quit);
-  loop.exec();
-
-  QVERIFY2(completed, "Edit-access request sequence timed out");
-  QVERIFY2(!callback_error, qPrintable(callback_error.message));
-  QVERIFY(saw_not_modified);
-  QCOMPARE(requests.size(), 3);
-  const QByteArray create_line = QByteArray("POST /api/v1/projects/") +
-                                 project_id.toUtf8() +
-                                 QByteArray("/edit-access-requests HTTP/1.1");
-  const QByteArray poll_line = QByteArray("GET /api/v1/edit-access-requests/") +
-                               request_id.toUtf8() + QByteArray(" HTTP/1.1");
-  const QByteArray cancel_line =
-      QByteArray("POST /api/v1/edit-access-requests/") + request_id.toUtf8() +
-      QByteArray("/cancel HTTP/1.1");
-  QVERIFY(requests[0].contains(create_line));
-  QVERIFY(requests[0].contains("Idempotency-Key: edit-access-fixture"));
-  QVERIFY(requests[0].contains("{\"message\":\"Field work tomorrow\"}"));
-  QVERIFY(requests[1].contains(poll_line));
-  QVERIFY(requests[1].toLower().contains(
-      QByteArray("if-none-match: \"request-v1\"")));
-  QVERIFY(requests[2].contains(cancel_line));
 }
 
 void MapHubWorkspaceTest::verifiedDownloadRequiresBoundRevisionHeaders() {
@@ -944,211 +602,6 @@ void MapHubWorkspaceTest::verifiedDownloadRequiresBoundRevisionHeaders() {
   QCOMPARE(requests.size(), 2);
   for (const auto &request : std::as_const(requests))
     QVERIFY(request.toLower().contains("accept-encoding: identity"));
-}
-
-void MapHubWorkspaceTest::checkpointCarriesStreamProjectionDigest() {
-  QTemporaryDir directory;
-  QVERIFY(directory.isValid());
-  const auto path = directory.filePath(QStringLiteral("checkpoint.omap"));
-  QFile file(path);
-  QVERIFY(file.open(QIODevice::WriteOnly));
-  QCOMPARE(file.write("verified checkpoint bytes"), qint64(25));
-  file.close();
-
-  QTcpServer server;
-  if (!server.listen(QHostAddress::LocalHost))
-    QSKIP("The test sandbox does not permit a loopback listener");
-  QByteArray request_bytes;
-  QEventLoop loop;
-  bool completed = false;
-  MapHubApiClient::Error callback_error;
-  connect(&server, &QTcpServer::newConnection, this, [&] {
-    auto *socket = server.nextPendingConnection();
-    connect(socket, &QTcpSocket::readyRead, this, [&, socket] {
-      request_bytes.append(socket->readAll());
-      const auto header_end = request_bytes.indexOf("\r\n\r\n");
-      if (header_end < 0)
-        return;
-      const auto headers = request_bytes.left(header_end);
-      const QRegularExpression length_pattern(
-          QStringLiteral("(?im)^Content-Length:\\s*(\\d+)\\s*$"));
-      const auto match = length_pattern.match(QString::fromLatin1(headers));
-      if (!match.hasMatch())
-        return;
-      const auto expected = header_end + 4 + match.captured(1).toLongLong();
-      if (request_bytes.size() < expected)
-        return;
-      const QByteArray response_body =
-          "{\"revision_id\":\"70000000-0000-4000-8000-000000000001\","
-          "\"number\":2,\"state\":\"checkpoint\","
-          "\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-          "aaaaaaaaaaaaaaaa\"}";
-      socket->write(QByteArray("HTTP/1.1 201 Created\r\nContent-Type: "
-                               "application/json\r\nContent-Length: ") +
-                    QByteArray::number(response_body.size()) +
-                    QByteArray("\r\nConnection: close\r\n\r\n") +
-                    response_body);
-      socket->disconnectFromHost();
-    });
-  });
-
-  MapHubApiClient client(
-      QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort()),
-      QStringLiteral("test-token"));
-  client.checkpoint(
-      QStringLiteral("60000000-0000-4000-8000-000000000001"), path,
-      QStringLiteral("60000000-0000-4000-8000-000000000002"),
-      QStringLiteral("lease"), QStringLiteral("Checkpoint"),
-      QStringLiteral("Field edits"), QStringLiteral("fixture-key"), 42,
-      QString(64, QLatin1Char('b')),
-      QStringLiteral("60000000-0000-4000-8000-000000000003"),
-      QString(64, QLatin1Char('c')),
-      [&](const QJsonObject &, const MapHubApiClient::Error &error) {
-        callback_error = error;
-        completed = true;
-        loop.quit();
-      });
-  QTimer::singleShot(5000, &loop, &QEventLoop::quit);
-  loop.exec();
-  QVERIFY2(completed, "Checkpoint request timed out");
-  QVERIFY2(!callback_error, qPrintable(callback_error.message));
-  QVERIFY(request_bytes.contains("Idempotency-Key: fixture-key"));
-  QVERIFY(request_bytes.contains("X-Editing-Lease: lease"));
-  QVERIFY(request_bytes.contains("name=\"stream_sequence\""));
-  QVERIFY(request_bytes.contains("\r\n\r\n42\r\n"));
-  QVERIFY(request_bytes.contains("name=\"stream_hash\""));
-  QVERIFY(request_bytes.contains(QByteArray(64, 'b')));
-  QVERIFY(request_bytes.contains("name=\"project_revision_id\""));
-  QVERIFY(request_bytes.contains("60000000-0000-4000-8000-000000000003"));
-  QVERIFY(request_bytes.contains("name=\"entity_index_sha256\""));
-  QVERIFY(request_bytes.contains(QByteArray(64, 'c')));
-  QVERIFY(request_bytes.contains("name=\"change_summary\""));
-  QVERIFY(request_bytes.contains("Field edits"));
-}
-
-void MapHubWorkspaceTest::snapshotCompressesEntityIndex() {
-  QTemporaryDir directory;
-  QVERIFY(directory.isValid());
-  const auto path = directory.filePath(QStringLiteral("snapshot.omap"));
-  QFile file(path);
-  QVERIFY(file.open(QIODevice::WriteOnly));
-  QCOMPARE(file.write("verified snapshot bytes"), qint64(23));
-  file.close();
-  const auto entity_index =
-      QByteArray("{\"padding\":\"") + QByteArray(4096, 'a') + QByteArray("\"}");
-
-  QTcpServer server;
-  if (!server.listen(QHostAddress::LocalHost))
-    QSKIP("The test sandbox does not permit a loopback listener");
-  QByteArray request_bytes;
-  QEventLoop loop;
-  bool completed = false;
-  MapHubApiClient::Error callback_error;
-  connect(&server, &QTcpServer::newConnection, this, [&] {
-    auto *socket = server.nextPendingConnection();
-    connect(socket, &QTcpSocket::readyRead, this, [&, socket] {
-      request_bytes.append(socket->readAll());
-      const auto header_end = request_bytes.indexOf("\r\n\r\n");
-      if (header_end < 0)
-        return;
-      const QRegularExpression length_pattern(
-          QStringLiteral("(?im)^Content-Length:\\s*(\\d+)\\s*$"));
-      const auto match = length_pattern.match(
-          QString::fromLatin1(request_bytes.left(header_end)));
-      if (!match.hasMatch())
-        return;
-      const auto expected = header_end + 4 + match.captured(1).toLongLong();
-      if (request_bytes.size() < expected)
-        return;
-      const QByteArray response_body = "{\"protocol\":\"oom-map-ops/1\"}";
-      socket->write(QByteArray("HTTP/1.1 201 Created\r\nContent-Type: "
-                               "application/json\r\nContent-Length: ") +
-                    QByteArray::number(response_body.size()) +
-                    QByteArray("\r\nConnection: close\r\n\r\n") +
-                    response_body);
-      socket->disconnectFromHost();
-    });
-  });
-
-  MapHubApiClient client(
-      QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort()),
-      QStringLiteral("test-token"));
-  client.uploadWorkspaceSnapshot(
-      QStringLiteral("60000000-0000-4000-8000-000000000061"), path,
-      entity_index, 0, QString(64, QLatin1Char('0')),
-      MapHubApiClient::sha256ForFile(path), 23,
-      QStringLiteral("50000000-0000-4000-8000-000000000061"),
-      QStringLiteral("50000000-0000-4000-8000-000000000062"),
-      QStringLiteral("40000000-0000-4000-8000-000000000061"),
-      QStringLiteral("lease"), QStringLiteral("snapshot-key"),
-      [&](const QJsonObject &, const MapHubApiClient::Error &error) {
-        callback_error = error;
-        completed = true;
-        loop.quit();
-      });
-  QTimer::singleShot(5000, &loop, &QEventLoop::quit);
-  loop.exec();
-  QVERIFY2(completed, "Snapshot request timed out");
-  QVERIFY2(!callback_error, qPrintable(callback_error.message));
-  QVERIFY(request_bytes.contains("name=\"entity_index_content_encoding\""));
-  QVERIFY(request_bytes.contains("\r\n\r\nzstd\r\n"));
-  QVERIFY(!request_bytes.contains(QByteArray(1024, 'a')));
-}
-
-void MapHubWorkspaceTest::transactionPostCompressesSemanticOperations() {
-  QTcpServer server;
-  if (!server.listen(QHostAddress::LocalHost))
-    QSKIP("The test sandbox does not permit a loopback listener");
-  QByteArray request_bytes;
-  QEventLoop loop;
-  bool completed = false;
-  MapHubApiClient::Error callback_error;
-  connect(&server, &QTcpServer::newConnection, this, [&] {
-    auto *socket = server.nextPendingConnection();
-    connect(socket, &QTcpSocket::readyRead, this, [&, socket] {
-      request_bytes.append(socket->readAll());
-      const auto header_end = request_bytes.indexOf("\r\n\r\n");
-      if (header_end < 0)
-        return;
-      const QRegularExpression length_pattern(
-          QStringLiteral("(?im)^Content-Length:\\s*(\\d+)\\s*$"));
-      const auto match = length_pattern.match(
-          QString::fromLatin1(request_bytes.left(header_end)));
-      if (!match.hasMatch())
-        return;
-      const auto expected = header_end + 4 + match.captured(1).toLongLong();
-      if (request_bytes.size() < expected)
-        return;
-      const QByteArray response_body = "{\"protocol\":\"oom-map-ops/1\"}";
-      socket->write(QByteArray("HTTP/1.1 201 Created\r\nContent-Type: "
-                               "application/json\r\nContent-Length: ") +
-                    QByteArray::number(response_body.size()) +
-                    QByteArray("\r\nConnection: close\r\n\r\n") +
-                    response_body);
-      socket->disconnectFromHost();
-    });
-  });
-
-  const auto canonical_json =
-      QByteArray("{\"xml\":\"") + QByteArray(4096, 'x') + QByteArray("\"}");
-  MapHubApiClient client(
-      QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort()),
-      QStringLiteral("test-token"));
-  client.postWorkspaceTransaction(
-      QStringLiteral("60000000-0000-4000-8000-000000000071"), canonical_json,
-      QStringLiteral("lease"),
-      [&](const QJsonObject &, const MapHubApiClient::Error &error) {
-        callback_error = error;
-        completed = true;
-        loop.quit();
-      });
-  QTimer::singleShot(5000, &loop, &QEventLoop::quit);
-  loop.exec();
-  QVERIFY2(completed, "Transaction request timed out");
-  QVERIFY2(!callback_error, qPrintable(callback_error.message));
-  QVERIFY(request_bytes.contains("Content-Encoding: zstd"));
-  QVERIFY(request_bytes.contains("X-Editing-Lease: lease"));
-  QVERIFY(!request_bytes.contains(QByteArray(1024, 'x')));
 }
 
 void MapHubWorkspaceTest::pendingDraftRoundTripsAndCoalesces() {

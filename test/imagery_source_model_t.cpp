@@ -400,7 +400,7 @@ void ImagerySourceModelTest::groupsMapHubAsFirstClassProvider()
 
 	QCOMPARE(model.rowCount(), 1);
 	auto const provider = model.index(0, 0);
-	QCOMPARE(model.data(provider).toString(), QStringLiteral("Map Hub"));
+	QCOMPARE(model.data(provider).toString(), QStringLiteral("Map Studio"));
 	QCOMPARE(model.data(provider, ImagerySourceModel::NodeTypeRole).toInt(),
 	         int(ImagerySourceModel::NodeType::Provider));
 	QCOMPARE(model.rowCount(provider), 1);

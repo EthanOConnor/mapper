@@ -22,6 +22,12 @@ namespace OpenOrienteering {
  */
 struct ManagedMapWorkspace {
   static constexpr int current_schema_version = 1;
+  /** file_protocol of workspaces synced with a Cascade Map Studio working
+   * file (API v2). workspace_id and project_id both hold the map id. Records
+   * with another protocol (Map Hub's omap-snapshot/1) are no longer synced;
+   * their maps open as plain local files. */
+  static inline const QString map_studio_file_protocol =
+      QStringLiteral("map-studio-working-file/1");
 
   int schema_version = current_schema_version;
   QString local_map_path;

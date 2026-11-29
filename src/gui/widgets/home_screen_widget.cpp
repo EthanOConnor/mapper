@@ -151,7 +151,7 @@ HomeScreenWidgetDesktop::makeMenuWidget(HomeScreenController *controller,
       makeButton(tr("Open map ..."), ActionIcon::fromName(u"open"));
   menu_layout->addWidget(button_open_map);
   QAbstractButton *button_map_hub =
-      makeButton(tr("Map Hub — library and my work…"));
+      makeButton(tr("Map Studio — library and my work…"));
   menu_layout->addWidget(button_map_hub);
 
   menu_layout->addStretch(1);
@@ -436,7 +436,7 @@ HomeScreenWidgetMobile::HomeScreenWidgetMobile(HomeScreenController *controller,
   content_layout->addSpacing(8);
   content_layout->addWidget(make_section_title(tr("Open or start")));
   auto *map_hub_button = make_action(
-      tr("Map Hub"),
+      tr("Map Studio"),
       tr("Assignments, organization maps, and event workspaces."),
       ActionIcon::fromName(u"map-information"));
   auto *open_button =
@@ -533,7 +533,7 @@ HomeScreenWidgetMobile::HomeScreenWidgetMobile(HomeScreenController *controller,
   auto *document_buttons = new QHBoxLayout();
   auto *new_button = new QPushButton(tr("Create new map"));
   auto *open_button = new QPushButton(tr("Open map"));
-  auto *map_hub_button = new QPushButton(tr("Map Hub"));
+  auto *map_hub_button = new QPushButton(tr("Map Studio"));
   connect(new_button, &QPushButton::clicked, controller->getWindow(),
           &MainWindow::showNewMapWizard);
   connect(open_button, &QPushButton::clicked, controller->getWindow(),

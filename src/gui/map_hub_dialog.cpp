@@ -8,11 +8,9 @@
 
 #include <algorithm>
 #include <functional>
-#include <limits>
 #include <utility>
 
 #include <QAbstractItemView>
-#include <QCheckBox>
 #include <QComboBox>
 #include <QCommandLinkButton>
 #include <QCryptographicHash>
@@ -31,7 +29,7 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
-#include <QListWidget>
+#include <QLocale>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPalette>
@@ -40,22 +38,22 @@
 #include <QScrollArea>
 #include <QScroller>
 #include <QScrollerProperties>
-#include <QSet>
 #include <QSettings>
 #include <QSize>
 #include <QSizePolicy>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QStandardPaths>
+#include <QStringList>
 #include <QTabBar>
 #include <QTabWidget>
-#include <QTextEdit>
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
 #include <QUuid>
 #include <QVBoxLayout>
+#include <QVector>
 
 #include "collaboration/managed_map_workspace.h"
 #include "collaboration/map_hub_api_client.h"
@@ -63,10 +61,8 @@
 #include "collaboration/map_hub_device_authorization.h"
 #include "collaboration/map_hub_imagery_catalog.h"
 #include "collaboration/map_hub_read_only_document.h"
-#include "collaboration/map_hub_work_item_projection.h"
 #include "collaboration/map_hub_workspace.h"
 #include "core/document_path.h"
-#include "fileformats/file_format_registry.h"
 #include "gui/action_icon.h"
 #include "gui/main_window.h"
 #include "gui/util_gui.h"
@@ -78,23 +74,15 @@ namespace OpenOrienteering {
 namespace {
 
 constexpr int id_role = Qt::UserRole;
-constexpr int project_id_role = Qt::UserRole + 1;
-constexpr int status_role = Qt::UserRole + 2;
-constexpr int package_type_role = Qt::UserRole + 3;
-constexpr int item_kind_role = Qt::UserRole + 4;
-constexpr int web_url_role = Qt::UserRole + 5;
-constexpr int title_role = Qt::UserRole + 6;
-constexpr int actionable_role = Qt::UserRole + 7;
-constexpr int workspace_id_role = Qt::UserRole + 8;
-constexpr int actionability_problem_role = Qt::UserRole + 9;
+constexpr int item_kind_role = Qt::UserRole + 1;
+constexpr int title_role = Qt::UserRole + 2;
+constexpr int has_revision_role = Qt::UserRole + 3;
+/** "" (unclaimed), "mine" or "other". */
+constexpr int claim_state_role = Qt::UserRole + 4;
 
-bool assignmentCanStart(const QTreeWidgetItem *item) {
-  return item &&
-         item->data(0, item_kind_role).toString() ==
-             QLatin1String("work_item") &&
-         item->data(0, actionable_role).toBool() &&
-         !QUuid(item->data(0, id_role).toString()).isNull();
-}
+const QString default_server_url = QStringLiteral("https://mapstudio.zudark.net");
+/** The retired Map Hub host. Its users must reconnect to Map Studio. */
+const QString retired_map_hub_host = QStringLiteral("maps.zudark.net");
 
 QString safeFileName(QString title) {
   title.replace(QRegularExpression(QStringLiteral("[^\\p{L}\\p{N}._ -]+")),
@@ -117,44 +105,14 @@ QString shortStableId(QString id) {
   return id.left(12).toLower();
 }
 
-QString artifactExtension(const QJsonObject &revision) {
-  auto kind = revision.value(QStringLiteral("artifact_kind")).toString();
-  if (kind == QLatin1String("ocad"))
-    return QStringLiteral("ocd");
-  if (kind == QLatin1String("omap"))
-    return QStringLiteral("omap");
-  auto suffix =
-      QFileInfo(revision.value(QStringLiteral("original_name")).toString())
-          .suffix()
-          .toLower();
-  return suffix == QLatin1String("ocd") ? suffix : QStringLiteral("omap");
+bool validSha256(const QString &value) {
+  static const QRegularExpression pattern(QStringLiteral("^[0-9a-f]{64}$"));
+  return pattern.match(value).hasMatch();
 }
 
-QString readOnlyArtifactExtension(const QJsonObject &revision) {
-  auto original_name =
-      revision.value(QStringLiteral("original_name")).toString();
-  auto suffix = QFileInfo(original_name).suffix().toLower();
-  if (suffix.isEmpty()) {
-    const auto kind =
-        revision.value(QStringLiteral("artifact_kind")).toString().toLower();
-    suffix = kind == QLatin1String("ocad") ? QStringLiteral("ocd") : kind;
-  }
-  if (suffix.isEmpty() || suffix.size() > 12 ||
-      !QRegularExpression(QStringLiteral("^[a-z0-9]+$"))
-           .match(suffix)
-           .hasMatch())
-    return {};
-  const auto candidate = QStringLiteral("map.%1").arg(suffix);
-  return FileFormats.findFormatForFilename(candidate,
-                                           &FileFormat::supportsFileOpen)
-             ? suffix
-             : QString{};
-}
-
-QString readOnlyDestination(const QString &server, const QString &project_title,
-                            const QString &project_id,
-                            const QString &revision_id, int revision_number,
-                            const QString &extension) {
+QString readOnlyDestination(const QString &server, const QString &map_title,
+                            const QString &map_id, const QString &revision_id,
+                            int revision_number, const QString &extension) {
   const auto server_key = QString::fromLatin1(
       QCryptographicHash::hash(server.toUtf8(), QCryptographicHash::Sha256)
           .toHex()
@@ -162,30 +120,52 @@ QString readOnlyDestination(const QString &server, const QString &project_title,
   auto directory =
       QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
           .filePath(QStringLiteral("map-hub-library/%1/%2/%3")
-                        .arg(server_key, shortStableId(project_id),
+                        .arg(server_key, shortStableId(map_id),
                              shortStableId(revision_id)));
   if (!QDir().mkpath(directory))
     return {};
   return QDir(directory).filePath(QStringLiteral("%1-r%2.%3")
-                                      .arg(safeFileName(project_title))
+                                      .arg(safeFileName(map_title))
                                       .arg(revision_number)
                                       .arg(extension));
 }
 
-QString projectManifestUrl(const QString &server, const QString &project_id) {
+/** The templates of one map plus the club-wide ones. */
+QString templatesManifestUrl(const QString &server, const QString &map_id) {
   auto url = QUrl::fromUserInput(server).adjusted(QUrl::StripTrailingSlash);
-  url.setPath(QStringLiteral("/api/v1/projects/%1/manifest").arg(project_id));
-  url.setQuery(QString{});
+  url.setPath(QStringLiteral("/api/v2/templates"));
+  url.setQuery(QStringLiteral("map_id=%1").arg(map_id));
   url.setFragment(QString{});
   return url.toString(QUrl::FullyEncoded);
 }
 
-QString eventWebUrl(const QString &server, const QString &event_id) {
-  auto url = QUrl::fromUserInput(server).adjusted(QUrl::StripTrailingSlash);
-  url.setPath(QStringLiteral("/events/%1/").arg(event_id));
-  url.setQuery(QString{});
-  url.setFragment(QString{});
-  return url.toString(QUrl::FullyEncoded);
+/** The venue a map is grouped under: venue_name, else region, else empty. */
+QString mapGroup(const QJsonObject &map) {
+  auto group = map.value(QStringLiteral("venue_name")).toString().trimmed();
+  if (group.isEmpty())
+    group = map.value(QStringLiteral("region")).toString().trimmed();
+  return group;
+}
+
+QString formatTimestamp(const QString &iso) {
+  auto value = QDateTime::fromString(iso, Qt::ISODateWithMs);
+  if (!value.isValid())
+    value = QDateTime::fromString(iso, Qt::ISODate);
+  if (!value.isValid())
+    return iso;
+  return QLocale().toString(value.toLocalTime(), QLocale::ShortFormat);
+}
+
+/** 0 for empty text, -1 for text that is not an EPSG code. */
+int parseEpsg(const QString &text) {
+  const auto trimmed = text.trimmed();
+  if (trimmed.isEmpty())
+    return 0;
+  static const QRegularExpression pattern(
+      QStringLiteral("^(?:EPSG:)?([0-9]{4,6})$"),
+      QRegularExpression::CaseInsensitiveOption);
+  const auto match = pattern.match(trimmed);
+  return match.hasMatch() ? match.captured(1).toInt() : -1;
 }
 
 #if defined(MAPPER_MOBILE)
@@ -215,338 +195,14 @@ void refreshMobileLibraryTree(QTreeWidget *tree) {
 }
 #endif
 
-class EditAccessDialog final : public QDialog {
-public:
-  using RequestChanged = std::function<void(const QJsonObject &)>;
-  using StartEditing = std::function<void(const QString &)>;
-
-  EditAccessDialog(MapHubApiClient *client, QString project_id,
-                   const QString &project_title,
-                   const QJsonObject &active_request,
-                   const QJsonObject &existing_assignment,
-                   RequestChanged request_changed, StartEditing start_editing,
-                   QWidget *parent)
-      : QDialog(parent), client(client), project_id(std::move(project_id)),
-        request_changed(std::move(request_changed)),
-        start_editing(std::move(start_editing)), status(new QLabel(this)),
-        message(new QTextEdit(this)),
-        request_button(new QPushButton(tr("Request editing access"), this)),
-        cancel_request_button(new QPushButton(tr("Cancel request"), this)),
-        start_button(new QPushButton(tr("Start editing"), this)),
-        close_button(new QPushButton(tr("Close"), this)),
-        poll_timer(new QTimer(this)) {
-    setWindowTitle(tr("Editing access — %1").arg(project_title));
-#if defined(MAPPER_MOBILE)
-    if (parent) {
-      setAttribute(Qt::WA_WindowPropagation);
-      resize(parent->size());
-    }
-    auto mobile_font = font();
-    mobile_font.setPointSizeF(16.0);
-    setFont(mobile_font);
-    setStyleSheet(QStringLiteral(
-        "QDialog { background: palette(window); }"
-        "QTextEdit { background: palette(base); border: 1px solid "
-        "palette(midlight); border-radius: 10px; padding: 8px; }"
-        "QPushButton#editAccessPrimary { background: palette(button); "
-        "color: palette(button-text); border: 2px solid palette(accent); border-radius: 12px; "
-        "padding: 10px 14px; }"
-        "QPushButton#editAccessQuiet { background: transparent; border: 0; "
-        "color: palette(link); padding: 9px; }"));
-#else
-    resize(560, 410);
-#endif
-
-    auto *title = new QLabel(tr("Request editing access"), this);
-    auto title_font = title->font();
-    title_font.setPointSizeF(title_font.pointSizeF() * 1.5);
-    title_font.setBold(true);
-    title->setFont(title_font);
-    auto *intro = new QLabel(
-        tr("You can keep using the current approved revision read-only. "
-           "Request access when you need to publish map edits."),
-        this);
-    intro->setWordWrap(true);
-    status->setWordWrap(true);
-    message->setPlaceholderText(
-        tr("Optional note for the editor or map coordinator"));
-    message->setAcceptRichText(false);
-    message->setMaximumHeight(120);
-    auto *message_label = new QLabel(tr("Message (optional)"), this);
-
-    request_button->setObjectName(QStringLiteral("editAccessPrimary"));
-    start_button->setObjectName(QStringLiteral("editAccessPrimary"));
-    cancel_request_button->setObjectName(QStringLiteral("editAccessQuiet"));
-    close_button->setObjectName(QStringLiteral("editAccessQuiet"));
-    auto *buttons = new QHBoxLayout;
-    buttons->addWidget(cancel_request_button);
-    buttons->addStretch();
-    buttons->addWidget(close_button);
-    buttons->addWidget(request_button);
-    buttons->addWidget(start_button);
-    auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(20, 18, 20, 18);
-    layout->setSpacing(12);
-    layout->addWidget(title);
-    layout->addWidget(intro);
-    layout->addWidget(status);
-    layout->addWidget(message_label);
-    layout->addWidget(message);
-    layout->addStretch();
-    layout->addLayout(buttons);
-
-#if defined(MAPPER_MOBILE)
-    Util::keepStyleSheetsSynchronizedWithPalette(this);
-#endif
-
-    poll_timer->setSingleShot(true);
-    connect(poll_timer, &QTimer::timeout, this, [this] { pollRequest(); });
-    connect(request_button, &QPushButton::clicked, this,
-            [this] { createRequest(); });
-    connect(cancel_request_button, &QPushButton::clicked, this,
-            [this] { cancelRequest(); });
-    connect(start_button, &QPushButton::clicked, this, [this] {
-      if (!assignment_id.isEmpty()) {
-        this->start_editing(assignment_id);
-        accept();
-      }
-    });
-    connect(close_button, &QPushButton::clicked, this, &QDialog::reject);
-
-    start_button->hide();
-    cancel_request_button->hide();
-    if (!active_request.isEmpty())
-      applyRequest(active_request);
-    else if (!existing_assignment.isEmpty())
-      applyExistingAssignment(existing_assignment);
-    else
-      showReady();
-  }
-
-private:
-  void setBusy(bool value) {
-    busy = value;
-    request_button->setEnabled(!value);
-    cancel_request_button->setEnabled(!value);
-    start_button->setEnabled(!value);
-    message->setEnabled(!value && request_id.isEmpty());
-  }
-
-  void showReady() {
-    request_id.clear();
-    request_status.clear();
-    assignment_id.clear();
-    status->setText(
-        tr("Map Hub will route this to the current editor when the map is "
-           "checked out, notify the person who assigned that checkout, and "
-           "keep project coordinators available for recovery."));
-    message->setEnabled(true);
-    request_button->setText(tr("Request editing access"));
-    request_button->show();
-    cancel_request_button->hide();
-    start_button->hide();
-  }
-
-  void applyExistingAssignment(const QJsonObject &assignment) {
-    const auto candidate_id = assignment.value(QStringLiteral("id")).toString();
-    const auto candidate_status =
-        assignment.value(QStringLiteral("status")).toString();
-    if (QUuid(candidate_id).isNull() ||
-        (candidate_status != QLatin1String("offered") &&
-         candidate_status != QLatin1String("accepted") &&
-         candidate_status != QLatin1String("active"))) {
-      showReady();
-      return;
-    }
-    assignment_id = candidate_id;
-    status->setText(
-        tr("You already have an editable assignment for this map. Starting it "
-           "will acquire a current editing lease and synchronize the map."));
-    message->setEnabled(false);
-    request_button->hide();
-    cancel_request_button->hide();
-    start_button->show();
-  }
-
-  void applyRequest(const QJsonObject &envelope) {
-    auto request = envelope.value(QStringLiteral("request")).toObject();
-    if (request.isEmpty())
-      request = envelope;
-    const auto candidate_id = request.value(QStringLiteral("id")).toString();
-    const auto candidate_project =
-        request.value(QStringLiteral("project_id")).toString();
-    const auto candidate_status =
-        request.value(QStringLiteral("status")).toString();
-    static const QSet<QString> statuses = {
-        QStringLiteral("pending"), QStringLiteral("approved"),
-        QStringLiteral("declined"), QStringLiteral("cancelled"),
-        QStringLiteral("expired")};
-    if (QUuid(candidate_id).isNull() || candidate_project != project_id ||
-        !statuses.contains(candidate_status)) {
-      setBusy(false);
-      status->setText(
-          tr("Map Hub returned an invalid edit-access response. No local "
-             "authority was changed."));
-      return;
-    }
-
-    request_id = candidate_id;
-    request_status = candidate_status;
-    assignment_id = request.value(QStringLiteral("assignment"))
-                        .toObject()
-                        .value(QStringLiteral("id"))
-                        .toString();
-    if (request_changed)
-      request_changed(request);
-    setBusy(false);
-    message->setEnabled(false);
-    request_button->hide();
-    cancel_request_button->hide();
-    start_button->hide();
-
-    const auto resolution =
-        request.value(QStringLiteral("resolution_message")).toString();
-    if (request_status == QLatin1String("pending")) {
-      status->setText(
-          tr("Request pending. The current editor and the person who assigned "
-             "their checkout have been notified; Map Hub will also route it "
-             "to project coordinators when needed."));
-      cancel_request_button->show();
-      schedulePoll();
-    } else if (request_status == QLatin1String("approved") &&
-               !QUuid(assignment_id).isNull()) {
-      status->setText(
-          tr("Editing access approved. Start editing to acquire a current "
-             "lease and synchronize the connected workspace."));
-      start_button->show();
-      poll_timer->stop();
-    } else {
-      poll_timer->stop();
-      status->setText(
-          resolution.isEmpty()
-              ? tr("This request is %1. You can submit a new request if "
-                   "editing is still needed.")
-                    .arg(request_status)
-              : resolution);
-      request_id.clear();
-      idempotency_key.clear();
-      request_button->setText(tr("Request editing access again"));
-      request_button->show();
-      message->setEnabled(true);
-    }
-  }
-
-  void createRequest() {
-    if (!client || busy)
-      return;
-    const auto note = message->toPlainText().trimmed();
-    if (note.size() > 500 || note.toUtf8().size() > 2000) {
-      status->setText(
-          tr("Please shorten the message to 500 characters or fewer."));
-      return;
-    }
-    if (idempotency_key.isEmpty())
-      idempotency_key =
-          QStringLiteral("mapper-edit-access-%1")
-              .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-    setBusy(true);
-    status->setText(tr("Sending the edit-access request…"));
-    client->createEditAccessRequest(
-        project_id, note, idempotency_key,
-        [this](const QJsonObject &response,
-               const MapHubApiClient::Error &error) {
-          if (error) {
-            setBusy(false);
-            status->setText(error.message);
-            return;
-          }
-          applyRequest(response);
-        });
-  }
-
-  void cancelRequest() {
-    if (!client || busy || QUuid(request_id).isNull())
-      return;
-    setBusy(true);
-    status->setText(tr("Cancelling the request…"));
-    client->cancelEditAccessRequest(
-        request_id, [this](const QJsonObject &response,
-                           const MapHubApiClient::Error &error) {
-          if (error) {
-            setBusy(false);
-            status->setText(error.message);
-            return;
-          }
-          applyRequest(response);
-        });
-  }
-
-  void schedulePoll() {
-    if (request_status != QLatin1String("pending"))
-      return;
-    poll_timer->start(poll_delay_ms);
-    poll_delay_ms = std::min(poll_delay_ms * 2, 30000);
-  }
-
-  void pollRequest() {
-    if (!client || busy || request_status != QLatin1String("pending") ||
-        QUuid(request_id).isNull())
-      return;
-    client->editAccessRequest(
-        request_id, etag,
-        [this](const QJsonObject &response, const QString &response_etag,
-               bool not_modified, const MapHubApiClient::Error &error) {
-          if (!response_etag.isEmpty())
-            etag = response_etag;
-          if (error) {
-            status->setText(
-                tr("Request pending. Mapper is offline or could not refresh "
-                   "its status; it will try again automatically."));
-            schedulePoll();
-            return;
-          }
-          if (!not_modified) {
-            poll_delay_ms = 2000;
-            applyRequest(response);
-          } else {
-            schedulePoll();
-          }
-        });
-  }
-
-  QPointer<MapHubApiClient> client;
-  QString project_id;
-  RequestChanged request_changed;
-  StartEditing start_editing;
-  QLabel *status;
-  QTextEdit *message;
-  QPushButton *request_button;
-  QPushButton *cancel_request_button;
-  QPushButton *start_button;
-  QPushButton *close_button;
-  QTimer *poll_timer;
-  QString request_id;
-  QString request_status;
-  QString assignment_id;
-  QString idempotency_key;
-  QString etag;
-  int poll_delay_ms = 2000;
-  bool busy = false;
-};
-
+/** The fields of POST /api/v2/maps, plus the local symbol standard. */
 class ConnectedMapDialog final : public QDialog {
 public:
-  explicit ConnectedMapDialog(const QJsonObject &library, QWidget *parent)
-      : QDialog(parent), title(new QLineEdit(this)), kind(new QComboBox(this)),
-        venues(new QListWidget(this)), predecessors(new QListWidget(this)),
-        lineage(new QComboBox(this)), package_title(new QLineEdit(this)),
-        work_type(new QComboBox(this)), assignee(new QComboBox(this)),
-        crs(new QLineEdit(this)), scale(new QSpinBox(this)),
-        standard(new QLineEdit(this)), source_title(new QLineEdit(this)),
-        source_type(new QComboBox(this)), source_provider(new QLineEdit(this)),
-        source_crs(new QLineEdit(this)), source_resolution(new QLineEdit(this)),
-        exclusive(new QCheckBox(tr("Use an exclusive editing lease"), this)) {
-    setWindowTitle(tr("New connected map"));
+  explicit ConnectedMapDialog(const QJsonArray &maps, QWidget *parent)
+      : QDialog(parent), title(new QLineEdit(this)), venue(new QComboBox(this)),
+        region(new QComboBox(this)), crs(new QLineEdit(this)),
+        scale(new QSpinBox(this)), standard(new QLineEdit(this)) {
+    setWindowTitle(tr("New map"));
 #if defined(MAPPER_MOBILE)
     if (parent) {
       setAttribute(Qt::WA_WindowPropagation);
@@ -557,17 +213,16 @@ public:
     setFont(mobile_font);
     setStyleSheet(QStringLiteral(
         "QDialog { background: palette(window); }"
-        "QLineEdit, QComboBox, QSpinBox, QListWidget { background: "
+        "QLineEdit, QComboBox, QSpinBox { background: "
         "palette(base); border: 1px solid palette(midlight); "
         "border-radius: 8px; padding: 6px 8px; }"
-        "QListWidget::item { padding: 7px 5px; }"
         "QLabel#connectedMapSection { color: palette(window-text); "
         "padding-top: 12px; }"
         "QPushButton#connectedMapPrimary { background: palette(button); "
         "color: palette(button-text); border: 2px solid palette(accent); border-radius: 12px; "
         "padding: 10px 14px; }"));
 #else
-    resize(720, 780);
+    resize(560, 420);
 #endif
     auto *form_widget = new QWidget(this);
     auto *form = new QFormLayout(form_widget);
@@ -586,8 +241,8 @@ public:
       form->addRow(heading);
     };
     auto *intro = new QLabel(
-        tr("Create the Map Hub project, its first assignment, and the local "
-           "workspace as one guided setup."),
+        tr("Create the map on Map Studio, claim it for updating, and create "
+           "its local .omap file as one guided setup."),
         form_widget);
     intro->setWordWrap(true);
     intro->setStyleSheet(QStringLiteral("color: palette(window-text);"));
@@ -595,87 +250,36 @@ public:
     add_section(tr("Map"));
 #endif
     form->addRow(tr("Map name:"), title);
-    kind->addItem(tr("New map"), QStringLiteral("new_map"));
-    kind->addItem(tr("Remap"), QStringLiteral("remap"));
-    kind->addItem(tr("Combined map"), QStringLiteral("combination"));
-    kind->addItem(tr("Expansion"), QStringLiteral("expansion"));
-    kind->addItem(tr("Update"), QStringLiteral("update"));
-    form->addRow(tr("Workflow:"), kind);
-    venues->setSelectionMode(QAbstractItemView::ExtendedSelection);
-    venues->setMaximumHeight(105);
-    for (const auto value : library.value(QStringLiteral("venues")).toArray()) {
-      auto object = value.toObject();
-      auto label = object.value(QStringLiteral("name")).toString();
-      auto city = object.value(QStringLiteral("city")).toString();
-      if (!city.isEmpty())
-        label += QStringLiteral(" — ") + city;
-      auto *item = new QListWidgetItem(label, venues);
-      item->setData(id_role, object.value(QStringLiteral("id")).toString());
-    }
-    if (venues->count() == 1)
-      venues->item(0)->setSelected(true);
-    form->addRow(tr("Venue(s):"), venues);
 
-#if defined(MAPPER_MOBILE)
-    add_section(tr("Relationship to existing maps"));
-#endif
-    predecessors->setSelectionMode(QAbstractItemView::ExtendedSelection);
-    predecessors->setMaximumHeight(105);
-    for (const auto value :
-         library.value(QStringLiteral("projects")).toArray()) {
-      auto object = value.toObject();
-      QStringList venue_names;
-      for (const auto venue_name :
-           object.value(QStringLiteral("venue_names")).toArray())
-        venue_names.append(venue_name.toString());
-      auto label = object.value(QStringLiteral("title")).toString();
-      if (!venue_names.isEmpty())
-        label += QStringLiteral(" — ") + venue_names.join(QStringLiteral(", "));
-      auto *item = new QListWidgetItem(label, predecessors);
-      item->setData(id_role, object.value(QStringLiteral("id")).toString());
+    QStringList venue_names;
+    QStringList region_names;
+    for (const auto value : maps) {
+      const auto map = value.toObject();
+      const auto venue_name =
+          map.value(QStringLiteral("venue_name")).toString().trimmed();
+      const auto region_name =
+          map.value(QStringLiteral("region")).toString().trimmed();
+      if (!venue_name.isEmpty() && !venue_names.contains(venue_name))
+        venue_names.append(venue_name);
+      if (!region_name.isEmpty() && !region_names.contains(region_name))
+        region_names.append(region_name);
     }
-    form->addRow(tr("Prior map(s):"), predecessors);
-    lineage->addItem(tr("Incorporates as reference"),
-                     QStringLiteral("reference"));
-    lineage->addItem(tr("Combines"), QStringLiteral("combines"));
-    lineage->addItem(tr("Supersedes"), QStringLiteral("supersedes"));
-    lineage->addItem(tr("Partially supersedes"),
-                     QStringLiteral("partially_supersedes"));
-    lineage->addItem(tr("Expands"), QStringLiteral("expands"));
-    lineage->addItem(tr("Derived from"), QStringLiteral("derived"));
-    lineage->addItem(tr("Overlaps"), QStringLiteral("overlaps"));
-    form->addRow(tr("Relationship to prior map(s):"), lineage);
+    const auto locale_less = [](const QString &a, const QString &b) {
+      return a.localeAwareCompare(b) < 0;
+    };
+    std::sort(venue_names.begin(), venue_names.end(), locale_less);
+    std::sort(region_names.begin(), region_names.end(), locale_less);
+    venue->setEditable(true);
+    venue->addItems(venue_names);
+    venue->setCurrentText(QString{});
+    venue->lineEdit()->setPlaceholderText(tr("Optional"));
+    form->addRow(tr("Venue:"), venue);
+    region->setEditable(true);
+    region->addItems(region_names);
+    region->setCurrentText(QString{});
+    region->lineEdit()->setPlaceholderText(tr("Optional"));
+    form->addRow(tr("Region:"), region);
 
-#if defined(MAPPER_MOBILE)
-    add_section(tr("First assignment"));
-#endif
-    package_title->setText(tr("Prepare the basemap"));
-    form->addRow(tr("First work package:"), package_title);
-    work_type->addItem(tr("Basemap preparation"), QStringLiteral("basemap"));
-    work_type->addItem(tr("New field mapping"), QStringLiteral("new_mapping"));
-    work_type->addItem(tr("Remap"), QStringLiteral("remap"));
-    work_type->addItem(tr("Map update"), QStringLiteral("update"));
-    work_type->addItem(tr("Field check"), QStringLiteral("field_check"));
-    form->addRow(tr("Work type:"), work_type);
-    assignee->addItem(tr("Me (this connected account)"), QString{});
-    auto current_person_id =
-        library.value(QStringLiteral("current_person_id")).toString();
-    auto can_assign_others = library.value(QStringLiteral("capabilities"))
-                                 .toObject()
-                                 .value(QStringLiteral("can_assign_others"))
-                                 .toBool();
-    if (can_assign_others) {
-      for (const auto value :
-           library.value(QStringLiteral("people")).toArray()) {
-        auto person = value.toObject();
-        if (person.value(QStringLiteral("id")).toString() == current_person_id)
-          continue;
-        assignee->addItem(
-            person.value(QStringLiteral("display_name")).toString(),
-            person.value(QStringLiteral("id")).toString());
-      }
-    }
-    form->addRow(tr("Assign first work to:"), assignee);
 #if defined(MAPPER_MOBILE)
     add_section(tr("Technical target"));
 #endif
@@ -688,56 +292,16 @@ public:
     standard->setPlaceholderText(QStringLiteral("ISOM 2017-2"));
     form->addRow(tr("Symbol standard:"), standard);
 #if defined(MAPPER_MOBILE)
-    add_section(tr("Primary source dataset — optional"));
-    auto *source_help = new QLabel(
-        tr("Leave the dataset name empty when the source is not known yet."),
-        form_widget);
-    source_help->setWordWrap(true);
-    source_help->setStyleSheet(
-        QStringLiteral("color: palette(window-text);"));
-    form->addRow(source_help);
-#endif
-    source_title->setPlaceholderText(
-        tr("Optional, e.g. 2025 King County LiDAR"));
-    form->addRow(tr("Primary source dataset:"), source_title);
-    source_type->addItem(tr("LiDAR"), QStringLiteral("lidar"));
-    source_type->addItem(tr("Aerial imagery"), QStringLiteral("imagery"));
-    source_type->addItem(tr("Legacy map"), QStringLiteral("legacy_map"));
-    source_type->addItem(tr("Scan"), QStringLiteral("scan"));
-    source_type->addItem(tr("Survey"), QStringLiteral("survey"));
-    source_type->addItem(tr("OpenStreetMap"), QStringLiteral("osm"));
-    source_type->addItem(tr("Other"), QStringLiteral("other"));
-    form->addRow(tr("Source type:"), source_type);
-    form->addRow(tr("Source provider:"), source_provider);
-    source_crs->setPlaceholderText(QStringLiteral("EPSG:6596"));
-    form->addRow(tr("Source horizontal CRS:"), source_crs);
-    source_resolution->setPlaceholderText(tr("e.g. 3 ft or 1 m"));
-    form->addRow(tr("Source resolution:"), source_resolution);
-#if defined(MAPPER_MOBILE)
-    for (auto *widget : {static_cast<QWidget *>(source_type),
-                         static_cast<QWidget *>(source_provider),
-                         static_cast<QWidget *>(source_crs),
-                         static_cast<QWidget *>(source_resolution)})
-      widget->setEnabled(false);
-    connect(source_title, &QLineEdit::textChanged, this,
-            [this](const QString &text) {
-              const auto enabled = !text.trimmed().isEmpty();
-              source_type->setEnabled(enabled);
-              source_provider->setEnabled(enabled);
-              source_crs->setEnabled(enabled);
-              source_resolution->setEnabled(enabled);
-            });
     for (auto *widget : findChildren<QLineEdit *>())
       widget->setMinimumHeight(42);
     for (auto *widget : findChildren<QComboBox *>())
       widget->setMinimumHeight(42);
 #endif
-    exclusive->setChecked(true);
-    form->addRow(exclusive);
-    auto *note =
-        new QLabel(tr("The Map Hub project and audit record are created before "
-                      "Mapper creates the local .omap workspace."),
-                   this);
+    auto *note = new QLabel(
+        tr("Map Studio creates the map and claims it for you before Mapper "
+           "creates the local .omap file. Publish its first revision from "
+           "the File menu."),
+        this);
     note->setWordWrap(true);
 #if defined(MAPPER_MOBILE)
     note->setStyleSheet(QStringLiteral("color: palette(window-text);"));
@@ -746,35 +310,20 @@ public:
     auto *buttons = new QDialogButtonBox(
         QDialogButtonBox::Cancel | QDialogButtonBox::Ok, this);
 #if defined(MAPPER_MOBILE)
-    buttons->button(QDialogButtonBox::Ok)->setText(tr("Create in Map Hub"));
+    buttons->button(QDialogButtonBox::Ok)->setText(tr("Create on Map Studio"));
     buttons->button(QDialogButtonBox::Ok)->setMinimumHeight(44);
     buttons->button(QDialogButtonBox::Ok)
         ->setObjectName(QStringLiteral("connectedMapPrimary"));
 #endif
     connect(buttons, &QDialogButtonBox::accepted, this, [this] {
-      if (title->text().trimmed().isEmpty() ||
-          venues->selectedItems().isEmpty() ||
-          package_title->text().trimmed().isEmpty()) {
-        QMessageBox::warning(this, tr("New connected map"),
-                             tr("Choose a map name, at least one venue, and a "
-                                "first work package."));
+      if (title->text().trimmed().isEmpty()) {
+        QMessageBox::warning(this, tr("New map"), tr("Enter a map name."));
         return;
       }
-      auto workflow = kind->currentData().toString();
-      auto prior_count = predecessors->selectedItems().size();
-      if (workflow == QLatin1String("combination") && prior_count < 2) {
-        QMessageBox::warning(
-            this, tr("New connected map"),
-            tr("A combined map must identify at least two prior maps."));
-        return;
-      }
-      if ((workflow == QLatin1String("remap") ||
-           workflow == QLatin1String("expansion") ||
-           workflow == QLatin1String("update")) &&
-          prior_count == 0) {
-        QMessageBox::warning(
-            this, tr("New connected map"),
-            tr("This workflow must identify the prior map it changes."));
+      if (parseEpsg(crs->text()) < 0) {
+        QMessageBox::warning(this, tr("New map"),
+                             tr("Enter the target CRS as an EPSG code, for "
+                                "example EPSG:6596, or leave it empty."));
         return;
       }
       accept();
@@ -796,100 +345,47 @@ public:
 #if defined(MAPPER_MOBILE)
     Util::keepStyleSheetsSynchronizedWithPalette(this);
 #endif
-
-    connect(kind, &QComboBox::currentIndexChanged, this, [this] {
-      auto value = kind->currentData().toString();
-      if (value == QLatin1String("combination"))
-        lineage->setCurrentIndex(lineage->findData(QStringLiteral("combines")));
-      else if (value == QLatin1String("expansion"))
-        lineage->setCurrentIndex(lineage->findData(QStringLiteral("expands")));
-      else if (value == QLatin1String("remap"))
-        lineage->setCurrentIndex(
-            lineage->findData(QStringLiteral("supersedes")));
-      else if (value == QLatin1String("update"))
-        lineage->setCurrentIndex(
-            lineage->findData(QStringLiteral("partially_supersedes")));
-    });
   }
 
+  /** The body of POST /api/v2/maps. */
   QJsonObject payload() const {
-    QJsonArray venue_ids;
-    for (const auto *item : venues->selectedItems())
-      venue_ids.append(item->data(id_role).toString());
-    QJsonArray predecessor_ids;
-    for (const auto *item : predecessors->selectedItems())
-      predecessor_ids.append(item->data(id_role).toString());
-    QJsonObject work{
-        {QStringLiteral("title"), package_title->text().trimmed()},
-        {QStringLiteral("type"), work_type->currentData().toString()},
-        {QStringLiteral("exclusive_editing"), exclusive->isChecked()},
-    };
-    if (!assignee->currentData().toString().isEmpty())
-      work.insert(QStringLiteral("assignee_id"),
-                  assignee->currentData().toString());
     QJsonObject result{
-        {QStringLiteral("title"), title->text().trimmed()},
-        {QStringLiteral("kind"), kind->currentData().toString()},
-        {QStringLiteral("venue_ids"), venue_ids},
-        {QStringLiteral("predecessor_ids"), predecessor_ids},
-        {QStringLiteral("lineage_relationship"),
-         lineage->currentData().toString()},
-        {QStringLiteral("target"),
-         QJsonObject{
-             {QStringLiteral("crs"), crs->text().trimmed()},
-             {QStringLiteral("scale"), scale->value()},
-             {QStringLiteral("symbol_standard"), standard->text().trimmed()},
-         }},
-        {QStringLiteral("access_class"), QStringLiteral("members")},
-        {QStringLiteral("work_package"), work},
+        {QStringLiteral("title"), mapTitle()},
+        {QStringLiteral("scale"), scale->value()},
     };
-    if (!source_title->text().trimmed().isEmpty()) {
-      result.insert(
-          QStringLiteral("source_dataset"),
-          QJsonObject{
-              {QStringLiteral("title"), source_title->text().trimmed()},
-              {QStringLiteral("dataset_type"),
-               source_type->currentData().toString()},
-              {QStringLiteral("provider"), source_provider->text().trimmed()},
-              {QStringLiteral("horizontal_crs"), source_crs->text().trimmed()},
-              {QStringLiteral("resolution"),
-               source_resolution->text().trimmed()},
-          });
-    }
+    const auto venue_name = venue->currentText().trimmed();
+    if (!venue_name.isEmpty())
+      result.insert(QStringLiteral("venue_name"), venue_name);
+    const auto region_name = region->currentText().trimmed();
+    if (!region_name.isEmpty())
+      result.insert(QStringLiteral("region"), region_name);
+    const auto epsg = parseEpsg(crs->text());
+    if (epsg > 0)
+      result.insert(QStringLiteral("canonical_epsg"), epsg);
     return result;
   }
 
   QString mapTitle() const { return title->text().trimmed(); }
+
+  /** What the local map is created with. */
   ManagedMapWorkspace workspaceDefaults() const {
     ManagedMapWorkspace defaults;
-    defaults.target_crs = crs->text().trimmed();
+    defaults.project_title = mapTitle();
+    const auto epsg = parseEpsg(crs->text());
+    if (epsg > 0)
+      defaults.target_crs = QStringLiteral("EPSG:%1").arg(epsg);
     defaults.target_scale = scale->value();
     defaults.symbol_standard = standard->text().trimmed();
     return defaults;
   }
-  bool startLocally() const {
-    return assignee->currentData().toString().isEmpty();
-  }
-  QString assigneeName() const { return assignee->currentText(); }
 
 private:
   QLineEdit *title;
-  QComboBox *kind;
-  QListWidget *venues;
-  QListWidget *predecessors;
-  QComboBox *lineage;
-  QLineEdit *package_title;
-  QComboBox *work_type;
-  QComboBox *assignee;
+  QComboBox *venue;
+  QComboBox *region;
   QLineEdit *crs;
   QSpinBox *scale;
   QLineEdit *standard;
-  QLineEdit *source_title;
-  QComboBox *source_type;
-  QLineEdit *source_provider;
-  QLineEdit *source_crs;
-  QLineEdit *source_resolution;
-  QCheckBox *exclusive;
 };
 
 } // namespace
@@ -902,24 +398,18 @@ MapHubDialog::MapHubDialog(MainWindow *window)
       first_use_server(new QLineEdit(first_use_page)),
       first_use_workspace(new QLineEdit(first_use_page)),
       first_use_token(new QLineEdit(first_use_page)),
-      first_use_invite(new QLineEdit(first_use_page)),
       first_use_account_tabs(new QTabWidget(first_use_page)),
       first_use_browse(new QPushButton(tr("Choose…"), first_use_page)),
       connect_button(
-          new QPushButton(tr("Connect and open Map Hub"), first_use_page)),
-      invitation_button(
-          new QPushButton(tr("Set up account in browser…"), first_use_page)),
+          new QPushButton(tr("Connect and open Map Studio"), first_use_page)),
       connection_label(new QLabel(this)), activity_label(new QLabel(this)),
-      tabs(new QTabWidget(this)), assignment_list(new QTreeWidget(this)),
-      project_list(new QTreeWidget(this)), event_list(new QTreeWidget(this)),
-      start_button(new QPushButton(tr("Start selected assignment"), this)),
+      tabs(new QTabWidget(this)), my_work_list(new QTreeWidget(this)),
+      map_list(new QTreeWidget(this)),
+      start_button(new QPushButton(tr("Start updating"), this)),
       open_project_button(new QPushButton(tr("Open selected map"), this)),
-      request_access_button(
-          new QPushButton(tr("Request editing access…"), this)),
-      open_event_button(new QPushButton(tr("Open event in Map Hub…"), this)),
-      new_button(new QPushButton(tr("New connected map…"), this)),
+      new_button(new QPushButton(tr("New map…"), this)),
       refresh_button(new QPushButton(tr("Refresh"), this)) {
-  setWindowTitle(tr("Map Hub — library and assignments"));
+  setWindowTitle(tr("Map Studio — maps and my work"));
 #if defined(MAPPER_MOBILE)
   if (window) {
     setAttribute(Qt::WA_WindowPropagation);
@@ -974,22 +464,22 @@ MapHubDialog::MapHubDialog(MainWindow *window)
   pages->setMinimumSize({});
   pages->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
 
-  auto *first_use_title = new QLabel(tr("Connect to Map Hub"), first_use_page);
+  auto *first_use_title =
+      new QLabel(tr("Connect to Map Studio"), first_use_page);
   auto title_font = first_use_title->font();
   title_font.setPointSizeF(title_font.pointSizeF() * 1.65);
   title_font.setBold(true);
   first_use_title->setFont(title_font);
   auto *first_use_intro = new QLabel(
-      tr("Sign in securely with your Map Hub passkey, use an invitation, or "
-         "connect with a token."),
+      tr("Sign in securely with your Map Studio passkey, or connect with a "
+         "token."),
       first_use_page);
   first_use_intro->setWordWrap(true);
   first_use_intro->setStyleSheet(
       QStringLiteral("color: palette(window-text);"));
   first_use_status->setWordWrap(true);
 
-  first_use_server->setPlaceholderText(
-      QStringLiteral("https://maps.example.org"));
+  first_use_server->setPlaceholderText(default_server_url);
   auto *workspace_row = new QWidget(first_use_page);
   auto *workspace_layout = new QHBoxLayout(workspace_row);
   workspace_layout->setContentsMargins({});
@@ -1001,7 +491,7 @@ MapHubDialog::MapHubDialog(MainWindow *window)
 
   auto make_back_button = [this](QWidget *parent) {
     auto *back = new QToolButton(parent);
-    back->setText(tr("‹ Map Hub"));
+    back->setText(tr("‹ Map Studio"));
     back->setObjectName(QStringLiteral("mapHubBack"));
     back->setToolButtonStyle(Qt::ToolButtonTextOnly);
     back->setAutoRaise(true);
@@ -1027,7 +517,7 @@ MapHubDialog::MapHubDialog(MainWindow *window)
   landing_layout->addSpacing(10);
   auto *passkey_choice = new QCommandLinkButton(
       tr("Sign in with passkey"),
-      tr("Open Map Hub in Safari, sign in, and approve this iPhone."),
+      tr("Open Map Studio in Safari, sign in, and approve this iPhone."),
       landing_page);
   passkey_choice->setObjectName(QStringLiteral("mapHubChoice"));
   auto choice_font = passkey_choice->font();
@@ -1036,19 +526,9 @@ MapHubDialog::MapHubDialog(MainWindow *window)
   passkey_choice->setIcon(ActionIcon::fromName(u"arrow-right"));
   passkey_choice->setIconSize(QSize(24, 24));
   passkey_choice->setMinimumHeight(80);
-  auto *invitation_choice = new QCommandLinkButton(
-      tr("Use an invitation"),
-      tr("Create or join an account using a token from your map librarian."),
-      landing_page);
-  invitation_choice->setObjectName(QStringLiteral("mapHubChoice"));
-  invitation_choice->setFont(choice_font);
-  invitation_choice->setIcon(ActionIcon::fromName(u"arrow-right"));
-  invitation_choice->setIconSize(QSize(24, 24));
-  invitation_choice->setMinimumHeight(80);
   auto *token_choice = new QCommandLinkButton(
       tr("Connect an existing account"),
-      tr("Paste the Mapper connection token from your Map Hub profile."),
-      landing_page);
+      tr("Paste a Mapper connection token from Map Studio."), landing_page);
   token_choice->setObjectName(QStringLiteral("mapHubChoice"));
   token_choice->setFont(choice_font);
   token_choice->setIcon(ActionIcon::fromName(u"arrow-right"));
@@ -1060,13 +540,6 @@ MapHubDialog::MapHubDialog(MainWindow *window)
   choice_layout->setContentsMargins({});
   choice_layout->setSpacing(0);
   choice_layout->addWidget(passkey_choice);
-  auto *passkey_separator = new QFrame(choice_group);
-  passkey_separator->setFrameShape(QFrame::NoFrame);
-  passkey_separator->setFixedHeight(1);
-  passkey_separator->setStyleSheet(
-      QStringLiteral("background: palette(midlight); border: 0;"));
-  choice_layout->addWidget(passkey_separator);
-  choice_layout->addWidget(invitation_choice);
   auto *choice_separator = new QFrame(choice_group);
   choice_separator->setFrameShape(QFrame::NoFrame);
   choice_separator->setFixedHeight(1);
@@ -1100,33 +573,6 @@ MapHubDialog::MapHubDialog(MainWindow *window)
   landing_layout->addStretch();
   first_use_flow->addWidget(landing_page);
 
-  auto *invitation_page = new QWidget(first_use_flow);
-  auto *invitation_layout = new QVBoxLayout(invitation_page);
-  invitation_layout->setContentsMargins(20, 12, 20, 18);
-  invitation_layout->setSpacing(12);
-  invitation_layout->addWidget(make_back_button(invitation_page));
-  invitation_layout->addWidget(
-      make_flow_title(tr("Use an invitation"), invitation_page));
-  auto *invitation_help = new QLabel(
-      tr("Paste the invitation from your map librarian. Account setup opens "
-         "in Safari and offers a passkey first."),
-      invitation_page);
-  invitation_help->setWordWrap(true);
-  invitation_help->setStyleSheet(
-      QStringLiteral("color: palette(window-text);"));
-  invitation_layout->addWidget(invitation_help);
-  auto *invitation_label = new QLabel(tr("Invitation token"), invitation_page);
-  invitation_layout->addWidget(invitation_label);
-  first_use_invite->setEchoMode(QLineEdit::Password);
-  first_use_invite->setMinimumHeight(44);
-  invitation_layout->addWidget(first_use_invite);
-  invitation_button->setText(tr("Continue in Safari"));
-  invitation_button->setMinimumHeight(48);
-  invitation_button->setObjectName(QStringLiteral("mapHubPrimary"));
-  invitation_layout->addWidget(invitation_button);
-  invitation_layout->addStretch();
-  first_use_flow->addWidget(invitation_page);
-
   auto *token_page = new QWidget(first_use_flow);
   auto *token_layout = new QVBoxLayout(token_page);
   token_layout->setContentsMargins(20, 12, 20, 18);
@@ -1134,8 +580,8 @@ MapHubDialog::MapHubDialog(MainWindow *window)
   token_layout->addWidget(make_back_button(token_page));
   token_layout->addWidget(make_flow_title(tr("Connect account"), token_page));
   auto *token_help = new QLabel(
-      tr("Copy the Mapper connection token from your Map Hub profile and "
-         "paste it below. It is stored securely on this iPhone."),
+      tr("Paste a Mapper connection token from Map Studio below. It is "
+         "stored securely on this iPhone."),
       token_page);
   token_help->setWordWrap(true);
   token_help->setStyleSheet(
@@ -1146,7 +592,7 @@ MapHubDialog::MapHubDialog(MainWindow *window)
   first_use_token->setPlaceholderText(tr("Mapper API token"));
   first_use_token->setMinimumHeight(44);
   token_layout->addWidget(first_use_token);
-  connect_button->setText(tr("Connect to Map Hub"));
+  connect_button->setText(tr("Connect to Map Studio"));
   connect_button->setMinimumHeight(48);
   connect_button->setObjectName(QStringLiteral("mapHubPrimary"));
   token_layout->addWidget(connect_button);
@@ -1162,7 +608,7 @@ MapHubDialog::MapHubDialog(MainWindow *window)
       make_flow_title(tr("Connection details"), connection_page));
   auto *connection_help = new QLabel(
       tr("Most people can keep these defaults. Change them only for another "
-         "Map Hub server or workspace location."),
+         "Map Studio server or workspace location."),
       connection_page);
   connection_help->setWordWrap(true);
   connection_help->setStyleSheet(
@@ -1171,7 +617,7 @@ MapHubDialog::MapHubDialog(MainWindow *window)
   auto *connection_form = new QFormLayout;
   connection_form->setRowWrapPolicy(QFormLayout::WrapAllRows);
   connection_form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-  connection_form->addRow(tr("Map Hub server"), first_use_server);
+  connection_form->addRow(tr("Map Studio server"), first_use_server);
   connection_form->addRow(tr("Local map workspaces"), workspace_row);
   connection_layout->addLayout(connection_form);
   auto *connection_done = new QPushButton(tr("Done"), connection_page);
@@ -1190,8 +636,8 @@ MapHubDialog::MapHubDialog(MainWindow *window)
   passkey_layout->addWidget(
       make_flow_title(tr("Sign in with passkey"), passkey_page));
   auto *passkey_help = new QLabel(
-      tr("Safari will open Map Hub. Sign in with your passkey, confirm the "
-         "matching code, then return to Mapper."),
+      tr("Safari will open Map Studio. Sign in with your passkey, confirm "
+         "the matching code, then return to Mapper."),
       passkey_page);
   passkey_help->setWordWrap(true);
   passkey_help->setStyleSheet(
@@ -1210,7 +656,7 @@ MapHubDialog::MapHubDialog(MainWindow *window)
   passkey_status->setWordWrap(true);
   passkey_layout->addWidget(passkey_status);
   passkey_open_browser =
-      new QPushButton(tr("Open Map Hub in Safari"), passkey_page);
+      new QPushButton(tr("Open Map Studio in Safari"), passkey_page);
   passkey_open_browser->setMinimumHeight(48);
   passkey_open_browser->setObjectName(QStringLiteral("mapHubPrimary"));
   passkey_open_browser->hide();
@@ -1226,16 +672,15 @@ MapHubDialog::MapHubDialog(MainWindow *window)
     if (!passkey_verification_url.isEmpty())
       QDesktopServices::openUrl(passkey_verification_url);
   });
-  connect(invitation_choice, &QCommandLinkButton::clicked, this, [this] {
-    first_use_flow->setCurrentIndex(1);
-    first_use_invite->setFocus();
-  });
-  connect(token_choice, &QCommandLinkButton::clicked, this, [this] {
-    first_use_flow->setCurrentIndex(2);
-    first_use_token->setFocus();
-  });
+  connect(token_choice, &QCommandLinkButton::clicked, this,
+          [this, token_page] {
+            first_use_flow->setCurrentWidget(token_page);
+            first_use_token->setFocus();
+          });
   connect(change_connection, &QAbstractButton::clicked, this,
-          [this] { first_use_flow->setCurrentIndex(3); });
+          [this, connection_page] {
+            first_use_flow->setCurrentWidget(connection_page);
+          });
   connect(connection_done, &QAbstractButton::clicked, this, [this] {
     first_use_connection_summary->setText(
         tr("%1\nMaps stay in %2")
@@ -1245,7 +690,7 @@ MapHubDialog::MapHubDialog(MainWindow *window)
 #else
   auto *connection_form = new QFormLayout;
   connection_form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-  connection_form->addRow(tr("Map Hub server:"), first_use_server);
+  connection_form->addRow(tr("Map Studio server:"), first_use_server);
   connection_form->addRow(tr("Local map workspaces:"), workspace_row);
 
   passkey_page = new QWidget(first_use_account_tabs);
@@ -1271,7 +716,7 @@ MapHubDialog::MapHubDialog(MainWindow *window)
   passkey_status->setWordWrap(true);
   passkey_layout->addWidget(passkey_status);
   passkey_open_browser =
-      new QPushButton(tr("Open Map Hub in browser"), passkey_page);
+      new QPushButton(tr("Open Map Studio in browser"), passkey_page);
   passkey_open_browser->hide();
   passkey_layout->addWidget(passkey_open_browser);
   passkey_layout->addStretch();
@@ -1283,28 +728,13 @@ MapHubDialog::MapHubDialog(MainWindow *window)
       QDesktopServices::openUrl(passkey_verification_url);
   });
 
-  auto *invitation_page = new QWidget(first_use_account_tabs);
-  auto *invitation_form = new QFormLayout(invitation_page);
-  invitation_form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-  first_use_invite->setEchoMode(QLineEdit::Password);
-  auto *invitation_help = new QLabel(
-      tr("Account setup opens in your browser. A passkey is offered first; "
-         "you can choose a password there instead."),
-      invitation_page);
-  invitation_help->setWordWrap(true);
-  invitation_form->addRow(invitation_help);
-  invitation_form->addRow(tr("Invitation token:"), first_use_invite);
-  invitation_form->addRow(invitation_button);
-  first_use_account_tabs->addTab(invitation_page, tr("I have an invitation"));
-
   auto *token_page = new QWidget(first_use_account_tabs);
   auto *token_form = new QFormLayout(token_page);
   token_form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
   first_use_token->setEchoMode(QLineEdit::Password);
   first_use_token->setPlaceholderText(tr("Mapper API token"));
   auto *token_help = new QLabel(
-      tr("Use this if a Map Hub administrator gave you an account token "
-         "instead of an invitation."),
+      tr("Use this if a Map Studio administrator gave you an account token."),
       token_page);
   token_help->setWordWrap(true);
   token_form->addRow(token_help);
@@ -1357,22 +787,18 @@ MapHubDialog::MapHubDialog(MainWindow *window)
 
   connection_label->setWordWrap(true);
   activity_label->setWordWrap(true);
-  assignment_list->setHeaderLabels(
-      {tr("Map / task"), tr("Editing"), tr("Status"), tr("Due")});
-  assignment_list->setRootIsDecorated(true);
-  project_list->setHeaderLabels({tr("Venue / map"), tr("City / type"),
-                                 tr("Status"), tr("Revision"), tr("Events")});
-  project_list->setRootIsDecorated(true);
-  event_list->setHeaderLabels({tr("Event"), tr("Date"), tr("Venue"), tr("Map"),
-                               tr("Status"), tr("Series")});
-  event_list->setRootIsDecorated(true);
+  my_work_list->setHeaderLabels(
+      {tr("Map"), tr("Venue"), tr("Revision"), tr("Updating since")});
+  my_work_list->setRootIsDecorated(false);
+  map_list->setHeaderLabels({tr("Venue / map"), tr("Revision"),
+                             tr("Updating"), tr("Updated"), QString{}});
+  map_list->setRootIsDecorated(true);
 #if defined(MAPPER_MOBILE)
-  tabs->addTab(assignment_list, tr("My work"));
-  tabs->addTab(project_list, tr("Maps"));
-  tabs->addTab(event_list, tr("Events"));
+  tabs->addTab(my_work_list, tr("My work"));
+  tabs->addTab(map_list, tr("Maps"));
   tabs->tabBar()->setExpanding(true);
   tabs->tabBar()->setUsesScrollButtons(false);
-  for (auto *tree : {assignment_list, project_list, event_list}) {
+  for (auto *tree : {my_work_list, map_list}) {
     tree->setHeaderHidden(true);
     tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     tree->setWordWrap(true);
@@ -1385,28 +811,25 @@ MapHubDialog::MapHubDialog(MainWindow *window)
     for (int column = 1; column < tree->columnCount(); ++column)
       tree->setColumnHidden(column, true);
   }
-  project_list->setRootIsDecorated(false);
-  project_list->setObjectName(QStringLiteral("mapHubVenueList"));
-  project_list->setSelectionMode(QAbstractItemView::NoSelection);
-  project_list->setFocusPolicy(Qt::NoFocus);
-  project_list->setEditTriggers(QAbstractItemView::NoEditTriggers);
-  project_list->setColumnHidden(4, false);
-  project_list->header()->setSectionResizeMode(4, QHeaderView::Fixed);
-  project_list->setColumnWidth(4, 52);
+  map_list->setRootIsDecorated(false);
+  map_list->setObjectName(QStringLiteral("mapHubVenueList"));
+  map_list->setSelectionMode(QAbstractItemView::NoSelection);
+  map_list->setFocusPolicy(Qt::NoFocus);
+  map_list->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  map_list->setColumnHidden(4, false);
+  map_list->header()->setSectionResizeMode(4, QHeaderView::Fixed);
+  map_list->setColumnWidth(4, 52);
 #else
-  tabs->addTab(project_list, tr("Venues & maps"));
-  tabs->addTab(event_list, tr("Events"));
-  tabs->addTab(assignment_list, tr("My work"));
+  map_list->setColumnHidden(4, true);
+  tabs->addTab(map_list, tr("Maps"));
+  tabs->addTab(my_work_list, tr("My work"));
 #endif
   auto *buttons = new QVBoxLayout;
 #if defined(MAPPER_MOBILE)
-  start_button->setText(tr("Open selected assignment"));
+  start_button->setText(tr("Continue updating"));
   open_project_button->setText(tr("View selected revision"));
-  request_access_button->setText(tr("Request editing access"));
-  open_event_button->setText(tr("Open selected event"));
-  new_button->setText(tr("Create connected map"));
-  for (auto *button : {start_button, open_project_button, request_access_button,
-                       open_event_button, new_button}) {
+  new_button->setText(tr("Create new map"));
+  for (auto *button : {start_button, open_project_button, new_button}) {
     button->setMinimumHeight(44);
     button->setObjectName(QStringLiteral("mapHubLibraryPrimary"));
   }
@@ -1414,8 +837,6 @@ MapHubDialog::MapHubDialog(MainWindow *window)
 #endif
   buttons->addWidget(start_button);
   buttons->addWidget(open_project_button);
-  buttons->addWidget(request_access_button);
-  buttons->addWidget(open_event_button);
   buttons->addWidget(new_button);
 #if defined(MAPPER_MOBILE)
   auto *close = new QPushButton(tr("Close"), this);
@@ -1436,7 +857,7 @@ MapHubDialog::MapHubDialog(MainWindow *window)
   auto *library_layout = new QVBoxLayout(library_page);
 #if defined(MAPPER_MOBILE)
   library_layout->setContentsMargins(12, 12, 12, 12);
-  auto *library_title = new QLabel(tr("Map Hub"), library_page);
+  auto *library_title = new QLabel(tr("Map Studio"), library_page);
   auto library_title_font = library_title->font();
   library_title_font.setPointSizeF(library_title_font.pointSizeF() * 1.6);
   library_title_font.setBold(true);
@@ -1459,33 +880,25 @@ MapHubDialog::MapHubDialog(MainWindow *window)
           &MapHubDialog::browseFirstUseWorkspace);
   connect(connect_button, &QPushButton::clicked, this,
           &MapHubDialog::connectExistingAccount);
-  connect(invitation_button, &QPushButton::clicked, this,
-          &MapHubDialog::openFirstUseInvitation);
   connect(first_use_close, &QPushButton::clicked, this, &QDialog::reject);
   connect(refresh_button, &QPushButton::clicked, this, &MapHubDialog::refresh);
   connect(start_button, &QPushButton::clicked, this,
-          &MapHubDialog::startSelectedAssignment);
+          &MapHubDialog::startSelectedMap);
   connect(open_project_button, &QPushButton::clicked, this,
           &MapHubDialog::openSelectedProject);
-  connect(request_access_button, &QPushButton::clicked, this,
-          &MapHubDialog::requestSelectedProjectAccess);
-  connect(open_event_button, &QPushButton::clicked, this,
-          &MapHubDialog::openSelectedEvent);
   connect(new_button, &QPushButton::clicked, this,
           &MapHubDialog::createConnectedMap);
   connect(close, &QPushButton::clicked, this, &QDialog::reject);
-  connect(assignment_list, &QTreeWidget::itemSelectionChanged, this,
+  connect(my_work_list, &QTreeWidget::itemSelectionChanged, this,
           &MapHubDialog::updateActions);
-  connect(project_list, &QTreeWidget::itemSelectionChanged, this,
+  connect(map_list, &QTreeWidget::itemSelectionChanged, this,
           &MapHubDialog::updateActions);
 #if defined(MAPPER_MOBILE)
-  connect(project_list, &QAbstractItemView::pressed, this, [this] {
-    project_list->setCurrentItem(nullptr);
-    project_list->clearSelection();
+  connect(map_list, &QAbstractItemView::pressed, this, [this] {
+    map_list->setCurrentItem(nullptr);
+    map_list->clearSelection();
   });
 #endif
-  connect(event_list, &QTreeWidget::itemSelectionChanged, this,
-          &MapHubDialog::updateActions);
   connect(tabs, &QTabWidget::currentChanged, this,
           &MapHubDialog::updateActions);
 #if defined(MAPPER_MOBILE)
@@ -1495,20 +908,10 @@ MapHubDialog::MapHubDialog(MainWindow *window)
     }
   });
 #endif
-#if defined(MAPPER_MOBILE)
-  connect(event_list, &QTreeWidget::itemClicked, this,
-          [](QTreeWidgetItem *item) {
-            if (item->data(0, item_kind_role).toString() ==
-                QLatin1String("event_group"))
-              item->setExpanded(!item->isExpanded());
-          });
-#endif
-  connect(assignment_list, &QTreeWidget::itemDoubleClicked, this,
-          [this] { startSelectedAssignment(); });
-  connect(project_list, &QTreeWidget::itemDoubleClicked, this,
+  connect(my_work_list, &QTreeWidget::itemDoubleClicked, this,
+          [this] { startSelectedMap(); });
+  connect(map_list, &QTreeWidget::itemDoubleClicked, this,
           [this] { openSelectedProject(); });
-  connect(event_list, &QTreeWidget::itemDoubleClicked, this,
-          [this] { openSelectedEvent(); });
 #if defined(MAPPER_MOBILE)
   Util::keepStyleSheetsSynchronizedWithPalette(this);
 #endif
@@ -1521,8 +924,12 @@ void MapHubDialog::showFirstUse(const QString &problem) {
   clearPasskeyConnection();
   auto server =
       Settings::getInstance().getSetting(Settings::MapHub_ServerUrl).toString();
-  if (server.trimmed().isEmpty())
-    server = QStringLiteral("https://maps.zudark.net");
+  // Map Hub users still have its URL saved. Map Studio replaced it, so offer
+  // the Map Studio server instead.
+  if (server.trimmed().isEmpty() ||
+      QUrl::fromUserInput(server).host().compare(
+          retired_map_hub_host, Qt::CaseInsensitive) == 0)
+    server = default_server_url;
   first_use_server->setText(server);
   auto workspace_root = Settings::getInstance()
                             .getSetting(Settings::MapHub_WorkspaceRoot)
@@ -1555,19 +962,44 @@ void MapHubDialog::setFirstUseBusy(bool value, const QString &message) {
   first_use_workspace->setEnabled(!value);
   first_use_browse->setEnabled(!value);
   first_use_token->setEnabled(!value);
-  first_use_invite->setEnabled(!value);
   first_use_account_tabs->setEnabled(!value);
   if (first_use_flow)
     first_use_flow->setEnabled(!value);
   connect_button->setEnabled(!value);
-  invitation_button->setEnabled(!value);
 }
 
 void MapHubDialog::browseFirstUseWorkspace() {
   auto selected = QFileDialog::getExistingDirectory(
-      this, tr("Choose Map Hub workspace folder"), first_use_workspace->text());
+      this, tr("Choose Map Studio workspace folder"),
+      first_use_workspace->text());
   if (!selected.isEmpty())
     first_use_workspace->setText(selected);
+}
+
+void MapHubDialog::probeServer(const QString &server,
+                               std::function<void()> on_map_studio) {
+  auto *probe = new MapHubApiClient(server, QString{}, this);
+  probe->health([this, probe, server,
+                 on_map_studio = std::move(on_map_studio)](
+                    const QJsonObject &response,
+                    const MapHubApiClient::Error &error) {
+    probe->deleteLater();
+    if (!error &&
+        response.value(QStringLiteral("api")).toString() == QLatin1String("v2")) {
+      on_map_studio();
+      return;
+    }
+    if (error && error.http_status == 0) {
+      setFirstUseBusy(false, tr("Mapper could not reach %1: %2")
+                                 .arg(server, error.message));
+      return;
+    }
+    setFirstUseBusy(
+        false,
+        tr("%1 is not a Map Studio server. Map Hub has been replaced by "
+           "Cascade Map Studio; connect to %2 instead.")
+            .arg(server, default_server_url));
+  });
 }
 
 void MapHubDialog::beginPasskeyConnection() {
@@ -1577,65 +1009,62 @@ void MapHubDialog::beginPasskeyConnection() {
     return;
 
   clearPasskeyConnection();
-  setFirstUseBusy(true, tr("Creating a secure sign-in request…"));
-  passkey_server = server;
-  passkey_workspace_root = workspace_root;
+  setFirstUseBusy(true, tr("Checking the Map Studio server…"));
+  probeServer(server, [this, server, workspace_root] {
+    setFirstUseBusy(true, tr("Creating a secure sign-in request…"));
+    passkey_server = server;
+    passkey_workspace_root = workspace_root;
 #if defined(MAPPER_MOBILE)
-  const auto client_name = tr("Mapper on iPhone");
+    const auto client_name = tr("Mapper on iPhone");
 #else
-  const auto client_name = tr("Mapper desktop");
+    const auto client_name = tr("Mapper desktop");
 #endif
-  passkey_connection = new MapHubDeviceAuthorization(server, client_name, this);
-  connect(passkey_connection, &MapHubDeviceAuthorization::verificationRequired,
-          this, [this](const QUrl &url, const QString &user_code) {
-            passkey_verification_url = url;
-            passkey_code->setText(user_code);
-            passkey_status->setText(tr("Waiting for approval in browser…"));
-            passkey_open_browser->show();
+    passkey_connection =
+        new MapHubDeviceAuthorization(server, client_name, this);
+    connect(passkey_connection,
+            &MapHubDeviceAuthorization::verificationRequired, this,
+            [this](const QUrl &url, const QString &user_code) {
+              passkey_verification_url = url;
+              passkey_code->setText(user_code);
+              passkey_status->setText(tr("Waiting for approval in browser…"));
+              passkey_open_browser->show();
 #if defined(MAPPER_MOBILE)
-            passkey_open_browser->setText(tr("Open Map Hub in Safari"));
+              passkey_open_browser->setText(tr("Open Map Studio in Safari"));
 #else
-            passkey_open_browser->setText(tr("Open Map Hub in browser"));
+              passkey_open_browser->setText(tr("Open Map Studio in browser"));
 #endif
-            setFirstUseBusy(false);
+              setFirstUseBusy(false);
 #if defined(MAPPER_MOBILE)
-            first_use_flow->setCurrentWidget(passkey_page);
+              first_use_flow->setCurrentWidget(passkey_page);
 #else
-            first_use_account_tabs->setCurrentWidget(passkey_page);
+              first_use_account_tabs->setCurrentWidget(passkey_page);
 #endif
-            if (!QDesktopServices::openUrl(passkey_verification_url))
-              passkey_status->setText(
-                  tr("Mapper could not open the browser. Use the button below "
-                     "to try again."));
-          });
-  connect(passkey_connection, &MapHubDeviceAuthorization::completed, this,
-          [this](const MapHubDeviceAuthorization::Result &result,
-                 const MapHubApiClient::Error &error) {
-            auto *connection = passkey_connection.data();
-            passkey_connection = nullptr;
-            if (connection)
-              connection->deleteLater();
-            if (error) {
-              setFirstUseBusy(
-                  false,
-                  error.http_status == 404
-                      ? tr("Passkey sign-in is not available on this Map Hub "
-                           "server yet. Use a connection token for now.")
-                      : error.message);
-              if (passkey_status)
-                passkey_status->setText(error.message);
-              return;
-            }
-            QString storage_error;
-            if (!saveFirstUseConnection(passkey_server, passkey_workspace_root,
-                                        result.token, storage_error)) {
-              passkey_status->setText(storage_error);
-              return;
-            }
-            clearPasskeyConnection();
-            refresh();
-          });
-  passkey_connection->start();
+              if (!QDesktopServices::openUrl(passkey_verification_url))
+                passkey_status->setText(
+                    tr("Mapper could not open the browser. Use the button "
+                       "below to try again."));
+            });
+    connect(passkey_connection, &MapHubDeviceAuthorization::completed, this,
+            [this](const MapHubDeviceAuthorization::Result &result,
+                   const MapHubApiClient::Error &error) {
+              auto *connection = passkey_connection.data();
+              passkey_connection = nullptr;
+              if (connection)
+                connection->deleteLater();
+              if (error) {
+                setFirstUseBusy(false, error.message);
+                if (passkey_status)
+                  passkey_status->setText(error.message);
+                return;
+              }
+              const auto connected_server = passkey_server;
+              const auto connected_workspace_root = passkey_workspace_root;
+              clearPasskeyConnection();
+              verifyAndSaveConnection(connected_server,
+                                      connected_workspace_root, result.token);
+            });
+    passkey_connection->start();
+  });
 }
 
 void MapHubDialog::clearPasskeyConnection() {
@@ -1661,9 +1090,9 @@ bool MapHubDialog::firstUseConnection(QString &server,
                                       QString &workspace_root) {
   auto url = QUrl::fromUserInput(first_use_server->text().trimmed());
   if (!MapHubApiClient::isAcceptableServerUrl(url)) {
-    QMessageBox::warning(this, tr("Map Hub"),
-                         tr("Enter an HTTPS Map Hub URL. HTTP is allowed only "
-                            "for localhost development."));
+    QMessageBox::warning(this, tr("Map Studio"),
+                         tr("Enter an HTTPS Map Studio URL. HTTP is allowed "
+                            "only for localhost development."));
     return false;
   }
   server = url.adjusted(QUrl::StripTrailingSlash).toString();
@@ -1671,16 +1100,16 @@ bool MapHubDialog::firstUseConnection(QString &server,
   workspace_root = normalizedMapHubWorkspaceRoot(workspace_root);
   if (DocumentPath::isContentUri(workspace_root)) {
     QMessageBox::warning(
-        this, tr("Map Hub"),
-        tr("Choose a local folder for Map Hub workspaces. Individual maps can "
-           "still be exported through the document provider."));
+        this, tr("Map Studio"),
+        tr("Choose a local folder for Map Studio workspaces. Individual maps "
+           "can still be exported through the document provider."));
     return false;
   }
   workspace_root = QDir(workspace_root).absolutePath();
   if (!QDir().mkpath(workspace_root) ||
       !QFileInfo(workspace_root).isWritable()) {
     QMessageBox::warning(
-        this, tr("Map Hub"),
+        this, tr("Map Studio"),
         tr("Mapper could not create or write to the local workspace folder."));
     return false;
   }
@@ -1710,25 +1139,30 @@ bool MapHubDialog::saveFirstUseConnection(const QString &server,
   return true;
 }
 
-void MapHubDialog::connectExistingAccount() {
-  QString server;
-  QString workspace_root;
-  if (!firstUseConnection(server, workspace_root))
-    return;
-  auto token = first_use_token->text().trimmed();
-  if (token.isEmpty()) {
-    QMessageBox::warning(this, tr("Map Hub"),
-                         tr("Enter the account token you were given."));
-    return;
-  }
+void MapHubDialog::verifyAndSaveConnection(const QString &server,
+                                           const QString &workspace_root,
+                                           const QString &token) {
   setFirstUseBusy(true, tr("Checking the account…"));
   auto *request_client = new MapHubApiClient(server, token, this);
-  request_client->library([this, request_client, server, workspace_root,
-                           token](const QJsonObject &,
-                                  const MapHubApiClient::Error &error) {
+  request_client->me([this, request_client, server, workspace_root, token](
+                         const QJsonObject &response,
+                         const MapHubApiClient::Error &error) {
     request_client->deleteLater();
     if (error) {
-      setFirstUseBusy(false, error.message);
+      setFirstUseBusy(false,
+                      error.code == QLatin1String("unauthorized")
+                          ? tr("Map Studio did not accept this account token.")
+                          : error.message);
+      return;
+    }
+    const auto user_id = response.value(QStringLiteral("user"))
+                             .toObject()
+                             .value(QStringLiteral("id"))
+                             .toString();
+    if (QUuid(user_id).isNull()) {
+      setFirstUseBusy(false,
+                      tr("Map Studio did not identify the account. Nothing "
+                         "was saved."));
       return;
     }
     QString storage_error;
@@ -1737,78 +1171,93 @@ void MapHubDialog::connectExistingAccount() {
       return;
     }
     first_use_token->clear();
+    setFirstUseBusy(false);
     refresh();
   });
 }
 
-void MapHubDialog::openFirstUseInvitation() {
+void MapHubDialog::connectExistingAccount() {
   QString server;
   QString workspace_root;
   if (!firstUseConnection(server, workspace_root))
     return;
-  const auto invitation = first_use_invite->text().trimmed();
-  static const QRegularExpression invitation_pattern(
-      QStringLiteral("^[A-Za-z0-9_-]{20,200}$"));
-  if (!invitation_pattern.match(invitation).hasMatch()) {
-    QMessageBox::warning(this, tr("Map Hub"),
-                         tr("Enter the invitation token from your map "
-                            "librarian."));
+  auto token = first_use_token->text().trimmed();
+  if (token.isEmpty()) {
+    QMessageBox::warning(this, tr("Map Studio"),
+                         tr("Enter the account token you were given."));
     return;
   }
-  auto url = QUrl::fromUserInput(server).adjusted(QUrl::StripTrailingSlash);
-  url.setPath(QStringLiteral("/join/%1/").arg(invitation));
-  url.setQuery(QString{});
-  url.setFragment(QString{});
-  if (!QDesktopServices::openUrl(url)) {
-    QMessageBox::warning(this, tr("Map Hub"),
-                         tr("Mapper could not open account setup in your "
-                            "browser."));
-    return;
+  setFirstUseBusy(true, tr("Checking the Map Studio server…"));
+  probeServer(server, [this, server, workspace_root, token] {
+    verifyAndSaveConnection(server, workspace_root, token);
+  });
+}
+
+QString MapHubDialog::myUserId() const {
+  return me_response.value(QStringLiteral("user"))
+      .toObject()
+      .value(QStringLiteral("id"))
+      .toString();
+}
+
+bool MapHubDialog::canEdit() const {
+  return me_response.value(QStringLiteral("capabilities"))
+      .toObject()
+      .value(QStringLiteral("can_edit"))
+      .toBool();
+}
+
+bool MapHubDialog::canCreateMap() const {
+  return me_response.value(QStringLiteral("capabilities"))
+      .toObject()
+      .value(QStringLiteral("can_create_map"))
+      .toBool();
+}
+
+QString MapHubDialog::mapperRoleMessage() const {
+  return tr("Your Map Studio account can view maps but not update them. A "
+            "club admin must grant you the mapper role.");
+}
+
+QJsonObject MapHubDialog::mapById(const QString &map_id) const {
+  for (const auto value : maps_response) {
+    const auto map = value.toObject();
+    if (map.value(QStringLiteral("id")).toString() == map_id)
+      return map;
   }
-#if defined(MAPPER_MOBILE)
-  first_use_flow->setCurrentIndex(2);
-#else
-  first_use_account_tabs->setCurrentIndex(1);
-#endif
-  first_use_status->setText(
-      tr("Finish account setup in your browser, copy the Mapper connection "
-         "token, then paste it here."));
-  first_use_token->setFocus();
+  return {};
 }
 
 void MapHubDialog::setBusy(bool value, const QString &message) {
   busy = value;
   activity_label->setText(message);
   refresh_button->setEnabled(!busy);
-  auto can_create = library_response.value(QStringLiteral("capabilities"))
-                        .toObject()
-                        .value(QStringLiteral("can_create_project"))
-                        .toBool();
-  new_button->setEnabled(
-      !busy && can_create &&
-      !library_response.value(QStringLiteral("venues")).toArray().isEmpty());
   updateActions();
 }
 
 void MapHubDialog::showError(const QString &title,
                              const MapHubApiClient::Error &error) {
   auto detail = error.message;
-  if (error.code == QLatin1String("editing_context_precondition_required") ||
-      error.code == QLatin1String("editing_context_precondition_failed"))
-    detail = tr("Map Hub changed while Mapper was checking this work. Refresh "
-                "My work and try again. Nothing was opened or changed.");
-  else if (error.code == QLatin1String("unauthorized"))
-    detail = tr("This device's Map Hub connection has expired. Reconnect from "
-                "Map Hub, then try again. Your local maps are unchanged.");
-  else if (error.code == QLatin1String("network_error"))
-    detail = tr("Mapper could not reach Map Hub. Your work remains saved on "
-                "this device; try again when the connection is available.");
+  if (error.code == QLatin1String("unauthorized"))
+    detail = tr("This device's Map Studio connection has expired. Reconnect "
+                "from Map Studio, then try again. Your local maps are "
+                "unchanged.");
+  else if (error.code == QLatin1String("forbidden"))
+    detail = mapperRoleMessage();
+  else if (error.code == QLatin1String("not_found"))
+    detail = tr("This map is no longer on Map Studio. Refresh the list and "
+                "try again.");
+  else if (error.code == QLatin1String("network_error") &&
+           error.http_status == 0)
+    detail = tr("Mapper could not reach Map Studio. Your work remains saved "
+                "on this device; try again when the connection is "
+                "available.");
   if (detail.isEmpty())
-    detail = tr("Map Hub could not complete that request. Nothing local was "
-                "discarded or overwritten.");
+    detail = tr("Map Studio could not complete that request. Nothing local "
+                "was discarded or overwritten.");
   QMessageBox box(QMessageBox::Warning, title, detail, QMessageBox::Ok, this);
   if (!error.code.isEmpty())
-    box.setDetailedText(tr("Map Hub diagnostic code: %1").arg(error.code));
+    box.setDetailedText(tr("Map Studio diagnostic code: %1").arg(error.code));
   box.exec();
 }
 
@@ -1821,7 +1270,7 @@ void MapHubDialog::refresh() {
       Settings::getInstance().getSetting(Settings::MapHub_ServerUrl).toString();
   auto credential = MapHubCredentials::readToken(server);
   if (!credential.error.isEmpty()) {
-    showFirstUse(tr("Mapper could not read the saved Map Hub account: %1")
+    showFirstUse(tr("Mapper could not read the saved Map Studio account: %1")
                      .arg(credential.error));
     setFirstUseBusy(false, first_use_status->text());
     return;
@@ -1829,6 +1278,14 @@ void MapHubDialog::refresh() {
   if (credential.token.isEmpty()) {
     showFirstUse();
     setFirstUseBusy(false);
+    return;
+  }
+  if (QUrl::fromUserInput(server).host().compare(
+          retired_map_hub_host, Qt::CaseInsensitive) == 0) {
+    showFirstUse(tr("Map Hub has been replaced by Cascade Map Studio. "
+                    "Connect to Map Studio to continue; your local maps are "
+                    "unchanged."));
+    setFirstUseBusy(false, first_use_status->text());
     return;
   }
   client = new MapHubApiClient(server, credential.token, this);
@@ -1841,46 +1298,67 @@ void MapHubDialog::refresh() {
   imagery::TileNetworkManager::instance().setBearerCredential(
       QUrl(server), credential.token.toUtf8(),
       MapHubCredentials::accountName(server).toUtf8());
-  setBusy(true, tr("Loading venues, maps, events, and assignments…"));
+  setBusy(true, tr("Loading maps…"));
   auto *request_client = client.data();
-  request_client->library(
-      [this, server, request_client](const QJsonObject &response,
-                                     const MapHubApiClient::Error &error) {
-        if (client != request_client)
-          return;
-        if (error) {
-          connection_label->setText(
-              tr("Could not connect to %1: %2").arg(server, error.message));
-          setBusy(false);
-          return;
-        }
-        populate(response);
+  request_client->me([this, server, request_client](
+                         const QJsonObject &me,
+                         const MapHubApiClient::Error &error) {
+    if (client != request_client)
+      return;
+    if (error) {
+      setBusy(false);
+      if (error.code == QLatin1String("unauthorized")) {
+        showFirstUse(tr("This device's Map Studio connection has expired. "
+                        "Connect again; your local maps are unchanged."));
+        setFirstUseBusy(false, first_use_status->text());
+        return;
+      }
+      if (error.http_status == 404 ||
+          error.code == QLatin1String("invalid_response")) {
+        // The saved server answers, but not as Map Studio: most likely the
+        // retired Map Hub.
+        showFirstUse(tr("%1 is not a Map Studio server. Map Hub has been "
+                        "replaced by Cascade Map Studio; connect to Map "
+                        "Studio to continue.")
+                         .arg(server));
+        setFirstUseBusy(false, first_use_status->text());
+        return;
+      }
+      connection_label->setText(
+          tr("Could not connect to %1: %2").arg(server, error.message));
+      return;
+    }
+    request_client->maps([this, server, request_client, me](
+                             const QJsonObject &response,
+                             const MapHubApiClient::Error &maps_error) {
+      if (client != request_client)
+        return;
+      if (maps_error) {
+        connection_label->setText(tr("Could not load the maps on %1: %2")
+                                      .arg(server, maps_error.message));
         setBusy(false);
-      });
+        return;
+      }
+      populate(me, response.value(QStringLiteral("maps")).toArray());
+      setBusy(false);
+    });
+  });
 }
 
-void MapHubDialog::populate(const QJsonObject &response) {
+void MapHubDialog::populate(const QJsonObject &me, const QJsonArray &maps) {
 #if defined(MAPPER_MOBILE)
-  for (auto *tree : {assignment_list, project_list, event_list})
+  for (auto *tree : {my_work_list, map_list})
     tree->setUpdatesEnabled(false);
 #endif
-  library_response = response;
-  const auto current_person_id =
-      response.value(QStringLiteral("current_person_id")).toString();
-  if (!current_person_id.isEmpty()) {
-    QString current_person_name;
-    for (const auto value :
-         response.value(QStringLiteral("people")).toArray()) {
-      const auto person = value.toObject();
-      if (person.value(QStringLiteral("id")).toString() == current_person_id) {
-        current_person_name =
-            person.value(QStringLiteral("display_name")).toString();
-        break;
-      }
-    }
-    const auto server = Settings::getInstance()
-                            .getSetting(Settings::MapHub_ServerUrl)
-                            .toString();
+  me_response = me;
+  maps_response = maps;
+  const auto user = me.value(QStringLiteral("user")).toObject();
+  const auto my_id = user.value(QStringLiteral("id")).toString();
+  const auto my_name = user.value(QStringLiteral("display_name")).toString();
+  const auto server =
+      Settings::getInstance().getSetting(Settings::MapHub_ServerUrl).toString();
+  if (!my_id.isEmpty()) {
+    // Field sketches attribute their strokes to this account.
     const auto account_key =
         QStringLiteral("FieldSketches/MapHub/%1/")
             .arg(QString::fromLatin1(
@@ -1888,171 +1366,133 @@ void MapHubDialog::populate(const QJsonObject &response) {
                                          QCryptographicHash::Sha256)
                     .toHex()));
     QSettings settings;
-    settings.setValue(account_key + QStringLiteral("person_id"),
-                      current_person_id);
-    settings.setValue(account_key + QStringLiteral("display_name"),
-                      current_person_name);
+    settings.setValue(account_key + QStringLiteral("person_id"), my_id);
+    settings.setValue(account_key + QStringLiteral("display_name"), my_name);
   }
-  auto organization = response.value(QStringLiteral("organization")).toObject();
-  connection_label->setText(
-      tr("Connected to %1")
-          .arg(organization.value(QStringLiteral("name")).toString()));
-  assignment_list->clear();
-  const auto projection = MapHubWorkItemProjection::fromLibrary(response);
-  if (!projection.contract_available) {
-    auto *unavailable = new QTreeWidgetItem(
-        assignment_list,
-        {tr("My work is unavailable"), {}, tr("Map Hub update required"), {}});
-    unavailable->setFlags((unavailable->flags() | Qt::ItemIsEnabled) &
-                          ~Qt::ItemIsSelectable);
-    unavailable->setToolTip(
-        0, tr("Map Hub did not return its consolidated work-item list. "
-              "Nothing can be opened from the legacy assignment list."));
-  }
+  auto connection_text = tr("Connected to %1 as %2")
+                             .arg(QUrl::fromUserInput(server).host(), my_name);
+  if (!canEdit())
+    connection_text += QLatin1Char('\n') +
+                       tr("You can view and open maps. A club admin can grant "
+                          "you the mapper role to update them.");
+  connection_label->setText(connection_text);
 
-  QHash<QString, QVector<MapHubWorkItemRow>> open_work;
-  QHash<QString, QVector<MapHubWorkItemRow>> waiting_work;
-  QHash<QString, QVector<MapHubWorkItemRow>> history_work;
-  for (const auto &row : projection.rows) {
-    if (row.bucket == MapHubWorkItemRow::Bucket::Active ||
-        row.bucket == MapHubWorkItemRow::Bucket::Reconciliation)
-      open_work[row.project_id].append(row);
-    else if (row.bucket == MapHubWorkItemRow::Bucket::WaitingReview)
-      waiting_work[row.project_id].append(row);
-    else
-      history_work[row.project_id].append(row);
-  }
-
-  const auto display_enum = [](QString value) {
-    value.replace(QLatin1Char('_'), QLatin1Char(' '));
-    if (!value.isEmpty())
-      value[0] = value.at(0).toUpper();
-    return value;
+  const auto claim_state = [&my_id](const QJsonObject &map) {
+    const auto claim = map.value(QStringLiteral("claim")).toObject();
+    if (claim.isEmpty())
+      return QString{};
+    return claim.value(QStringLiteral("user_id")).toString() == my_id
+               ? QStringLiteral("mine")
+               : QStringLiteral("other");
   };
-  const auto add_bucket = [this, &display_enum](
-                              const QHash<QString, QVector<MapHubWorkItemRow>>
-                                  &groups,
-                              const QString &title, const QString &detail,
-                              bool expanded) {
-    if (groups.isEmpty())
-      return;
-    int count = 0;
-    for (const auto &rows : groups)
-      count += int(rows.size());
-    auto *bucket = new QTreeWidgetItem(
-        assignment_list, {tr("%1 (%2)").arg(title).arg(count), {}, detail, {}});
-    bucket->setData(0, item_kind_role, QStringLiteral("assignment_bucket"));
-    bucket->setFlags((bucket->flags() | Qt::ItemIsEnabled) &
-                     ~Qt::ItemIsSelectable);
-    auto bucket_font = bucket->font(0);
-    bucket_font.setBold(true);
-    bucket->setFont(0, bucket_font);
-
-    auto project_ids = groups.keys();
-    std::sort(project_ids.begin(), project_ids.end(),
-              [this](const auto &a, const auto &b) {
-                return projectTitle(a).localeAwareCompare(projectTitle(b)) < 0;
-              });
-    for (const auto &project_id : project_ids) {
-      auto *project_item =
-          new QTreeWidgetItem(bucket, {projectTitle(project_id), {}, {}, {}});
-      project_item->setData(0, item_kind_role,
-                            QStringLiteral("assignment_project"));
-      project_item->setData(0, project_id_role, project_id);
-      project_item->setFlags((project_item->flags() | Qt::ItemIsEnabled) &
-                             ~Qt::ItemIsSelectable);
-      auto project_font = project_item->font(0);
-      project_font.setBold(true);
-      project_item->setFont(0, project_font);
-
-      for (const auto &row : groups.value(project_id)) {
-        auto task_title = row.task_title;
-        if (task_title.isEmpty())
-          task_title = row.bucket == MapHubWorkItemRow::Bucket::History
-                           ? tr("Previous map work")
-                       : row.bucket == MapHubWorkItemRow::Bucket::WaitingReview
-                           ? tr("Map work awaiting review")
-                           : tr("Map work needs attention");
-        const auto editing =
-            row.actionable ? tr("Ready")
-            : row.bucket == MapHubWorkItemRow::Bucket::WaitingReview
-                ? tr("Waiting for review")
-            : row.bucket == MapHubWorkItemRow::Bucket::History
-                ? tr("History")
-                : tr("Needs attention");
-        auto *item = new QTreeWidgetItem(
-            project_item, {task_title, editing,
-                           display_enum(row.assignment_status), row.due_on});
-        item->setData(0, id_role, row.assignment_id);
-        item->setData(0, project_id_role, row.project_id);
-        item->setData(0, status_role, row.assignment_status);
-        item->setData(0, package_type_role, row.package_type);
-        item->setData(0, title_role, task_title);
-        item->setData(0, actionable_role, row.actionable);
-        item->setData(0, workspace_id_role, row.workspace_id);
-        item->setData(0, actionability_problem_role, row.problem);
-        item->setData(0, item_kind_role, QStringLiteral("work_item"));
-        if (!row.problem.isEmpty())
-          item->setToolTip(0, row.problem);
-#if defined(MAPPER_MOBILE)
-        QStringList details{editing};
-        if (!row.assignment_status.isEmpty())
-          details.append(display_enum(row.assignment_status));
-        if (!row.due_on.isEmpty())
-          details.append(tr("Due %1").arg(row.due_on));
-        item->setText(0, task_title + QLatin1Char('\n') +
-                             details.join(QStringLiteral("  •  ")));
-#endif
-      }
-      project_item->setExpanded(true);
-    }
-    bucket->setExpanded(expanded);
+  const auto claim_text = [&claim_state](const QJsonObject &map) {
+    const auto state = claim_state(map);
+    if (state.isEmpty())
+      return QString{};
+    if (state == QLatin1String("mine"))
+      return tr("updating (you)");
+    auto name = map.value(QStringLiteral("claim"))
+                    .toObject()
+                    .value(QStringLiteral("display_name"))
+                    .toString();
+    if (name.isEmpty())
+      name = tr("another mapper");
+    return tr("being updated by %1").arg(name);
+  };
+  const auto revision_text = [](const QJsonObject &map) {
+    const auto revision =
+        map.value(QStringLiteral("current_revision")).toObject();
+    return revision.isEmpty()
+               ? tr("no revision yet")
+               : tr("r%1").arg(
+                     revision.value(QStringLiteral("number")).toInt());
+  };
+  const auto has_revision = [](const QJsonObject &map) {
+    return !map.value(QStringLiteral("current_revision")).toObject().isEmpty();
+  };
+  const auto map_title = [](const QJsonObject &map) {
+    auto title = map.value(QStringLiteral("title")).toString();
+    return title.isEmpty() ? tr("Untitled map") : title;
   };
 
-  add_bucket(open_work, tr("Open work"), tr("Continue or resolve"), true);
-  add_bucket(waiting_work, tr("Waiting for review"), tr("Review checkpoints"),
-             true);
-  add_bucket(history_work, tr("History"), tr("Completed and closed"), false);
-  for (int column = 0; column < assignment_list->columnCount(); ++column)
-    assignment_list->resizeColumnToContents(column);
-  project_list->clear();
-#if defined(MAPPER_MOBILE)
-  QHash<QString, QVector<QJsonObject>> projects_by_venue;
-  for (const auto value :
-       response.value(QStringLiteral("projects")).toArray()) {
-    const auto project = value.toObject();
-    const auto venues = project.value(QStringLiteral("venues")).toArray();
-    if (venues.isEmpty()) {
-      projects_by_venue[QString{}].append(project);
+  QVector<QJsonObject> sorted;
+  for (const auto value : maps)
+    sorted.append(value.toObject());
+  std::sort(sorted.begin(), sorted.end(),
+            [](const QJsonObject &a, const QJsonObject &b) {
+              const auto by_group = mapGroup(a).localeAwareCompare(mapGroup(b));
+              if (by_group != 0)
+                return by_group < 0;
+              return a.value(QStringLiteral("title"))
+                         .toString()
+                         .localeAwareCompare(
+                             b.value(QStringLiteral("title")).toString()) < 0;
+            });
+
+  my_work_list->clear();
+  for (const auto &map : sorted) {
+    if (claim_state(map) != QLatin1String("mine"))
       continue;
-    }
-    for (const auto venue_value : venues) {
-      const auto venue_id =
-          venue_value.toObject().value(QStringLiteral("id")).toString();
-      if (!venue_id.isEmpty())
-        projects_by_venue[venue_id].append(project);
-    }
+    const auto since = formatTimestamp(map.value(QStringLiteral("claim"))
+                                           .toObject()
+                                           .value(QStringLiteral("claimed_at"))
+                                           .toString());
+    auto *item = new QTreeWidgetItem(
+        my_work_list,
+        {map_title(map), mapGroup(map), revision_text(map), since});
+    item->setData(0, id_role, map.value(QStringLiteral("id")).toString());
+    item->setData(0, item_kind_role, QStringLiteral("map"));
+    item->setData(0, title_role, map_title(map));
+    item->setData(0, has_revision_role, has_revision(map));
+    item->setData(0, claim_state_role, QStringLiteral("mine"));
+#if defined(MAPPER_MOBILE)
+    QStringList details{mapGroup(map), revision_text(map)};
+    if (!since.isEmpty())
+      details.append(tr("since %1").arg(since));
+    details.removeAll(QString{});
+    item->setText(0, map_title(map) + QLatin1Char('\n') +
+                         details.join(QStringLiteral("  •  ")));
+#endif
   }
+  if (my_work_list->topLevelItemCount() == 0) {
+    auto *placeholder = new QTreeWidgetItem(
+        my_work_list, {tr("You are not updating any maps. Choose a map in "
+                          "Maps and start updating it."),
+                       {}, {}, {}});
+    placeholder->setData(0, item_kind_role, QStringLiteral("placeholder"));
+    placeholder->setFlags((placeholder->flags() | Qt::ItemIsEnabled) &
+                          ~Qt::ItemIsSelectable);
+  }
+#if !defined(MAPPER_MOBILE)
+  for (int column = 0; column < my_work_list->columnCount(); ++column)
+    my_work_list->resizeColumnToContents(column);
+#endif
 
-  auto add_venue = [this](const QString &venue_id, const QString &name,
-                          const QString &city,
-                          const QVector<QJsonObject> &projects) {
-    if (projects.isEmpty())
-      return;
+  map_list->clear();
+  QStringList groups;
+  QHash<QString, QVector<QJsonObject>> maps_by_group;
+  for (const auto &map : sorted) {
+    const auto group = mapGroup(map);
+    if (!maps_by_group.contains(group))
+      groups.append(group);
+    maps_by_group[group].append(map);
+  }
+  // Maps without a venue or region come last.
+  if (groups.removeAll(QString{}) > 0)
+    groups.append(QString{});
+#if defined(MAPPER_MOBILE)
+  for (const auto &group : std::as_const(groups)) {
+    const auto group_maps = maps_by_group.value(group);
+    const auto name = group.isEmpty() ? tr("No venue") : group;
     auto *item = new QTreeWidgetItem({name, {}, {}, {}, {}});
-    item->setData(0, id_role, venue_id);
     item->setData(0, item_kind_role, QStringLiteral("venue"));
     item->setData(0, title_role, name);
-    QStringList details;
-    details.append(city);
-    details.append(tr("%n map(s)", nullptr, int(projects.size())));
-    details.removeAll(QString{});
     item->setText(0, name + QLatin1Char('\n') +
-                         details.join(QStringLiteral("  •  ")));
+                         tr("%n map(s)", nullptr, int(group_maps.size())));
     item->setFlags(item->flags() & ~Qt::ItemIsSelectable);
-    project_list->addTopLevelItem(item);
+    map_list->addTopLevelItem(item);
 
-    auto *more = new QToolButton(project_list);
+    auto *more = new QToolButton(map_list);
     more->setObjectName(QStringLiteral("mapHubVenueMore"));
     more->setAutoRaise(true);
     more->setFocusPolicy(Qt::NoFocus);
@@ -2063,222 +1503,63 @@ void MapHubDialog::populate(const QJsonObject &response) {
     more->setAccessibleName(tr("Choose a map at %1").arg(name));
     more->setPopupMode(QToolButton::InstantPopup);
     auto *menu = new QMenu(more);
-    for (const auto &project : projects) {
-      const auto project_id = project.value(QStringLiteral("id")).toString();
-      const auto project_title =
-          project.value(QStringLiteral("title")).toString();
-      const auto revision =
-          project.value(QStringLiteral("current_revision")).toObject();
-      auto *map_menu = menu->addMenu(project_title);
-      auto revision_label =
-          revision.isEmpty()
-              ? tr("No current revision")
-              : tr("Current revision: r%1")
-                    .arg(revision.value(QStringLiteral("number")).toInt());
-      const auto revision_state =
-          revision.value(QStringLiteral("state")).toString();
-      if (!revision_state.isEmpty())
-        revision_label += QStringLiteral("  •  ") + revision_state;
-      auto *revision_action = map_menu->addAction(revision_label);
-      revision_action->setEnabled(false);
+    for (const auto &map : group_maps) {
+      const auto map_id = map.value(QStringLiteral("id")).toString();
+      const auto title = map_title(map);
+      auto *map_menu = menu->addMenu(title);
+      QStringList status{revision_text(map), claim_text(map)};
+      status.removeAll(QString{});
+      auto *status_action =
+          map_menu->addAction(status.join(QStringLiteral("  •  ")));
+      status_action->setEnabled(false);
       map_menu->addSeparator();
       auto *open_action = map_menu->addAction(tr("Open read-only"));
-
-      bool can_start_editing = false;
-      for (int i = 0; i < assignment_list->topLevelItemCount(); ++i) {
-        const auto *assignment = assignment_list->topLevelItem(i);
-        if (assignment->data(0, project_id_role).toString() == project_id &&
-            assignmentCanStart(assignment)) {
-          can_start_editing = true;
-          break;
-        }
-      }
-      auto *access_action = map_menu->addAction(
-          can_start_editing ? tr("Start editing…")
-                            : tr("Request editing access…"));
+      open_action->setEnabled(has_revision(map));
+      auto *update_action = map_menu->addAction(
+          claim_state(map) == QLatin1String("mine") ? tr("Continue updating…")
+                                                    : tr("Start updating…"));
       connect(open_action, &QAction::triggered, this,
-              [this, project_id, project_title] {
-                openProject(project_id, project_title);
-              });
-      connect(access_action, &QAction::triggered, this,
-              [this, project_id, project_title] {
-                requestProjectAccess(project_id, project_title);
-              });
+              [this, map_id, title] { openProject(map_id, title); });
+      connect(update_action, &QAction::triggered, this,
+              [this, map_id, title] { startUpdatingFromLibrary(map_id, title); });
     }
     more->setMenu(menu);
-    project_list->setItemWidget(item, 4, more);
-  };
-
-  for (const auto value : response.value(QStringLiteral("venues")).toArray()) {
-    const auto venue = value.toObject();
-    const auto venue_id = venue.value(QStringLiteral("id")).toString();
-    add_venue(venue_id, venue.value(QStringLiteral("name")).toString(),
-              venue.value(QStringLiteral("city")).toString(),
-              projects_by_venue.value(venue_id));
+    map_list->setItemWidget(item, 4, more);
   }
-  const auto unassigned = projects_by_venue.value(QString{});
-  if (!unassigned.isEmpty())
-    add_venue({}, tr("No venue assigned"), {}, unassigned);
-  project_list->header()->resizeSection(4, 52);
+  map_list->header()->resizeSection(4, 52);
 #else
-  QHash<QString, int> project_counts;
-  QHash<QString, int> event_counts;
-  for (const auto value :
-       response.value(QStringLiteral("projects")).toArray()) {
-    for (const auto venue :
-         value.toObject().value(QStringLiteral("venues")).toArray())
-      ++project_counts[venue.toObject().value(QStringLiteral("id")).toString()];
-  }
-  for (const auto value : response.value(QStringLiteral("events")).toArray()) {
-    const auto venue_id =
-        value.toObject().value(QStringLiteral("venue_id")).toString();
-    if (!venue_id.isEmpty())
-      ++event_counts[venue_id];
-  }
-  QHash<QString, QTreeWidgetItem *> venue_items;
-  for (const auto value : response.value(QStringLiteral("venues")).toArray()) {
-    auto venue = value.toObject();
-    const auto venue_id = venue.value(QStringLiteral("id")).toString();
-    auto *item = new QTreeWidgetItem({
-        venue.value(QStringLiteral("name")).toString(),
-        venue.value(QStringLiteral("city")).toString(),
-        venue.value(QStringLiteral("status")).toString(),
-        {},
-        event_counts.value(venue_id) == 0
-            ? tr("—")
-            : tr("%n event(s)", nullptr, event_counts.value(venue_id)),
-    });
-    item->setData(0, item_kind_role, QStringLiteral("venue"));
-    item->setToolTip(
-        0, tr("%n map project(s)", nullptr, project_counts.value(venue_id)));
-#if defined(MAPPER_MOBILE)
-    auto venue_details = venue.value(QStringLiteral("city")).toString();
-    const auto map_count =
-        tr("%n map(s)", nullptr, project_counts.value(venue_id));
-    if (!venue_details.isEmpty())
-      venue_details += QStringLiteral("  •  ");
-    venue_details += map_count;
-    item->setText(0, venue.value(QStringLiteral("name")).toString() +
-                         QLatin1Char('\n') + venue_details);
-#endif
-    project_list->addTopLevelItem(item);
-    venue_items.insert(venue_id, item);
-  }
-  QTreeWidgetItem *unassigned = nullptr;
-  for (const auto value :
-       response.value(QStringLiteral("projects")).toArray()) {
-    auto object = value.toObject();
-    auto revision = object.value(QStringLiteral("current_revision")).toObject();
-    auto add_project = [&](QTreeWidgetItem *parent) {
-      auto *item = new QTreeWidgetItem({
-          object.value(QStringLiteral("title")).toString(),
-          object.value(QStringLiteral("kind")).toString(),
-          object.value(QStringLiteral("status")).toString(),
-          revision.isEmpty()
-              ? tr("—")
-              : tr("r%1").arg(revision.value(QStringLiteral("number")).toInt()),
-          {},
-      });
-      item->setData(0, id_role, object.value(QStringLiteral("id")).toString());
-      item->setData(0, item_kind_role, QStringLiteral("project"));
-      item->setData(0, title_role,
-                    object.value(QStringLiteral("title")).toString());
-      parent->addChild(item);
-    };
-    auto project_venues = object.value(QStringLiteral("venues")).toArray();
-    if (project_venues.isEmpty()) {
-      if (!unassigned) {
-        unassigned =
-            new QTreeWidgetItem({tr("No venue assigned"), {}, {}, {}, {}});
-        unassigned->setData(0, item_kind_role, QStringLiteral("venue"));
-        project_list->addTopLevelItem(unassigned);
-      }
-      add_project(unassigned);
-    } else {
-      for (const auto venue : project_venues) {
-        auto *parent = venue_items.value(
-            venue.toObject().value(QStringLiteral("id")).toString());
-        if (parent)
-          add_project(parent);
-      }
+  for (const auto &group : std::as_const(groups)) {
+    const auto group_maps = maps_by_group.value(group);
+    const auto name = group.isEmpty() ? tr("No venue") : group;
+    auto *group_item = new QTreeWidgetItem({name, {}, {}, {}, {}});
+    group_item->setData(0, item_kind_role, QStringLiteral("venue"));
+    group_item->setData(0, title_role, name);
+    group_item->setToolTip(0, tr("%n map(s)", nullptr, int(group_maps.size())));
+    group_item->setFlags((group_item->flags() | Qt::ItemIsEnabled) &
+                         ~Qt::ItemIsSelectable);
+    auto group_font = group_item->font(0);
+    group_font.setBold(true);
+    group_item->setFont(0, group_font);
+    map_list->addTopLevelItem(group_item);
+    for (const auto &map : group_maps) {
+      auto *item = new QTreeWidgetItem(
+          group_item,
+          {map_title(map), revision_text(map), claim_text(map),
+           formatTimestamp(map.value(QStringLiteral("updated_at")).toString()),
+           {}});
+      item->setData(0, id_role, map.value(QStringLiteral("id")).toString());
+      item->setData(0, item_kind_role, QStringLiteral("map"));
+      item->setData(0, title_role, map_title(map));
+      item->setData(0, has_revision_role, has_revision(map));
+      item->setData(0, claim_state_role, claim_state(map));
     }
+    group_item->setExpanded(true);
   }
-  project_list->resizeColumnToContents(0);
-  project_list->resizeColumnToContents(1);
+  for (int column = 0; column < 4; ++column)
+    map_list->resizeColumnToContents(column);
 #endif
 
-  event_list->clear();
-  QTreeWidgetItem *upcoming_events = nullptr;
-  QTreeWidgetItem *earlier_events = nullptr;
-  QTreeWidgetItem *undated_events = nullptr;
-  auto event_group = [&](const QString &label,
-                         QTreeWidgetItem *&group) -> QTreeWidgetItem * {
-    if (!group) {
-      group = new QTreeWidgetItem({label, {}, {}, {}, {}, {}});
-      group->setData(0, item_kind_role, QStringLiteral("event_group"));
-      event_list->addTopLevelItem(group);
-    }
-    return group;
-  };
-  const auto server =
-      Settings::getInstance().getSetting(Settings::MapHub_ServerUrl).toString();
-  for (const auto value : response.value(QStringLiteral("events")).toArray()) {
-    auto object = value.toObject();
-    const auto date_text =
-        object.value(QStringLiteral("event_date")).toString();
-    const auto date = QDate::fromString(date_text, Qt::ISODate);
-    QTreeWidgetItem *parent = nullptr;
-    if (!date.isValid())
-      parent = event_group(tr("Date not set"), undated_events);
-    else if (date >= QDate::currentDate())
-      parent = event_group(tr("Upcoming events"), upcoming_events);
-    else
-      parent = event_group(tr("Earlier events"), earlier_events);
-    auto *item = new QTreeWidgetItem({
-        object.value(QStringLiteral("title")).toString(),
-        date.isValid() ? QLocale().toString(date, QLocale::ShortFormat)
-                       : tr("—"),
-        object.value(QStringLiteral("venue_name")).toString(),
-        object.value(QStringLiteral("map_project_title")).toString(),
-        object.value(QStringLiteral("status")).toString(),
-        object.value(QStringLiteral("series_name")).toString(),
-    });
-    item->setData(0, id_role, object.value(QStringLiteral("id")).toString());
-    item->setData(0, item_kind_role, QStringLiteral("event"));
-    item->setData(
-        0, web_url_role,
-        eventWebUrl(server, object.value(QStringLiteral("id")).toString()));
-#if defined(MAPPER_MOBILE)
-    QStringList event_details;
-    event_details.append(date.isValid()
-                             ? QLocale().toString(date, QLocale::ShortFormat)
-                             : tr("Date not set"));
-    event_details.append(object.value(QStringLiteral("venue_name")).toString());
-    event_details.append(object.value(QStringLiteral("status")).toString());
-    event_details.removeAll(QString{});
-    QString text = object.value(QStringLiteral("title")).toString() +
-                   QLatin1Char('\n') +
-                   event_details.join(QStringLiteral("  •  "));
-    const auto map_title =
-        object.value(QStringLiteral("map_project_title")).toString();
-    if (!map_title.isEmpty()) {
-      text += QLatin1Char('\n');
-      text += map_title;
-    }
-    item->setText(0, text);
-#endif
-    if (parent == earlier_events)
-      parent->insertChild(0, item);
-    else
-      parent->addChild(item);
-  }
-  if (upcoming_events)
-    upcoming_events->setExpanded(true);
-  if (undated_events)
-    undated_events->setExpanded(true);
-  event_list->resizeColumnToContents(0);
-  event_list->resizeColumnToContents(1);
-
+  // A read-only map's "Start updating" link opens this dialog: select it.
   QString document_error;
   const auto current_document =
       window && !window->currentPath().isEmpty()
@@ -2286,16 +1567,16 @@ void MapHubDialog::populate(const QJsonObject &response) {
                                                &document_error)
           : MapHubReadOnlyDocument{};
   if (current_document.isValid()) {
-    QTreeWidgetItemIterator candidate(project_list);
+    QTreeWidgetItemIterator candidate(map_list);
     while (*candidate) {
       if ((*candidate)->data(0, item_kind_role).toString() ==
-              QLatin1String("project") &&
+              QLatin1String("map") &&
           (*candidate)->data(0, id_role).toString() ==
               current_document.project_id) {
-        project_list->setCurrentItem(*candidate);
+        map_list->setCurrentItem(*candidate);
         if ((*candidate)->parent())
           (*candidate)->parent()->setExpanded(true);
-        tabs->setCurrentWidget(project_list);
+        tabs->setCurrentWidget(map_list);
         break;
       }
       ++candidate;
@@ -2303,113 +1584,65 @@ void MapHubDialog::populate(const QJsonObject &response) {
   }
   updateActions();
 #if defined(MAPPER_MOBILE)
-  for (auto *tree : {assignment_list, project_list, event_list})
+  for (auto *tree : {my_work_list, map_list})
     tree->setUpdatesEnabled(true);
   QTimer::singleShot(0, this, [this] {
-    for (auto *tree : {assignment_list, project_list, event_list})
+    for (auto *tree : {my_work_list, map_list})
       refreshMobileLibraryTree(tree);
   });
 #endif
 }
 
-QString MapHubDialog::projectTitle(const QString &project_id) const {
-  for (const auto value :
-       library_response.value(QStringLiteral("projects")).toArray()) {
-    auto project = value.toObject();
-    if (project.value(QStringLiteral("id")).toString() == project_id)
-      return project.value(QStringLiteral("title")).toString();
-  }
-  return tr("Map project");
-}
-
 void MapHubDialog::updateActions() {
-  const auto current_tab = tabs->currentWidget();
-  const auto showing_projects = current_tab == project_list;
-  const auto showing_events = current_tab == event_list;
-  const auto showing_assignments = current_tab == assignment_list;
-  auto *assignment = assignment_list->currentItem();
-  start_button->setVisible(showing_assignments);
-  start_button->setEnabled(showing_assignments && !busy &&
-                           assignmentCanStart(assignment));
-  const auto actionability_problem =
-      assignment ? assignment->data(0, actionability_problem_role).toString()
-                 : QString{};
-  start_button->setToolTip(
-      !actionability_problem.isEmpty() ? actionability_problem
-      : assignment && !assignmentCanStart(assignment)
-          ? tr("Choose current open work, not its project or history.")
-          : tr("Open the latest saved map for this workstream."));
+  const auto *current_tab = tabs->currentWidget();
+  const auto showing_maps = current_tab == map_list;
+  const auto showing_my_work = current_tab == my_work_list;
+  auto *item = showing_maps ? map_list->currentItem()
+               : showing_my_work ? my_work_list->currentItem()
+                                 : nullptr;
+  const auto map_selected =
+      item && item->data(0, item_kind_role).toString() == QLatin1String("map");
+  const auto state =
+      map_selected ? item->data(0, claim_state_role).toString() : QString{};
 #if defined(MAPPER_MOBILE)
+  start_button->setVisible(showing_my_work);
   open_project_button->setVisible(false);
-  request_access_button->setVisible(false);
 #else
-  open_project_button->setVisible(showing_projects);
+  start_button->setVisible(showing_maps || showing_my_work);
+  open_project_button->setVisible(showing_maps);
 #endif
-  auto *project = project_list->currentItem();
-  const auto project_selected =
-      project &&
-      project->data(0, item_kind_role).toString() == QLatin1String("project");
-  bool project_is_editable = false;
-  if (project_selected) {
-    const auto project_id = project->data(0, id_role).toString();
-    QTreeWidgetItemIterator candidate(assignment_list);
-    while (*candidate) {
-      if ((*candidate)->data(0, project_id_role).toString() == project_id &&
-          assignmentCanStart(*candidate)) {
-        project_is_editable = true;
-        break;
-      }
-      ++candidate;
-    }
-  }
+  start_button->setText(state == QLatin1String("mine")
+                            ? tr("Continue updating")
+                            : tr("Start updating"));
+  start_button->setEnabled(!busy && map_selected && canEdit() &&
+                           state != QLatin1String("other"));
+  start_button->setToolTip(
+      !canEdit() ? mapperRoleMessage()
+      : state == QLatin1String("other")
+          ? tr("Another mapper is updating this map.")
+          : tr("Claim this map for updating. Other mappers can still open "
+               "it read-only."));
   open_project_button->setText(tr("Open selected map read-only"));
-  open_project_button->setEnabled(showing_projects && !busy &&
-                                  project_selected);
-#if !defined(MAPPER_MOBILE)
-  request_access_button->setVisible(showing_projects);
-#endif
-  request_access_button->setEnabled(showing_projects && !busy &&
-                                    project_selected);
-  request_access_button->setText(
-      project_is_editable ? tr("Start editing") : tr("Request editing access"));
-  if (project_selected && window && !window->currentPath().isEmpty()) {
-    QString document_error;
-    const auto document = MapHubReadOnlyDocument::loadForMap(
-        window->currentPath(), &document_error);
-    if (document.isValid() &&
-        document.project_id == project->data(0, id_role).toString()) {
-      if (document.access_request_status == QLatin1String("pending"))
-        request_access_button->setText(tr("Check editing-access request"));
-      else if (document.access_request_status == QLatin1String("approved") &&
-               !document.approved_assignment_id.isEmpty())
-        request_access_button->setText(tr("Start approved editing"));
-    }
-  }
-  open_event_button->setVisible(showing_events);
-  open_event_button->setEnabled(
-      showing_events && !busy && event_list->currentItem() &&
-      event_list->currentItem()->data(0, item_kind_role).toString() ==
-          QLatin1String("event"));
-  new_button->setVisible(showing_projects);
+  open_project_button->setEnabled(
+      !busy && showing_maps && map_selected &&
+      item->data(0, has_revision_role).toBool());
+  new_button->setVisible(showing_maps);
+  new_button->setEnabled(!busy && canCreateMap());
 }
 
-QString MapHubDialog::uniqueDestination(const QString &project_title,
-                                        const QString &project_id,
-                                        const QString &workspace_id,
+QString MapHubDialog::uniqueDestination(const QString &map_title,
+                                        const QString &map_id,
                                         int revision_number,
                                         const QString &extension) const {
   auto root = Settings::getInstance()
                   .getSetting(Settings::MapHub_WorkspaceRoot)
                   .toString();
   root = normalizedMapHubWorkspaceRoot(root);
-  auto project_directory = safeFileName(project_title) + QStringLiteral("--") +
-                           shortStableId(project_id);
-  auto directory = QDir(root).filePath(
-      QDir(project_directory)
-          .filePath(
-              QStringLiteral("workspace-%1").arg(shortStableId(workspace_id))));
+  auto directory = QDir(root).filePath(safeFileName(map_title) +
+                                       QStringLiteral("--") +
+                                       shortStableId(map_id));
   QDir().mkpath(directory);
-  auto base = safeFileName(project_title) +
+  auto base = safeFileName(map_title) +
               (revision_number > 0 ? QStringLiteral("-r%1").arg(revision_number)
                                    : QString{}) +
               QLatin1Char('.') + extension;
@@ -2417,7 +1650,7 @@ QString MapHubDialog::uniqueDestination(const QString &project_title,
   if (!QFileInfo::exists(path))
     return path;
   return QDir(directory).filePath(
-      safeFileName(project_title) +
+      safeFileName(map_title) +
       QStringLiteral("-r%1-%2-%3.%4")
           .arg(revision_number)
           .arg(QDateTime::currentDateTimeUtc().toString(
@@ -2427,617 +1660,446 @@ QString MapHubDialog::uniqueDestination(const QString &project_title,
 }
 
 void MapHubDialog::openSelectedProject() {
-  auto *item = project_list->currentItem();
+  auto *item = map_list->currentItem();
   if (!item || busy ||
-      item->data(0, item_kind_role).toString() != QLatin1String("project"))
+      item->data(0, item_kind_role).toString() != QLatin1String("map"))
     return;
-  const auto project_id = item->data(0, id_role).toString();
+  const auto map_id = item->data(0, id_role).toString();
   auto title = item->data(0, title_role).toString();
   if (title.isEmpty())
     title = item->text(0);
-  openProject(project_id, title);
+  openProject(map_id, title);
 }
 
-void MapHubDialog::openProject(const QString &project_id,
-                               const QString &title) {
-  if (busy || project_id.isEmpty())
+void MapHubDialog::openProject(const QString &map_id, const QString &title) {
+  if (busy || !client || map_id.isEmpty())
     return;
-  setBusy(true, tr("Preparing the current revision of %1…").arg(title));
-  client->openProject(project_id, [this, project_id,
-                                   title](const QJsonObject &response,
-                                          const MapHubApiClient::Error &error) {
-    if (error) {
-      setBusy(false);
-      showError(tr("Could not open library map"), error);
-      return;
-    }
-    const auto response_project =
-        response.value(QStringLiteral("project")).toObject();
-    const auto revision = response.value(QStringLiteral("revision")).toObject();
-    const auto revision_id = revision.value(QStringLiteral("id")).toString();
-    const auto revision_number =
-        revision.value(QStringLiteral("number")).toInt();
-    const auto revision_sha =
-        revision.value(QStringLiteral("sha256")).toString().toLower();
-    const auto revision_size =
-        revision.value(QStringLiteral("size_bytes")).toInteger(-1);
-    const auto download_url =
-        QUrl(revision.value(QStringLiteral("download_url")).toString());
-    const auto extension = readOnlyArtifactExtension(revision);
-    static const QRegularExpression sha256_pattern(
-        QStringLiteral("^[0-9a-f]{64}$"));
-    if (response.value(QStringLiteral("schema_version")).toInt() != 1 ||
-        response.value(QStringLiteral("mode")).toString() !=
-            QLatin1String("read_only") ||
-        response_project.value(QStringLiteral("id")).toString() != project_id ||
-        QUuid(revision_id).isNull() || revision_number < 1 ||
-        !sha256_pattern.match(revision_sha).hasMatch() || revision_size < 1 ||
-        download_url.isEmpty() || extension.isEmpty()) {
-      setBusy(false);
-      QMessageBox::warning(
-          this, tr("Invalid map response"),
-          tr("Map Hub did not return a complete, supported, verifiable "
-             "read-only revision. Nothing was opened."));
-      return;
-    }
-
-    auto server = Settings::getInstance()
-                      .getSetting(Settings::MapHub_ServerUrl)
-                      .toString();
-    auto destination = readOnlyDestination(
-        server, title, project_id, revision_id, revision_number, extension);
-    if (destination.isEmpty()) {
-      setBusy(false);
-      QMessageBox::warning(
-          this, tr("Could not prepare map"),
-          tr("Mapper could not create its private Map Hub library cache."));
-      return;
-    }
-
-    MapHubReadOnlyDocument document;
-    document.local_map_path = destination;
-    document.server_url = server;
-    const auto organization =
-        library_response.value(QStringLiteral("organization")).toObject();
-    document.organization_id =
-        organization.value(QStringLiteral("id")).toString();
-    document.organization_name =
-        organization.value(QStringLiteral("name")).toString();
-    document.project_id = project_id;
-    document.project_title =
-        response_project.value(QStringLiteral("title")).toString();
-    if (document.project_title.isEmpty())
-      document.project_title = title;
-    document.revision_id = revision_id;
-    document.revision_number = revision_number;
-    document.revision_sha256 = revision_sha;
-    document.revision_size_bytes = revision_size;
-    document.artifact_kind =
-        revision.value(QStringLiteral("artifact_kind")).toString();
-    document.artifact_name =
-        revision.value(QStringLiteral("original_name")).toString();
-    document.manifest_url = projectManifestUrl(server, project_id);
-    const auto active_request = response.value(QStringLiteral("edit_access"))
-                                    .toObject()
-                                    .value(QStringLiteral("active_request"))
-                                    .toObject();
-    document.access_request_id =
-        active_request.value(QStringLiteral("id")).toString();
-    document.access_request_status =
-        active_request.value(QStringLiteral("status")).toString();
-    const auto approved_assignment =
-        active_request.value(QStringLiteral("assignment")).toObject();
-    document.approved_assignment_id =
-        approved_assignment.value(QStringLiteral("id")).toString();
-    document.last_checked_at = QDateTime::currentDateTimeUtc();
-    if (!document.isValid()) {
-      setBusy(false);
-      QMessageBox::warning(
-          this, tr("Invalid map response"),
-          tr("Map Hub did not identify the account, project, and "
-             "revision consistently. Nothing was opened."));
-      return;
-    }
-
-    auto open_verified = [this, document](const QString &path) {
-#ifdef MAPPER_MOBILE
-      if (window->hasOpenedFile() &&
-          DocumentPath::canonical(window->currentPath()) !=
-              DocumentPath::canonical(path) &&
-          !window->closeFile()) {
-        setBusy(false);
-        return;
-      }
-#endif
-      setBusy(false);
-      if (window->openMapHubReadOnly(path, document))
-        accept();
-    };
-
-    setBusy(true, tr("Synchronizing project-authorized tiled sources…"));
-    client->projectManifest(
-        project_id, [this, document, destination, download_url, revision_sha,
-                     revision_size, open_verified = std::move(open_verified)](
-                        const QJsonObject &manifest,
-                        const MapHubApiClient::Error &manifest_error) mutable {
-          if (!manifest_error) {
-            auto installed =
-                MapHubImageryCatalog::install(manifest, document.manifest_url);
-            if (!installed)
-              QMessageBox::warning(this, tr("Map opened without project tiles"),
-                                   installed.error);
-          }
-
-          const QFileInfo cached(destination);
-          QString cached_hash_error;
-          const auto cached_hash =
-              cached.isFile() && cached.size() == revision_size
-                  ? MapHubApiClient::sha256ForFile(destination,
-                                                   &cached_hash_error)
-                  : QString{};
-          if (cached_hash.compare(revision_sha, Qt::CaseInsensitive) == 0) {
-            open_verified(destination);
-            return;
-          }
-
-          if (cached.exists())
-            QFile::setPermissions(destination, QFileDevice::ReadOwner |
-                                                   QFileDevice::WriteOwner);
-          setBusy(true, tr("Downloading and verifying read-only revision r%1…")
-                            .arg(document.revision_number));
-          client->downloadArtifact(
-              download_url, revision_sha, revision_size, destination,
-              [this, open_verified = std::move(open_verified)](
-                  const QString &path,
-                  const MapHubApiClient::Error &download_error) mutable {
-                if (download_error) {
-                  setBusy(false);
-                  showError(tr("Could not download map"), download_error);
-                  return;
-                }
-                open_verified(path);
-              });
-        });
-  });
-}
-
-void MapHubDialog::requestSelectedProjectAccess() {
-  auto *item = project_list->currentItem();
-  if (!item || busy ||
-      item->data(0, item_kind_role).toString() != QLatin1String("project"))
-    return;
-  const auto project_id = item->data(0, id_role).toString();
-  auto title = item->data(0, title_role).toString();
-  if (title.isEmpty())
-    title = item->text(0);
-  requestProjectAccess(project_id, title);
-}
-
-void MapHubDialog::requestProjectAccess(const QString &project_id,
-                                        const QString &title) {
-  if (busy || project_id.isEmpty())
-    return;
-  setBusy(true, tr("Checking editing access for %1…").arg(title));
-  client->openProject(project_id, [this, project_id,
-                                   title](const QJsonObject &response,
-                                          const MapHubApiClient::Error &error) {
-    setBusy(false);
-    if (error) {
-      showError(tr("Could not check editing access"), error);
-      return;
-    }
-    const auto response_project =
-        response.value(QStringLiteral("project")).toObject();
-    const auto edit_access =
-        response.value(QStringLiteral("edit_access")).toObject();
-    if (response.value(QStringLiteral("schema_version")).toInt() != 1 ||
-        response_project.value(QStringLiteral("id")).toString() != project_id ||
-        edit_access.isEmpty()) {
-      QMessageBox::warning(
-          this, tr("Invalid editing-access response"),
-          tr("Map Hub did not return a complete editing-access route. "
-             "No request was sent."));
-      return;
-    }
-
-    QString assignment_to_start;
-    EditAccessDialog dialog(
-        client, project_id, title,
-        edit_access.value(QStringLiteral("active_request")).toObject(),
-        edit_access.value(QStringLiteral("existing_assignment")).toObject(),
-        [this, project_id](const QJsonObject &request) {
-          window->updateMapHubReadOnlyAccess(project_id, request);
-        },
-        [&assignment_to_start](const QString &assignment_id) {
-          assignment_to_start = assignment_id;
-        },
-        this);
-    dialog.exec();
-    if (!assignment_to_start.isEmpty())
-      startAssignment(assignment_to_start, project_id, title,
-                      tr("approved map assignment"));
-  });
-}
-
-void MapHubDialog::openSelectedEvent() {
-  auto *item = event_list->currentItem();
-  if (!item || busy ||
-      item->data(0, item_kind_role).toString() != QLatin1String("event"))
-    return;
-  const auto url = QUrl(item->data(0, web_url_role).toString());
-  if (!url.isValid() || !MapHubApiClient::isAcceptableServerUrl(url) ||
-      !QDesktopServices::openUrl(url)) {
-    QMessageBox::warning(this, tr("Could not open event"),
-                         tr("Mapper could not open this event in Map Hub."));
-  }
-}
-
-void MapHubDialog::startSelectedAssignment() {
-  auto *item = assignment_list->currentItem();
-  if (!item || busy)
-    return;
-  if (!assignmentCanStart(item)) {
-    const auto problem =
-        item->data(0, actionability_problem_role).toString().trimmed();
-    if (!problem.isEmpty()) {
-      QMessageBox::information(this, tr("This work cannot be opened"), problem);
-      return;
-    }
-    if (item->data(0, item_kind_role).toString() !=
-        QLatin1String("work_item")) {
-      QMessageBox::information(
-          this, tr("Choose current work"),
-          tr("Choose an open task inside a project to continue editing."));
-      return;
-    }
-    const auto package_type = item->data(0, package_type_role).toString();
-    if (!MapHubApiClient::isMapperWorkspacePackageType(package_type)) {
-      QMessageBox::information(
-          this, tr("Managed in Map Hub"),
-          tr("This assignment is tracked in Map Hub and does not create a "
-             "Mapper map workspace."));
-      return;
-    }
+  const auto map = mapById(map_id);
+  const auto revision =
+      map.value(QStringLiteral("current_revision")).toObject();
+  if (revision.isEmpty()) {
     QMessageBox::information(
-        this, tr("Assignment is not editable"),
-        tr("This assignment is %1 and cannot be started or resumed.")
-            .arg(item->data(0, status_role).toString()));
+        this, tr("No revision yet"),
+        tr("“%1” has no published revision yet, so there is nothing to open "
+           "read-only.")
+            .arg(title));
     return;
   }
-  auto assignment_id = item->data(0, id_role).toString();
-  auto project_id = item->data(0, project_id_role).toString();
-  auto title = projectTitle(project_id);
-  auto assignment_title = item->data(0, title_role).toString();
-  if (assignment_title.isEmpty())
-    assignment_title = item->text(0);
-  startAssignment(assignment_id, project_id, title, assignment_title,
-                  item->data(0, workspace_id_role).toString());
-}
+  const auto revision_id = revision.value(QStringLiteral("id")).toString();
+  const auto revision_number = revision.value(QStringLiteral("number")).toInt();
+  const auto revision_sha =
+      revision.value(QStringLiteral("sha256")).toString().toLower();
+  const auto revision_size =
+      revision.value(QStringLiteral("size_bytes")).toInteger(-1);
+  const auto download_url =
+      QUrl(revision.value(QStringLiteral("download_url")).toString());
+  if (QUuid(revision_id).isNull() || revision_number < 1 ||
+      !validSha256(revision_sha) || revision_size < 1 ||
+      !download_url.isValid() || download_url.isEmpty()) {
+    QMessageBox::warning(
+        this, tr("Invalid map response"),
+        tr("Map Studio did not return a complete, verifiable revision. "
+           "Nothing was opened."));
+    return;
+  }
 
-void MapHubDialog::startAssignment(const QString &assignment_id,
-                                   const QString &project_id,
-                                   const QString &project_title,
-                                   const QString &assignment_title,
-                                   const QString &workspace_id) {
   const auto server =
       Settings::getInstance().getSetting(Settings::MapHub_ServerUrl).toString();
-  const auto manifest_url = projectManifestUrl(server, project_id);
-  QString client_instance_id;
-  if (!QUuid(workspace_id).isNull()) {
-    const auto existing =
-        ManagedMapWorkspace::findForWorkspace(server, workspace_id);
-    if (!QUuid(existing.client_instance_id).isNull())
-      client_instance_id = existing.client_instance_id;
+  const auto destination =
+      readOnlyDestination(server, title, map_id, revision_id, revision_number,
+                          QStringLiteral("omap"));
+  if (destination.isEmpty()) {
+    QMessageBox::warning(
+        this, tr("Could not prepare map"),
+        tr("Mapper could not create its private Map Studio library cache."));
+    return;
   }
-  if (client_instance_id.isEmpty())
-    client_instance_id = QUuid::createUuid().toString(QUuid::WithoutBraces);
 
-  setBusy(
-      true,
-      tr("Checking the current Map Hub work for %1…").arg(assignment_title));
-  client->assignmentEditingContext(
-      assignment_id, client_instance_id,
-      [this, assignment_id, project_id, project_title, assignment_title,
-       workspace_id, manifest_url,
-       client_instance_id](const QJsonObject &context, const QString &etag,
-                           const MapHubApiClient::Error &context_error) {
-        if (context_error) {
-          setBusy(false);
-          showError(tr("Could not check current map work"), context_error);
+  MapHubReadOnlyDocument document;
+  document.local_map_path = destination;
+  document.server_url = server;
+  document.project_id = map_id;
+  document.project_title = map.value(QStringLiteral("title")).toString();
+  if (document.project_title.isEmpty())
+    document.project_title = title;
+  document.revision_id = revision_id;
+  document.revision_number = revision_number;
+  document.revision_sha256 = revision_sha;
+  document.revision_size_bytes = revision_size;
+  document.artifact_kind = QStringLiteral("omap");
+  document.artifact_name = QFileInfo(destination).fileName();
+  document.manifest_url = templatesManifestUrl(server, map_id);
+  document.last_checked_at = QDateTime::currentDateTimeUtc();
+  if (!document.isValid()) {
+    QMessageBox::warning(
+        this, tr("Invalid map response"),
+        tr("Map Studio did not identify the map and revision consistently. "
+           "Nothing was opened."));
+    return;
+  }
+
+  auto open_verified = [this, document](const QString &path) {
+#ifdef MAPPER_MOBILE
+    if (window->hasOpenedFile() &&
+        DocumentPath::canonical(window->currentPath()) !=
+            DocumentPath::canonical(path) &&
+        !window->closeFile()) {
+      setBusy(false);
+      return;
+    }
+#endif
+    setBusy(false);
+    if (window->openMapHubReadOnly(path, document))
+      accept();
+  };
+
+  setBusy(true, tr("Loading the templates of %1…").arg(title));
+  auto *request_client = client.data();
+  request_client->mapDetails(
+      map_id, [this, request_client, document, destination, download_url,
+               revision_sha, revision_size,
+               open_verified = std::move(open_verified)](
+                  const QJsonObject &details,
+                  const MapHubApiClient::Error &details_error) mutable {
+        if (client != request_client)
           return;
-        }
-        static const QRegularExpression strong_etag(
-            QStringLiteral("^\"[0-9a-f]{64}\"$"));
-        const auto context_workspace_id =
-            context.value(QStringLiteral("workspace_id")).toString();
-        const auto assignment_status =
-            context.value(QStringLiteral("assignment_status")).toString();
-        const auto identity =
-            context.value(QStringLiteral("journal_identity")).toObject();
-        const auto context_workstream =
-            context.value(QStringLiteral("workstream_id"));
-        const auto context_workspace =
-            context.value(QStringLiteral("workspace_id"));
-        const auto organization =
-            library_response.value(QStringLiteral("organization")).toObject();
-        const auto valid_context =
-            context.value(QStringLiteral("schema_version")).toInt() == 1 &&
-            context.value(QStringLiteral("assignment_id")).toString() ==
-                assignment_id &&
-            context.value(QStringLiteral("project_id")).toString() ==
-                project_id &&
-            ((context_workspace.isNull() && workspace_id.isEmpty()) ||
-             (!QUuid(context_workspace_id).isNull() &&
-              (workspace_id.isEmpty() ||
-               context_workspace_id == workspace_id))) &&
-            !QUuid(context.value(QStringLiteral("work_package_id")).toString())
-                 .isNull() &&
-            (context_workstream.isNull() ||
-             !QUuid(context_workstream.toString()).isNull()) &&
-            (assignment_status == QLatin1String("offered") ||
-             assignment_status == QLatin1String("accepted") ||
-             assignment_status == QLatin1String("active")) &&
-            identity.value(QStringLiteral("organization_id")).toString() ==
-                organization.value(QStringLiteral("id")).toString() &&
-            identity.value(QStringLiteral("person_id")).toString() ==
-                library_response.value(QStringLiteral("current_person_id"))
-                    .toString() &&
-            strong_etag.match(etag).hasMatch();
-        if (!valid_context) {
-          setBusy(false);
-          QMessageBox::warning(
-              this, tr("Could not verify current map work"),
-              tr("Map Hub returned incomplete or mismatched work details. "
-                 "Nothing was opened or changed; refresh My work and try "
-                 "again."));
-          return;
+        if (!details_error) {
+          const auto manifest = MapHubImageryCatalog::manifestFromMapStudio(
+              details.value(QStringLiteral("map")).toObject(),
+              details.value(QStringLiteral("templates")).toArray());
+          auto installed =
+              MapHubImageryCatalog::install(manifest, document.manifest_url);
+          if (!installed)
+            QMessageBox::warning(this, tr("Map opened without its templates"),
+                                 installed.error);
         }
 
-        setBusy(
-            true,
-            tr("Opening the latest saved map for %1…").arg(assignment_title));
-        client->startAssignment(
-            assignment_id, client_instance_id, etag,
-            [this, assignment_id, project_id, project_title, manifest_url,
-             client_instance_id](const QJsonObject &response,
-                                 const MapHubApiClient::Error &error) {
-              if (error) {
+        const QFileInfo cached(destination);
+        QString cached_hash_error;
+        const auto cached_hash =
+            cached.isFile() && cached.size() == revision_size
+                ? MapHubApiClient::sha256ForFile(destination,
+                                                 &cached_hash_error)
+                : QString{};
+        if (cached_hash.compare(revision_sha, Qt::CaseInsensitive) == 0) {
+          open_verified(destination);
+          return;
+        }
+
+        if (cached.exists())
+          QFile::setPermissions(destination, QFileDevice::ReadOwner |
+                                                 QFileDevice::WriteOwner);
+        setBusy(true, tr("Downloading and verifying read-only revision r%1…")
+                          .arg(document.revision_number));
+        request_client->downloadArtifact(
+            download_url, revision_sha, revision_size, destination,
+            [this, request_client, open_verified = std::move(open_verified)](
+                const QString &path,
+                const MapHubApiClient::Error &download_error) mutable {
+              if (client != request_client)
+                return;
+              if (download_error) {
                 setBusy(false);
-                showError(tr("Could not start assignment"), error);
+                showError(tr("Could not download map"), download_error);
                 return;
               }
-              setBusy(true,
-                      tr("Synchronizing project-authorized tiled sources…"));
-              client->projectManifest(
-                  project_id,
-                  [this, response, assignment_id, project_title, manifest_url,
-                   client_instance_id](
-                      const QJsonObject &manifest,
-                      const MapHubApiClient::Error &manifest_error) {
-                    ManagedMapWorkspace defaults;
-                    if (!manifest_error) {
-                      auto target =
-                          manifest.value(QStringLiteral("target")).toObject();
-                      defaults.target_crs =
-                          target.value(QStringLiteral("crs")).toString();
-                      defaults.target_scale =
-                          target.value(QStringLiteral("scale")).toInt();
-                      defaults.symbol_standard =
-                          target.value(QStringLiteral("symbol_standard"))
-                              .toString();
-                      auto installed =
-                          MapHubImageryCatalog::install(manifest, manifest_url);
-                      if (!installed)
-                        QMessageBox::warning(
-                            this, tr("Map opened without project tiles"),
-                            installed.error);
-                    } else {
-                      QMessageBox::warning(
-                          this, tr("Map opened without project metadata"),
-                          tr("Mapper could not synchronize this project's "
-                             "target "
-                             "settings or tiled sources: %1")
-                              .arg(manifest_error.message));
-                    }
-                    beginWorkspace(response, assignment_id, project_title,
-                                   client_instance_id, defaults);
-                  });
+              open_verified(path);
             });
       });
 }
 
-void MapHubDialog::beginWorkspace(const QJsonObject &response,
-                                  const QString &assignment_id,
-                                  const QString &project_title,
-                                  const QString &client_instance_id,
-                                  const ManagedMapWorkspace &defaults) {
-  const auto sync_state_key = QStringLiteral("_mapper_sync_state");
-  if (!response.contains(sync_state_key)) {
-    const auto workspace_id = response.value(QStringLiteral("workspace"))
-                                  .toObject()
-                                  .value(QStringLiteral("id"))
-                                  .toString();
-    if (QUuid(workspace_id).isNull()) {
+void MapHubDialog::startSelectedMap() {
+  auto *tree = tabs->currentWidget() == map_list ? map_list : my_work_list;
+  auto *item = tree->currentItem();
+  if (!item || busy ||
+      item->data(0, item_kind_role).toString() != QLatin1String("map"))
+    return;
+  const auto map_id = item->data(0, id_role).toString();
+  auto title = item->data(0, title_role).toString();
+  if (title.isEmpty())
+    title = item->text(0);
+  startUpdatingFromLibrary(map_id, title);
+}
+
+void MapHubDialog::startUpdatingFromLibrary(const QString &map_id,
+                                            const QString &map_title) {
+  if (busy)
+    return;
+  if (!canEdit()) {
+    QMessageBox::information(this, tr("Mapper role required"),
+                             mapperRoleMessage());
+    return;
+  }
+  const auto map = mapById(map_id);
+  const auto claim = map.value(QStringLiteral("claim")).toObject();
+  if (!claim.isEmpty() &&
+      claim.value(QStringLiteral("user_id")).toString() != myUserId()) {
+    explainClaimed(map_id);
+    return;
+  }
+  startUpdating(map_id, map_title, ManagedMapWorkspace{}, map);
+}
+
+void MapHubDialog::explainClaimed(const QString &map_id) {
+  if (!client)
+    return;
+  setBusy(true, tr("Checking who is updating this map…"));
+  auto *request_client = client.data();
+  request_client->mapDetails(map_id, [this, request_client, map_id](
+                                         const QJsonObject &details,
+                                         const MapHubApiClient::Error &error) {
+    if (client != request_client)
+      return;
+    setBusy(false);
+    auto claim = details.value(QStringLiteral("map"))
+                     .toObject()
+                     .value(QStringLiteral("claim"))
+                     .toObject();
+    if (error || claim.isEmpty())
+      claim = mapById(map_id).value(QStringLiteral("claim")).toObject();
+    const auto name = claim.value(QStringLiteral("display_name")).toString();
+    const auto since =
+        formatTimestamp(claim.value(QStringLiteral("claimed_at")).toString());
+    const auto who =
+        name.isEmpty() ? tr("Another mapper is updating this map.")
+        : since.isEmpty()
+            ? tr("%1 is updating this map.").arg(name)
+            : tr("%1 is updating this map (since %2).").arg(name, since);
+    QMessageBox::information(
+        this, tr("Map is being updated"),
+        who + QLatin1Char('\n') +
+            tr("You can still open its current revision read-only."));
+    refresh();
+  });
+}
+
+void MapHubDialog::startUpdating(const QString &map_id,
+                                 const QString &map_title,
+                                 const ManagedMapWorkspace &defaults,
+                                 const QJsonObject &known_map) {
+  if (busy || !client || QUuid(map_id).isNull())
+    return;
+  setBusy(true, tr("Claiming %1 for updating…").arg(map_title));
+  auto *request_client = client.data();
+  request_client->claimMap(map_id, [this, request_client, map_id, map_title,
+                                    defaults, known_map](
+                                       const QJsonObject &claim_response,
+                                       const MapHubApiClient::Error &error) {
+    if (client != request_client)
+      return;
+    if (error) {
       setBusy(false);
-      QMessageBox::warning(
-          this, tr("Invalid workspace response"),
-          tr("Map Hub did not return a stable workspace identifier. Nothing "
-             "was downloaded or created locally."));
+      if (error.code == QLatin1String("map_claimed")) {
+        explainClaimed(map_id);
+        return;
+      }
+      if (error.code == QLatin1String("forbidden")) {
+        QMessageBox::information(this, tr("Mapper role required"),
+                                 mapperRoleMessage());
+        return;
+      }
+      showError(tr("Could not start updating %1").arg(map_title), error);
       return;
     }
-    setBusy(true, tr("Finding the latest saved map…"));
-    client->workspaceSyncState(
-        workspace_id, client_instance_id, {}, {},
-        [this, response, assignment_id, project_title, client_instance_id,
-         defaults,
-         sync_state_key](const QJsonObject &sync_state, const QString &, bool,
-                         const MapHubApiClient::Error &error) mutable {
-          if (error) {
+    const auto claim = claim_response.value(QStringLiteral("claim")).toObject();
+    if (claim.isEmpty() ||
+        (!myUserId().isEmpty() &&
+         claim.value(QStringLiteral("user_id")).toString() != myUserId())) {
+      setBusy(false);
+      QMessageBox::warning(this, tr("Invalid claim response"),
+                           tr("Map Studio did not confirm your claim on this "
+                              "map. Nothing was downloaded."));
+      return;
+    }
+
+    setBusy(true, tr("Loading %1…").arg(map_title));
+    request_client->mapDetails(
+        map_id, [this, request_client, map_id, map_title, defaults, known_map,
+                 claim_response](const QJsonObject &details,
+                                 const MapHubApiClient::Error &details_error) {
+          if (client != request_client)
+            return;
+          auto map = details.value(QStringLiteral("map")).toObject();
+          auto revisions = details.value(QStringLiteral("revisions")).toArray();
+          if (details_error ||
+              map.value(QStringLiteral("id")).toString() != map_id) {
+            map = known_map.isEmpty() ? mapById(map_id) : known_map;
+            revisions = {};
+            // Without a working file, the cached current revision would
+            // become the base, and it may be stale. Only a new map (no
+            // revision) can go ahead; its imagery is loaded when it opens.
+            const auto has_working_file =
+                !claim_response.value(QStringLiteral("working_file"))
+                     .toObject()
+                     .isEmpty();
+            if (!has_working_file &&
+                !map.value(QStringLiteral("current_revision"))
+                     .toObject()
+                     .isEmpty()) {
+              setBusy(false);
+              QMessageBox::warning(
+                  this, tr("Could not load map"),
+                  tr("You are now updating “%1”, but Mapper could not load "
+                     "its current revision: %2\nChoose it in My work to try "
+                     "again.")
+                      .arg(map_title, details_error.message));
+              refresh();
+              return;
+            }
+          } else {
+            const auto server = Settings::getInstance()
+                                    .getSetting(Settings::MapHub_ServerUrl)
+                                    .toString();
+            const auto manifest = MapHubImageryCatalog::manifestFromMapStudio(
+                map, details.value(QStringLiteral("templates")).toArray());
+            auto installed = MapHubImageryCatalog::install(
+                manifest, templatesManifestUrl(server, map_id));
+            if (!installed)
+              QMessageBox::warning(this, tr("Map opened without its templates"),
+                                   installed.error);
+          }
+          if (map.value(QStringLiteral("id")).toString() != map_id) {
             setBusy(false);
-            showError(tr("Could not find the latest saved map"), error);
+            QMessageBox::warning(
+                this, tr("Could not load map"),
+                tr("You are now updating “%1”, but Mapper could not load the "
+                   "map. Refresh and choose it in My work.")
+                    .arg(map_title));
             return;
           }
-          auto hydrated_response = response;
-          hydrated_response.insert(sync_state_key, sync_state);
-          beginWorkspace(hydrated_response, assignment_id, project_title,
-                         client_instance_id, defaults);
+          if (map.value(QStringLiteral("title")).toString().isEmpty())
+            map.insert(QStringLiteral("title"), map_title);
+          beginWorkingCopy(map, claim_response, revisions, defaults);
         });
-    return;
-  }
+  });
+}
 
-  const auto sync_state = response.value(sync_state_key).toObject();
-  const auto sync_workspace =
-      sync_state.value(QStringLiteral("workspace")).toObject();
-  const auto sync_workspace_revision =
-      sync_state.value(QStringLiteral("workspace_revision")).toObject();
-  const auto sync_active_revision =
-      sync_state.value(QStringLiteral("active_workspace_revision")).toObject();
-  const auto sync_project_revision =
-      sync_state.value(QStringLiteral("project_revision")).toObject();
-  const auto file_handoff =
-      sync_state.value(QStringLiteral("file_handoff")).toObject();
-  const auto current_file =
-      file_handoff.value(QStringLiteral("current")).toObject();
-
-  auto workspace_object =
-      response.value(QStringLiteral("workspace")).toObject();
-  auto effective_revision =
-      response.value(QStringLiteral("base_revision")).toObject();
-  auto original_base =
-      response.value(QStringLiteral("original_base_revision")).toObject();
-  if (original_base.isEmpty())
-    original_base = effective_revision;
-  auto active_revision =
-      response.value(QStringLiteral("active_revision")).toObject();
-  if (!sync_active_revision.isEmpty())
-    active_revision = sync_active_revision;
-  else if (!sync_workspace_revision.isEmpty())
-    active_revision = sync_workspace_revision;
-
+void MapHubDialog::beginWorkingCopy(const QJsonObject &map,
+                                    const QJsonObject &claim_response,
+                                    const QJsonArray &revisions,
+                                    const ManagedMapWorkspace &defaults) {
   const auto server =
       Settings::getInstance().getSetting(Settings::MapHub_ServerUrl).toString();
-  const auto workspace_id =
-      workspace_object.value(QStringLiteral("id")).toString();
-  const auto project_id =
-      workspace_object.value(QStringLiteral("project_id")).toString();
-  const auto work_package_id =
-      workspace_object.value(QStringLiteral("work_package_id")).toString();
-  const auto sync_workspace_id =
-      sync_workspace.value(QStringLiteral("id")).toString();
-  const auto file_protocol =
-      file_handoff.value(QStringLiteral("protocol")).toString();
-  static const QRegularExpression lowercase_sha256_pattern(
-      QStringLiteral("^[0-9a-f]{64}$"));
-  const auto current_file_id =
-      current_file.value(QStringLiteral("id")).toString();
-  const auto current_file_sha =
-      current_file.value(QStringLiteral("sha256")).toString();
-  const auto current_file_url =
-      QUrl(current_file.value(QStringLiteral("download_url")).toString());
-  const bool has_current_file =
-      !current_file.isEmpty() && !QUuid(current_file_id).isNull() &&
-      lowercase_sha256_pattern.match(current_file_sha).hasMatch() &&
-      current_file.value(QStringLiteral("size_bytes")).toInteger(-1) > 0 &&
-      current_file_url.isValid() && !current_file_url.isEmpty();
+  const auto map_id = map.value(QStringLiteral("id")).toString();
+  const auto map_title = map.value(QStringLiteral("title")).toString();
+  const auto working_file =
+      claim_response.value(QStringLiteral("working_file")).toObject();
+  const auto current_revision =
+      map.value(QStringLiteral("current_revision")).toObject();
+  const bool resume = !working_file.isEmpty();
 
-  if (QUuid(workspace_id).isNull() || QUuid(project_id).isNull() ||
-      QUuid(work_package_id).isNull() || QUuid(assignment_id).isNull() ||
-      sync_workspace_id != workspace_id ||
-      file_protocol != QLatin1String("omap-snapshot/1") ||
-      (!current_file.isEmpty() && !has_current_file)) {
+  const auto file_id = working_file.value(QStringLiteral("id")).toString();
+  const auto file_sha =
+      working_file.value(QStringLiteral("sha256")).toString().toLower();
+  const auto file_size =
+      working_file.value(QStringLiteral("size_bytes")).toInteger(-1);
+  const auto file_url =
+      QUrl(working_file.value(QStringLiteral("download_url")).toString());
+  const auto file_map_id =
+      working_file.value(QStringLiteral("map_id")).toString();
+  if (resume &&
+      (QUuid(file_id).isNull() || !validSha256(file_sha) || file_size < 1 ||
+       !file_url.isValid() || file_url.isEmpty() ||
+       (!file_map_id.isEmpty() && file_map_id != map_id))) {
     setBusy(false);
     QMessageBox::warning(
-        this, tr("Invalid workspace response"),
-        tr("Map Hub did not return a complete saved-map record. Nothing was "
-           "downloaded or changed locally."));
+        this, tr("Invalid working file"),
+        tr("Map Studio returned an incomplete record of your unpublished "
+           "work. Nothing was downloaded or changed locally."));
     return;
   }
 
-  if (has_current_file) {
-    effective_revision = {
-        {QStringLiteral("id"), active_revision.value(QStringLiteral("id"))},
-        {QStringLiteral("number"),
-         active_revision.value(QStringLiteral("number"))},
-        {QStringLiteral("sha256"), current_file_sha},
-        {QStringLiteral("size_bytes"),
-         current_file.value(QStringLiteral("size_bytes"))},
-        {QStringLiteral("download_url"),
-         current_file.value(QStringLiteral("download_url"))},
-        {QStringLiteral("artifact_kind"), QStringLiteral("omap")},
-        {QStringLiteral("original_name"),
-         current_file.value(QStringLiteral("original_name"))},
-    };
+  // The revision this work started from: the working file's base when
+  // resuming, otherwise the current revision.
+  QJsonObject base;
+  if (resume) {
+    const auto base_id =
+        working_file.value(QStringLiteral("base_revision_id")).toString();
+    if (!base_id.isEmpty()) {
+      if (current_revision.value(QStringLiteral("id")).toString() == base_id)
+        base = current_revision;
+      for (const auto value : revisions) {
+        if (!base.isEmpty())
+          break;
+        const auto revision = value.toObject();
+        if (revision.value(QStringLiteral("id")).toString() == base_id)
+          base = revision;
+      }
+      if (base.isEmpty())
+        base = {{QStringLiteral("id"), base_id}};
+    }
+  } else {
+    base = current_revision;
+    if (!base.isEmpty()) {
+      const auto url =
+          QUrl(base.value(QStringLiteral("download_url")).toString());
+      if (QUuid(base.value(QStringLiteral("id")).toString()).isNull() ||
+          base.value(QStringLiteral("number")).toInt() < 1 ||
+          !validSha256(base.value(QStringLiteral("sha256")).toString().toLower()) ||
+          base.value(QStringLiteral("size_bytes")).toInteger(-1) < 1 ||
+          !url.isValid() || url.isEmpty()) {
+        setBusy(false);
+        QMessageBox::warning(
+            this, tr("Incomplete map revision"),
+            tr("Map Studio did not provide a complete downloadable revision. "
+               "Nothing was created locally."));
+        return;
+      }
+    }
   }
 
   auto managed = defaults;
   managed.server_url = server;
-  managed.organization_id =
-      library_response.value(QStringLiteral("organization"))
-          .toObject()
-          .value(QStringLiteral("id"))
-          .toString();
-  managed.organization_name =
-      library_response.value(QStringLiteral("organization"))
-          .toObject()
-          .value(QStringLiteral("name"))
-          .toString();
-  managed.project_id = project_id;
-  managed.project_title = project_title;
-  managed.work_package_id = work_package_id;
-  managed.workspace_id = workspace_id;
-  managed.assignment_id = assignment_id;
-  managed.client_instance_id = client_instance_id;
-  managed.manifest_url = projectManifestUrl(server, managed.project_id);
-  managed.status = sync_workspace.value(QStringLiteral("status")).toString();
-  if (managed.status.isEmpty())
-    managed.status =
-        workspace_object.value(QStringLiteral("status")).toString();
-  managed.exclusive_editing =
-      sync_workspace.value(QStringLiteral("exclusive_editing"))
-          .toBool(workspace_object.value(QStringLiteral("exclusive_editing"))
-                      .toBool());
-  managed.base_revision_id =
-      original_base.value(QStringLiteral("id")).toString();
-  managed.base_revision_number =
-      original_base.value(QStringLiteral("number")).toInt();
+  managed.project_id = map_id;
+  managed.workspace_id = map_id;
+  managed.project_title = map_title;
+  const auto epsg = map.value(QStringLiteral("canonical_epsg")).toInt();
+  if (epsg > 0)
+    managed.target_crs = QStringLiteral("EPSG:%1").arg(epsg);
+  const auto scale = map.value(QStringLiteral("scale")).toInt();
+  if (scale > 0)
+    managed.target_scale = scale;
+  managed.base_revision_id = base.value(QStringLiteral("id")).toString();
+  managed.base_revision_number = base.value(QStringLiteral("number")).toInt();
   managed.base_sha256 =
-      original_base.value(QStringLiteral("sha256")).toString();
-  managed.active_revision_id =
-      active_revision.value(QStringLiteral("id")).toString();
-  managed.active_revision_number =
-      active_revision.value(QStringLiteral("number")).toInt();
-  managed.active_sha256 =
-      active_revision.value(QStringLiteral("sha256")).toString();
-  managed.project_revision_id =
-      sync_project_revision.value(QStringLiteral("id")).toString();
-  managed.base_artifact_kind =
-      effective_revision.value(QStringLiteral("artifact_kind")).toString();
-  managed.base_artifact_name =
-      effective_revision.value(QStringLiteral("original_name")).toString();
-  managed.file_protocol = file_protocol;
-  if (has_current_file) {
-    managed.file_version_id = current_file_id;
+      base.value(QStringLiteral("sha256")).toString().toLower();
+  managed.active_revision_id = managed.base_revision_id;
+  managed.active_revision_number = managed.base_revision_number;
+  managed.active_sha256 = managed.base_sha256;
+  managed.base_artifact_kind = QStringLiteral("omap");
+  if (resume) {
+    managed.file_version_id = file_id;
+    managed.file_sha256 = file_sha;
     managed.file_generation =
-        current_file.value(QStringLiteral("generation")).toInteger();
-    managed.file_sha256 = current_file_sha;
-    managed.file_size_bytes =
-        current_file.value(QStringLiteral("size_bytes")).toInteger();
-    managed.file_download_url = current_file_url.toString();
+        working_file.value(QStringLiteral("generation")).toInteger();
+    managed.file_size_bytes = file_size;
+    managed.file_download_url = file_url.toString();
   }
+  managed.file_protocol = ManagedMapWorkspace::map_studio_file_protocol;
+  managed.status = QStringLiteral("claimed");
+  managed.manifest_url = templatesManifestUrl(server, map_id);
 
+  // Reopen this device's copy when it still holds exactly the work to resume.
   QString existing_error;
-  const auto existing = ManagedMapWorkspace::findForWorkspace(
-      server, workspace_id, &existing_error);
-  if (existing.isValid() && has_current_file &&
-      existing.file_version_id == current_file_id &&
+  const auto existing =
+      ManagedMapWorkspace::findForWorkspace(server, map_id, &existing_error);
+  if (existing.isValid() &&
+      existing.file_protocol == ManagedMapWorkspace::map_studio_file_protocol &&
       QFileInfo::exists(existing.local_map_path)) {
+    const auto expected_sha = resume ? file_sha : managed.base_sha256;
     QString local_hash_error;
-    const auto existing_sha = MapHubApiClient::sha256ForFile(
-        existing.local_map_path, &local_hash_error);
-    if (existing_sha.compare(current_file_sha, Qt::CaseInsensitive) == 0) {
+    const auto matches =
+        expected_sha.isEmpty()
+            // A new map that has not been uploaded yet.
+            ? base.isEmpty()
+            : MapHubApiClient::sha256ForFile(existing.local_map_path,
+                                             &local_hash_error)
+                      .compare(expected_sha, Qt::CaseInsensitive) == 0;
+    if (matches) {
       managed.local_map_path = existing.local_map_path;
       managed.source_artifact_path = existing.source_artifact_path;
       managed.client_instance_id = existing.client_instance_id;
+      managed.base_artifact_name = existing.base_artifact_name;
       setBusy(false);
       if (window->openConnectedWorkspace(existing.local_map_path,
                                          existing.local_map_path, managed))
@@ -3046,66 +2108,44 @@ void MapHubDialog::beginWorkspace(const QJsonObject &response,
     }
   }
 
-  const auto download_url =
-      QUrl(effective_revision.value(QStringLiteral("download_url")).toString());
-  const auto baseline =
-      MapHubApiClient::classifyWorkspaceBaseline(effective_revision);
-  if (baseline == MapHubApiClient::WorkspaceBaseline::NoRevision) {
+  if (!resume && base.isEmpty()) {
+    // A new map: no revision and no working file yet. The sync controller
+    // uploads the first working file once the local map is saved.
     setBusy(false);
     window->createConnectedMap(managed);
     accept();
     return;
   }
-  if (baseline == MapHubApiClient::WorkspaceBaseline::IncompleteRevision) {
-    setBusy(false);
-    QMessageBox::warning(this, tr("Incomplete map baseline"),
-                         tr("Map Hub did not provide a complete downloadable "
-                            "map. Nothing was created locally."));
-    return;
-  }
-  static const QRegularExpression sha256_pattern(
-      QStringLiteral("^[0-9a-fA-F]{64}$"));
-  const auto effective_sha =
-      effective_revision.value(QStringLiteral("sha256")).toString();
-  if (!sha256_pattern.match(effective_sha).hasMatch()) {
-    setBusy(false);
-    QMessageBox::warning(this, tr("Could not verify map"),
-                         tr("Map Hub returned map bytes without a valid "
-                            "checksum. Nothing was downloaded."));
-    return;
-  }
-  const auto extension = artifactExtension(effective_revision);
-  if (managed.base_artifact_kind != QLatin1String("omap") &&
-      managed.base_artifact_kind != QLatin1String("ocad") &&
-      !managed.base_artifact_kind.isEmpty()) {
-    setBusy(false);
-    QMessageBox::warning(this, tr("Unsupported map baseline"),
-                         tr("Map Hub returned a %1 artifact where an .omap or "
-                            "OCAD map was required.")
-                             .arg(managed.base_artifact_kind));
-    return;
-  }
+
+  const auto download_url =
+      resume ? file_url
+             : QUrl(base.value(QStringLiteral("download_url")).toString());
+  const auto download_sha =
+      resume ? file_sha
+             : base.value(QStringLiteral("sha256")).toString().toLower();
+  const auto download_size =
+      resume ? file_size : base.value(QStringLiteral("size_bytes")).toInteger();
   const auto destination = uniqueDestination(
-      project_title, managed.project_id, managed.workspace_id,
-      effective_revision.value(QStringLiteral("number")).toInt(), extension);
+      map_title, map_id, managed.base_revision_number, QStringLiteral("omap"));
   managed.local_map_path = destination;
-  setBusy(true, tr("Downloading and verifying the latest saved map…"));
-  client->downloadArtifact(
-      download_url, effective_sha, destination,
-      [this, managed,
-       effective_revision_number =
-           effective_revision.value(QStringLiteral("number")).toInt()](
-          const QString &path, const MapHubApiClient::Error &error) mutable {
+  managed.base_artifact_name = QFileInfo(destination).fileName();
+  setBusy(true, resume ? tr("Downloading your unpublished work on %1…")
+                             .arg(map_title)
+                       : tr("Downloading and verifying revision r%1 of %2…")
+                             .arg(managed.base_revision_number)
+                             .arg(map_title));
+  auto *request_client = client.data();
+  request_client->downloadArtifact(
+      download_url, download_sha, download_size, destination,
+      [this, request_client, managed](const QString &path,
+                                      const MapHubApiClient::Error &error) {
+        if (client != request_client)
+          return;
         if (error) {
           setBusy(false);
           showError(tr("Could not download map"), error);
           return;
         }
-        auto normalized_path = path;
-        if (!path.endsWith(QLatin1String(".omap"), Qt::CaseInsensitive))
-          normalized_path = uniqueDestination(
-              managed.project_title, managed.project_id, managed.workspace_id,
-              effective_revision_number, QStringLiteral("omap"));
 #ifdef MAPPER_MOBILE
         if (window->hasOpenedFile() &&
             DocumentPath::canonical(window->currentPath()) !=
@@ -3117,22 +2157,23 @@ void MapHubDialog::beginWorkspace(const QJsonObject &response,
         }
 #endif
         setBusy(false);
-        if (window->openConnectedWorkspace(path, normalized_path, managed))
+        if (window->openConnectedWorkspace(path, path, managed))
           accept();
       });
 }
+
 void MapHubDialog::createConnectedMap() {
-  if (busy)
+  if (busy || !client)
     return;
-  ConnectedMapDialog dialog(library_response, this);
+  ConnectedMapDialog dialog(maps_response, this);
   if (dialog.exec() != QDialog::Accepted)
     return;
-  auto payload = dialog.payload();
-  auto title = dialog.mapTitle();
-  auto workspace_defaults = dialog.workspaceDefaults();
-  auto start_locally = dialog.startLocally();
-  auto assignee_name = dialog.assigneeName();
-  auto payload_digest = QString::fromLatin1(
+  const auto payload = dialog.payload();
+  const auto title = dialog.mapTitle();
+  const auto workspace_defaults = dialog.workspaceDefaults();
+  // The same request reuses its Idempotency-Key, so a retry after a lost
+  // response returns the map created the first time.
+  const auto payload_digest = QString::fromLatin1(
       QCryptographicHash::hash(
           QJsonDocument(payload).toJson(QJsonDocument::Compact),
           QCryptographicHash::Sha256)
@@ -3145,53 +2186,40 @@ void MapHubDialog::createConnectedMap() {
           ? transaction_state.value(QStringLiteral("idempotency_key"))
                 .toString()
           : QString{};
-  if (idempotency_key.isEmpty())
-    idempotency_key =
-        QStringLiteral("mapper-project-%1")
-            .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+  if (QUuid(idempotency_key).isNull())
+    idempotency_key = QUuid::createUuid().toString(QUuid::WithoutBraces);
   transaction_state.setValue(QStringLiteral("payload_digest"), payload_digest);
   transaction_state.setValue(QStringLiteral("idempotency_key"),
                              idempotency_key);
   transaction_state.endGroup();
-  setBusy(true, tr("Creating the Map Hub project before the local map…"));
-  client->createProject(
+  setBusy(true, tr("Creating %1 on Map Studio…").arg(title));
+  auto *request_client = client.data();
+  request_client->createMap(
       payload, idempotency_key,
-      [this, title, start_locally, assignee_name](
+      [this, request_client, title, workspace_defaults](
           const QJsonObject &response, const MapHubApiClient::Error &error) {
+        if (client != request_client)
+          return;
         if (error) {
           setBusy(false);
-          showError(tr("Could not create connected map"), error);
+          showError(tr("Could not create map"), error);
           return;
         }
         QSettings transaction_state;
         transaction_state.remove(QStringLiteral("MapHub/PendingProjectCreate"));
-        if (!start_locally) {
+        const auto map = response.value(QStringLiteral("map")).toObject();
+        const auto map_id = map.value(QStringLiteral("id")).toString();
+        if (QUuid(map_id).isNull()) {
           setBusy(false);
-          QMessageBox::information(
-              this, tr("Connected map assigned"),
-              tr("“%1” and its first work package were created in Map Hub "
-                 "and assigned to %2. Their Mapper account will see it in My "
-                 "work; no local map was created on this computer.")
-                  .arg(title, assignee_name));
+          QMessageBox::warning(
+              this, tr("Map created, but local work could not start"),
+              tr("The map is safe on Map Studio, but the server did not "
+                 "return its ID. Refresh the list before opening it."));
           refresh();
           return;
         }
-        auto assignment_id =
-            response.value(QStringLiteral("assignment_id")).toString();
-        const auto project_id =
-            response.value(QStringLiteral("project_id")).toString();
-        const auto workspace_id =
-            response.value(QStringLiteral("workspace_id")).toString();
-        if (QUuid(assignment_id).isNull() || QUuid(project_id).isNull()) {
-          setBusy(false);
-          QMessageBox::warning(
-              this, tr("Project created, but local work could not start"),
-              tr("The project is safe in Map Hub, but the server did not "
-                 "return its assignment ID. Refresh the library before opening "
-                 "it."));
-          return;
-        }
-        startAssignment(assignment_id, project_id, title, title, workspace_id);
+        setBusy(false);
+        startUpdating(map_id, title, workspace_defaults, map);
       });
 }
 

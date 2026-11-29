@@ -9,6 +9,7 @@
 
 #include <functional>
 
+#include <QDateTime>
 #include <QJsonObject>
 #include <QObject>
 #include <QString>
@@ -23,11 +24,6 @@ namespace OpenOrienteering {
 class MapHubApiClient : public QObject {
   Q_OBJECT
 public:
-  enum class WorkspaceBaseline {
-    NoRevision,
-    ArtifactReference,
-    IncompleteRevision,
-  };
 
   struct Error {
     int http_status = 0;
@@ -52,105 +48,76 @@ public:
   bool isConfigured() const;
   QString configurationError() const;
 
+  // Cascade Map Studio API v2. The contract is docs/mapper-api-v2.md in the
+  // map-studio repository. Every id is a UUID; maps are addressed by id.
+
+  /** GET /api/v2/health (no token). Identifies a Map Studio server. */
   void health(JsonHandler handler);
-  void beginMapperConnection(const QString &client_name, JsonHandler handler);
-  void exchangeMapperConnection(const QString &request_id,
+  /** Device sign-in: POST /api/v2/auth/device/connect (no token). */
+  void beginDeviceConnection(const QString &client_name, JsonHandler handler);
+  /** Device sign-in: POST /api/v2/auth/device/connect/{id}/exchange. */
+  void exchangeDeviceConnection(const QString &request_id,
                                 const QString &device_secret,
                                 JsonHandler handler);
-  void library(JsonHandler handler);
-  void imageryCatalog(const QString &etag, SyncStateHandler handler);
-  void projectManifest(const QString &project_id, JsonHandler handler);
-  void openProject(const QString &project_id, JsonHandler handler);
-  void createEditAccessRequest(const QString &project_id,
-                               const QString &message,
-                               const QString &idempotency_key,
-                               JsonHandler handler);
-  void editAccessRequest(const QString &request_id, const QString &etag,
-                         SyncStateHandler handler);
-  void cancelEditAccessRequest(const QString &request_id, JsonHandler handler);
-  void createProject(const QJsonObject &project, const QString &idempotency_key,
-                     JsonHandler handler);
-  void assignmentEditingContext(const QString &assignment_id,
-                                const QString &client_instance_id,
-                                JsonEtagHandler handler);
-  void startAssignment(const QString &assignment_id,
-                       const QString &client_instance_id,
-                       const QString &editing_context_etag,
-                       JsonHandler handler);
-  void checkpoint(const QString &workspace_id, const QString &file_path,
-                  const QString &base_revision_id, const QString &editing_lease,
-                  const QString &label, const QString &change_summary,
-                  const QString &idempotency_key, qint64 stream_sequence,
-                  const QString &stream_hash,
-                  const QString &project_revision_id,
-                  const QString &entity_index_sha256, JsonHandler handler);
-  void checkpointFile(const QString &workspace_id, const QString &file_path,
-                      const QString &base_revision_id,
-                      const QString &file_version_id,
-                      const QString &client_instance_id, const QString &label,
-                      const QString &change_summary,
-                      const QString &idempotency_key, JsonHandler handler);
-  void submitRevision(const QString &revision_id, const QString &editing_lease,
-                      JsonHandler handler);
-  void renewLease(const QString &workspace_id, const QString &editing_lease,
-                  JsonHandler handler);
-  void workspaceSyncState(const QString &workspace_id,
-                          const QString &client_instance_id,
-                          const QString &etag, const QString &editing_lease,
-                          SyncStateHandler handler);
-  void workspaceFiles(const QString &workspace_id, const QString &etag,
-                      const QString &client_instance_id,
-                      SyncStateHandler handler);
-  void uploadWorkspaceFile(const QString &workspace_id,
-                           const QString &file_path,
-                           const QString &base_version_id,
-                           const QString &file_sha256,
-                           const QString &client_instance_id,
-                           const QString &device_name,
-                           const QString &idempotency_key, JsonHandler handler);
-  void workspaceOperations(const QString &workspace_id, qint64 after_sequence,
-                           int limit, JsonHandler handler);
-  void workspaceEntityIndex(const QUrl &url, JsonHandler handler);
-  void postWorkspaceTransaction(const QString &workspace_id,
-                                const QByteArray &canonical_json,
-                                const QString &editing_lease,
-                                JsonHandler handler);
-  void acknowledgeWorkspaceOperations(const QString &workspace_id,
-                                      const QJsonObject &acknowledgement,
-                                      const QString &editing_lease,
-                                      JsonHandler handler);
-  void uploadWorkspaceSnapshot(
-      const QString &workspace_id, const QString &file_path,
-      const QByteArray &canonical_entity_index, qint64 base_stream_sequence,
-      const QString &base_stream_hash, const QString &file_sha256,
-      qint64 file_size, const QString &workspace_revision_id,
-      const QString &project_revision_id, const QString &client_instance_id,
-      const QString &editing_lease, const QString &idempotency_key,
-      JsonHandler handler);
+  /** GET /api/v2/me: the account and its capabilities; checks the token. */
+  void me(JsonHandler handler);
+
+  /** GET /api/v2/maps */
+  void maps(JsonHandler handler);
+  /** GET /api/v2/maps/{id}: map, revisions and templates. */
+  void mapDetails(const QString &map_id, JsonHandler handler);
+  /** POST /api/v2/maps */
+  void createMap(const QJsonObject &map, const QString &idempotency_key,
+                 JsonHandler handler);
+
+  /** POST /api/v2/maps/{id}/claim: claim the map for updating, or resume. */
+  void claimMap(const QString &map_id, JsonHandler handler);
+  /** DELETE /api/v2/maps/{id}/claim, optionally discarding the working file. */
+  void releaseClaim(const QString &map_id, bool discard, JsonHandler handler);
+
+  /** GET /api/v2/maps/{id}/working-file, conditional on etag. */
+  void workingFile(const QString &map_id, const QString &etag,
+                   SyncStateHandler handler);
+  /** POST /api/v2/maps/{id}/working-file: replace working-file version
+   * base_version_id (empty for the first upload) with the file. */
+  void uploadWorkingFile(const QString &map_id, const QString &file_path,
+                         const QString &base_version_id,
+                         const QString &base_revision_id,
+                         const QString &file_sha256,
+                         const QString &device_name,
+                         const QString &idempotency_key, JsonHandler handler);
+  /** POST /api/v2/maps/{id}/publish: a new current revision from the
+   * working file. */
+  void publish(const QString &map_id, const QString &working_file_id,
+               const QString &label, const QString &summary,
+               bool release_claim, const QString &idempotency_key,
+               JsonHandler handler);
+
+  /** GET /api/v2/templates[?map_id=]: tile layers for a map plus the
+   * club-wide ones, or all of them when map_id is empty. */
+  void templates(const QString &map_id, const QString &etag,
+                 SyncStateHandler handler);
+
   void downloadArtifact(const QUrl &url, const QString &expected_sha256,
                         const QString &destination, DownloadHandler handler);
   void downloadArtifact(const QUrl &url, const QString &expected_sha256,
                         qint64 expected_size, const QString &destination,
                         DownloadHandler handler);
-  /** Uploads a GPX field asset (tracklog) to a project. Idempotent by
-   * (project, sha256): re-uploading the same bytes returns the existing
-   * asset. recorded_start/recorded_end and device are optional. */
-  void uploadFieldAsset(const QString &project_id,
-                        const QString &assignment_id,
-                        const QString &file_path,
+  /** POST /api/v2/maps/{id}/field-assets: uploads a GPX tracklog.
+   * recorded_start/recorded_end and device are optional. */
+  void uploadFieldAsset(const QString &map_id, const QString &file_path,
                         const QString &sha256, qint64 size_bytes,
                         const QString &purpose,
                         const QDateTime &recorded_start,
                         const QDateTime &recorded_end,
                         const QJsonObject &device,
-                        const QString &original_name, JsonHandler handler);
-  void listFieldAssets(const QString &project_id, JsonHandler handler);
+                        const QString &original_name,
+                        const QString &idempotency_key, JsonHandler handler);
+  /** GET /api/v2/maps/{id}/field-assets */
+  void listFieldAssets(const QString &map_id, JsonHandler handler);
 
   static QString sha256ForFile(const QString &path, QString *error = nullptr);
   static bool isAcceptableServerUrl(const QUrl &url);
-  static bool isMapperWorkspacePackageType(const QString &package_type);
-  static WorkspaceBaseline
-  classifyWorkspaceBaseline(const QJsonObject &revision);
 
 signals:
   void downloadProgress(qint64 received, qint64 total);
@@ -165,6 +132,8 @@ private:
                 const QJsonObject &body, bool authenticated,
                 JsonHandler handler);
   bool ensureReady(bool authenticated, const JsonHandler &handler) const;
+  void conditionalGet(const QString &relative_path, const QString &query,
+                      const QString &etag, SyncStateHandler handler);
   bool isSameOrigin(const QUrl &url) const;
   static Error replyError(QNetworkReply *reply, const QByteArray &body);
 

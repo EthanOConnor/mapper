@@ -45,7 +45,7 @@ void MapHubDeviceAuthorization::start() {
   if (running)
     return;
   running = true;
-  client->beginMapperConnection(
+  client->beginDeviceConnection(
       client_name,
       [this](const QJsonObject &response, const MapHubApiClient::Error &error) {
         if (error) {
@@ -64,7 +64,7 @@ void MapHubDeviceAuthorization::start() {
             !verification_url.userInfo().isEmpty() ||
             !sameOrigin(client->serverUrl(), verification_url) || interval < 1) {
           finish({}, invalidResponse(
-                         tr("Map Hub returned an invalid sign-in response.")));
+                         tr("Map Studio returned an invalid sign-in response.")));
           return;
         }
         interval = qBound(min_poll_seconds, interval, max_poll_seconds);
@@ -80,7 +80,7 @@ void MapHubDeviceAuthorization::start() {
               if (running)
                 finish({},
                        {0, QStringLiteral("connection_expired"),
-                        tr("Map Hub sign-in expired before it was approved.")});
+                        tr("Map Studio sign-in expired before it was approved.")});
             });
       });
 }
@@ -88,13 +88,13 @@ void MapHubDeviceAuthorization::start() {
 void MapHubDeviceAuthorization::cancel() {
   if (running)
     finish({}, {0, QStringLiteral("cancelled"),
-                tr("Map Hub sign-in was cancelled.")});
+                tr("Map Studio sign-in was cancelled.")});
 }
 
 void MapHubDeviceAuthorization::poll() {
   if (!running)
     return;
-  client->exchangeMapperConnection(
+  client->exchangeDeviceConnection(
       request_id, device_secret,
       [this](const QJsonObject &response, const MapHubApiClient::Error &error) {
         if (error) {
@@ -106,19 +106,20 @@ void MapHubDeviceAuthorization::poll() {
           return;
         if (status != QLatin1String("connected")) {
           finish({}, invalidResponse(
-                         tr("Map Hub returned an invalid sign-in status.")));
+                         tr("Map Studio returned an invalid sign-in status.")));
           return;
         }
         Result result;
         result.token = response.value(QStringLiteral("token")).toString();
+        // Map Studio identifies the signed-in person, not an organization.
         result.organization_name =
-            response.value(QStringLiteral("organization"))
+            response.value(QStringLiteral("user"))
                 .toObject()
-                .value(QStringLiteral("name"))
+                .value(QStringLiteral("display_name"))
                 .toString();
         if (result.token.isEmpty() || result.token.toUtf8().size() > 4096) {
           finish({}, invalidResponse(
-                         tr("Map Hub returned an invalid account credential.")));
+                         tr("Map Studio returned an invalid account credential.")));
           return;
         }
         finish(result, {});

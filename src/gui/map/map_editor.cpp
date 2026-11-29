@@ -95,6 +95,7 @@
 #include <QStringList>
 #include <QToolBar>
 #include <QToolButton>
+#include <QUuid>
 #include <QVariant>
 #include <QVBoxLayout>
 #include <QWindow>
@@ -605,7 +606,7 @@ void MapEditorController::setTool(MapEditorTool* new_tool)
 		if (new_tool)
 			new_tool->deleteLater();
 		window->showStatusBarMessage(
-		  tr("Read-only Map Hub map — request edit access or open a local "
+		  tr("Read-only Map Studio map — start updating it in Map Studio or open a local "
 		     "copy to use map-editing tools."),
 		  6000);
 		return;
@@ -668,7 +669,7 @@ void MapEditorController::setOverrideTool(MapEditorTool* new_override_tool)
 		if (new_override_tool)
 			new_override_tool->deleteLater();
 		window->showStatusBarMessage(
-		  tr("Read-only Map Hub map — request edit access or open a local "
+		  tr("Read-only Map Studio map — start updating it in Map Studio or open a local "
 		     "copy to use map-editing tools."),
 		  6000);
 		return;
@@ -4516,7 +4517,7 @@ void MapEditorController::uploadFieldCheckTrack(TemplateTrack* track,
 	{
 		if (report_status)
 			window->showStatusBarMessage(
-			  tr("GPS track saved on this device; reconnect Map Hub to share it."),
+			  tr("GPS track saved on this device; reconnect Map Studio to share it."),
 			  12000);
 		return;
 	}
@@ -4567,10 +4568,17 @@ void MapEditorController::uploadFieldCheckTrack(TemplateTrack* track,
 	auto* client =
 		new MapHubApiClient(managed.server_url, credential.token, this);
 	QPointer<TemplateTrack> track_guard(track);
+	// One upload per map and track content: a retry replays the same request.
+	static const QUuid field_asset_namespace(
+		QStringLiteral("2f6a1d4e-7b3c-5e8a-9d0f-1a2b3c4d5e6f"));
+	auto const idempotency_key =
+		QUuid::createUuidV5(field_asset_namespace,
+		                    managed.project_id + QLatin1Char('|') + sha256)
+			.toString(QUuid::WithoutBraces);
 	client->uploadFieldAsset(
-		managed.project_id, managed.assignment_id, gpx_path, sha256, size_bytes,
+		managed.project_id, gpx_path, sha256, size_bytes,
 		QStringLiteral("field_check"), recorded_start, recorded_end, device,
-		QFileInfo(gpx_path).fileName(),
+		QFileInfo(gpx_path).fileName(), idempotency_key,
 		[client, track_guard, resource_identity, sha256,
 		 controller_guard = QPointer<MapEditorController>(this),
 		 window_guard = QPointer<MainWindow>(window), report_status](
@@ -4586,7 +4594,7 @@ void MapEditorController::uploadFieldCheckTrack(TemplateTrack* track,
 				if (report_status && window_guard)
 					window_guard->showStatusBarMessage(
 					  MapEditorController::tr(
-					    "GPS track saved on this device; Map Hub will retry automatically."),
+					    "GPS track saved on this device; Map Studio will retry automatically."),
 					  12000);
 				return;
 			}
@@ -4599,7 +4607,7 @@ void MapEditorController::uploadFieldCheckTrack(TemplateTrack* track,
 			}
 			if (report_status && window_guard)
 				window_guard->showStatusBarMessage(
-				  MapEditorController::tr("GPS track available in Map Hub"), 5000);
+				  MapEditorController::tr("GPS track available in Map Studio"), 5000);
 		});
 }
 

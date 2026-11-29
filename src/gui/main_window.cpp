@@ -179,15 +179,6 @@ MainWindow::MainWindow(bool as_main_window, QWidget* parent, Qt::WindowFlags fla
 	
 	connect(&Settings::getInstance(), &Settings::settingsChanged, this, &MainWindow::settingsChanged);
 	connect(qApp, &QGuiApplication::applicationStateChanged, this, &MainWindow::applicationStateChanged);
-	map_hub_lease_timer = new QTimer(this);
-	map_hub_lease_timer->setInterval(std::chrono::minutes(15));
-	connect(map_hub_lease_timer, &QTimer::timeout, this,
-	        &MainWindow::renewMapHubLeaseIfNeeded);
-	map_hub_lease_timer->start();
-	map_hub_access_timer = new QTimer(this);
-	map_hub_access_timer->setSingleShot(true);
-	connect(map_hub_access_timer, &QTimer::timeout, this,
-	        &MainWindow::pollMapHubReadOnlyAccess);
 	map_hub_sync = new MapHubSyncController(this);
 	connect(
 		map_hub_sync, &MapHubSyncController::stateChanged, this,
@@ -266,9 +257,6 @@ void MainWindow::applicationStateChanged()
 {
 	if (QGuiApplication::applicationState() == Qt::ApplicationActive)
 	{
-		QTimer::singleShot(0, this, &MainWindow::renewMapHubLeaseIfNeeded);
-		if (map_hub_read_only && map_hub_access_timer)
-			map_hub_access_timer->start(0);
 		if (map_hub_sync)
 			map_hub_sync->applicationBecameActive();
 		QTimer::singleShot(0, this, &MainWindow::refreshMapHubImageryCatalog);
@@ -518,20 +506,20 @@ void MainWindow::createFileMenu()
 	open_act->setWhatsThis(Util::makeWhatThis("file_menu.html"));
 	connect(open_act, &QAction::triggered, this, &MainWindow::showOpenDialog);
 
-	auto* map_hub_act = new QAction(tr("Map &Hub…"), this);
+	auto* map_hub_act = new QAction(tr("Map &Studio…"), this);
 	map_hub_act->setMenuRole(QAction::NoRole);
-	map_hub_act->setStatusTip(tr("Open the connected map library and your assignments"));
+	map_hub_act->setStatusTip(tr("Open the Map Studio map library and the maps you are updating"));
 	connect(map_hub_act, &QAction::triggered, this, &MainWindow::showMapHub);
 
-	map_hub_checkpoint_act = new QAction(tr("Checkpoint to Map Hub"), this);
+	map_hub_checkpoint_act = new QAction(tr("Publish Revision to Map Studio…"), this);
 	map_hub_checkpoint_act->setMenuRole(QAction::NoRole);
-	map_hub_checkpoint_act->setStatusTip(tr("Upload an immutable checkpoint of this managed .omap workspace"));
-	connect(map_hub_checkpoint_act, &QAction::triggered, this, [this] { checkpointMapHub(); });
+	map_hub_checkpoint_act->setStatusTip(tr("Make this map the new current revision on Map Studio"));
+	connect(map_hub_checkpoint_act, &QAction::triggered, this, [this] { publishToMapStudio(); });
 
-	map_hub_submit_act = new QAction(tr("Submit to Map Hub for review…"), this);
+	map_hub_submit_act = new QAction(tr("Stop Updating on Map Studio…"), this);
 	map_hub_submit_act->setMenuRole(QAction::NoRole);
-	map_hub_submit_act->setStatusTip(tr("Checkpoint this managed map and submit it for review"));
-	connect(map_hub_submit_act, &QAction::triggered, this, [this] { submitMapHub(); });
+	map_hub_submit_act->setStatusTip(tr("Release your claim so that another mapper can update this map"));
+	connect(map_hub_submit_act, &QAction::triggered, this, [this] { stopUpdatingOnMapStudio(); });
 	
 	open_recent_menu = new QMenu(tr("Open &recent"), this);
 	open_recent_menu->menuAction()->setMenuRole(QAction::NoRole);
@@ -691,7 +679,7 @@ void MainWindow::setCurrentFile(const QString& path, const FileFormat* format)
 			if (ManagedMapWorkspace::save(managed_workspace, &workspace_error))
 				ManagedMapWorkspace::removeForMap(previous_path);
 			else
-				showStatusBarMessage(tr("Map Hub workspace metadata could not follow Save As: %1").arg(workspace_error), 10000);
+				showStatusBarMessage(tr("Map Studio workspace metadata could not follow Save As: %1").arg(workspace_error), 10000);
 		}
 	}
 	else if (!windowFilePath().isEmpty() && !has_opened_file)
@@ -700,7 +688,6 @@ void MainWindow::setCurrentFile(const QString& path, const FileFormat* format)
 	}
 	updateMapHubActions();
 	configureMapHubSync();
-	QTimer::singleShot(0, this, &MainWindow::renewMapHubLeaseIfNeeded);
 }
 
 void MainWindow::setMostRecentlyUsedFile(const QString& path)
@@ -1132,9 +1119,9 @@ MainWindow* MainWindow::createNewMapWithWizard(
 		if (!georeferencing.setProjectedCRS(required_crs, required_crs))
 		{
 			QMessageBox::warning(
-			  this, tr("Map Hub target CRS is unavailable"),
+			  this, tr("Map Studio target CRS is unavailable"),
 			  tr("Mapper could not configure the required coordinate reference "
-			     "system %1. The Map Hub project remains available, but this local "
+			     "system %1. The Map Studio project remains available, but this local "
 			     "map was not created or bound.")
 			    .arg(required_crs));
 			delete new_map;
@@ -1200,10 +1187,10 @@ void MainWindow::showMapHub()
 void MainWindow::createConnectedMap(const ManagedMapWorkspace& workspace)
 {
 	if (workspace.server_url.isEmpty() || workspace.project_id.isEmpty()
-	    || workspace.work_package_id.isEmpty() || workspace.workspace_id.isEmpty())
+	    || workspace.workspace_id.isEmpty())
 	{
-		QMessageBox::warning(this, tr("Map Hub"),
-		                     tr("The server created the project but did not return a complete workspace. The project remains in Map Hub; refresh it before creating a local map."));
+		QMessageBox::warning(this, tr("Map Studio"),
+		                     tr("The server created the project but did not return a complete workspace. The project remains in Map Studio; refresh it before creating a local map."));
 		return;
 	}
 	auto root = normalizedMapHubWorkspaceRoot(
@@ -1227,20 +1214,20 @@ void MainWindow::createConnectedMap(const ManagedMapWorkspace& workspace)
 	if (!new_window)
 	{
 		QMessageBox::information(this, tr("Connected map not created locally"),
-		                         tr("The Map Hub project was created and is still available in the library. No local map file was created."));
+		                         tr("The Map Studio project was created and is still available in the library. No local map file was created."));
 		return;
 	}
 	if (!new_window->showSaveAsDialog())
 	{
 		QMessageBox::information(new_window, tr("Connected map needs a local workspace"),
-		                         tr("Save this new map as an .omap file to bind it to the Map Hub project."));
+		                         tr("Save this new map as an .omap file to bind it to the Map Studio project."));
 		return;
 	}
 	if (DocumentPath::suffix(new_window->currentPath()).compare(
 	      QLatin1String("omap"), Qt::CaseInsensitive) != 0)
 	{
 		QMessageBox::warning(new_window, tr("Native .omap workspace required"),
-		                     tr("The server project was created, but connected checkpoints require a native .omap workspace. Use Save As to create an .omap file, then start the work from Map Hub again."));
+		                     tr("The server project was created, but connected checkpoints require a native .omap workspace. Use Save As to create an .omap file, then start the work from Map Studio again."));
 		return;
 	}
 	auto managed = workspace;
@@ -1254,7 +1241,7 @@ void MainWindow::createConnectedMap(const ManagedMapWorkspace& workspace)
 	}
 	new_window->updateMapHubActions();
 	new_window->configureMapHubSync();
-	new_window->showStatusBarMessage(tr("Connected to Map Hub project “%1”.").arg(managed.project_title), 8000);
+	new_window->showStatusBarMessage(tr("Connected to Map Studio project “%1”.").arg(managed.project_title), 8000);
 }
 
 bool MainWindow::openConnectedWorkspace(const QString& source_path,
@@ -1266,7 +1253,7 @@ bool MainWindow::openConnectedWorkspace(const QString& source_path,
 	auto* open_window = findMainWindow(source_path);
 	if (!open_window)
 	{
-		QMessageBox::warning(this, tr("Map Hub"),
+		QMessageBox::warning(this, tr("Map Studio"),
 		                     tr("The verified map opened, but Mapper could not identify its editor window to bind the workspace."));
 		return false;
 	}
@@ -1299,7 +1286,7 @@ bool MainWindow::openConnectedWorkspace(const QString& source_path,
 	open_window->configureMapHubSync();
 	open_window->showStatusBarMessage(
 	  source_path == local_path
-	    ? tr("Verified Map Hub revision r%1 opened.")
+	    ? tr("Verified Map Studio revision r%1 opened.")
 	        .arg(workspace.active_revision_number > 0
 	               ? workspace.active_revision_number
 	               : workspace.base_revision_number)
@@ -1325,7 +1312,7 @@ bool MainWindow::openMapHubReadOnly(
 		  this,
 		  tr("Could not verify read-only map"),
 		  hash_error.isEmpty()
-		    ? tr("The cached Map Hub revision did not match its advertised "
+		    ? tr("The cached Map Studio revision did not match its advertised "
 		         "size and checksum. It was not opened.")
 		    : hash_error);
 		return false;
@@ -1334,7 +1321,7 @@ bool MainWindow::openMapHubReadOnly(
 	{
 		QMessageBox::warning(
 		  this, tr("Could not protect read-only map"),
-		  tr("Mapper could not make its private Map Hub cache immutable. "
+		  tr("Mapper could not make its private Map Studio cache immutable. "
 		     "The map was not opened."));
 		return false;
 	}
@@ -1345,7 +1332,7 @@ bool MainWindow::openMapHubReadOnly(
 	if (!open_window)
 	{
 		QMessageBox::warning(
-		  this, tr("Map Hub"),
+		  this, tr("Map Studio"),
 		  tr("The verified map opened, but Mapper could not identify its "
 		     "viewer window."));
 		return false;
@@ -1365,61 +1352,10 @@ bool MainWindow::openMapHubReadOnly(
 	open_window->updateMapHubActions();
 	open_window->configureMapHubSync();
 	open_window->showStatusBarMessage(
-	  tr("Opened verified Map Hub revision r%1 read-only.")
+	  tr("Opened verified Map Studio revision r%1 read-only.")
 	    .arg(bound_document.revision_number),
 	  10000);
 	return true;
-}
-
-void MainWindow::updateMapHubReadOnlyAccess(
-	const QString& project_id, const QJsonObject& request)
-{
-	if (currentPath().isEmpty())
-		return;
-	QString error;
-	auto document = MapHubReadOnlyDocument::loadForMap(currentPath(), &error);
-	if (!document.isValid() || document.project_id != project_id)
-		return;
-
-	const auto request_id = request.value(QStringLiteral("id")).toString();
-	const auto status = request.value(QStringLiteral("status")).toString();
-	static const QSet<QString> valid_statuses = {
-		QStringLiteral("pending"),
-		QStringLiteral("approved"),
-		QStringLiteral("declined"),
-		QStringLiteral("cancelled"),
-		QStringLiteral("expired"),
-	};
-	if (QUuid(request_id).isNull() || !valid_statuses.contains(status))
-		return;
-	const auto previous_request_id = document.access_request_id;
-	const auto previous_status = document.access_request_status;
-	document.access_request_id = request_id;
-	document.access_request_status = status;
-	const auto assignment =
-	  request.value(QStringLiteral("assignment")).toObject();
-	document.approved_assignment_id =
-	  assignment.value(QStringLiteral("id")).toString();
-	document.last_checked_at = QDateTime::currentDateTimeUtc();
-	if (previous_request_id != request_id)
-		map_hub_access_etag.clear();
-	if (MapHubReadOnlyDocument::save(document, &error))
-	{
-		updateMapHubActions();
-		configureMapHubSync();
-		if (status == QLatin1String("approved") && previous_status != status)
-			showStatusBarMessage(
-			  tr("Editing access for “%1” was approved.")
-			    .arg(document.project_title),
-			  15000);
-	}
-	else
-	{
-		showStatusBarMessage(
-		  tr("Mapper could not retain the Map Hub request status: %1")
-		    .arg(error),
-		  10000);
-	}
 }
 
 void MainWindow::updateMapHubActions()
@@ -1432,23 +1368,20 @@ void MainWindow::updateMapHubActions()
 	               ? MapHubReadOnlyDocument{}
 	               : MapHubReadOnlyDocument::loadForMap(current_path, &error);
 	auto native_workspace = workspace.isValid()
+	                     && workspace.file_protocol == ManagedMapWorkspace::map_studio_file_protocol
 	                     && DocumentPath::suffix(current_path).compare(
 	                          QLatin1String("omap"), Qt::CaseInsensitive) == 0;
-	map_hub_checkpoint_act->setEnabled(
-	  !read_only.isValid() && native_workspace
-	  && workspace.status != QLatin1String("submitted"));
-	map_hub_submit_act->setEnabled(
-	  !read_only.isValid() && native_workspace
-	  && workspace.status != QLatin1String("submitted"));
+	map_hub_checkpoint_act->setEnabled(!read_only.isValid() && native_workspace);
+	map_hub_submit_act->setEnabled(!read_only.isValid() && native_workspace);
 	if (native_workspace)
 	{
-		map_hub_checkpoint_act->setText(tr("Checkpoint “%1” to Map Hub").arg(workspace.project_title));
-		map_hub_submit_act->setText(tr("Submit “%1” for review…").arg(workspace.project_title));
+		map_hub_checkpoint_act->setText(tr("Publish “%1” to Map Studio…").arg(workspace.project_title));
+		map_hub_submit_act->setText(tr("Stop Updating “%1”…").arg(workspace.project_title));
 	}
 	else
 	{
-		map_hub_checkpoint_act->setText(tr("Checkpoint to Map Hub"));
-		map_hub_submit_act->setText(tr("Submit to Map Hub for review…"));
+		map_hub_checkpoint_act->setText(tr("Publish Revision to Map Studio…"));
+		map_hub_submit_act->setText(tr("Stop Updating on Map Studio…"));
 	}
 }
 
@@ -1462,9 +1395,6 @@ void MainWindow::configureMapHubSync()
 	    || !map_editor)
 	{
 		map_hub_read_only = false;
-		if (map_hub_access_timer)
-			map_hub_access_timer->stop();
-		map_hub_access_etag.clear();
 		return;
 	}
 	QString error;
@@ -1478,45 +1408,17 @@ void MainWindow::configureMapHubSync()
 		if (save_as_act)
 			save_as_act->setEnabled(false);
 		map_hub_sync_label->setVisible(true);
-		QString action = tr("Request edit access");
-		QString state = tr("Read-only r%1").arg(read_only.revision_number);
-		if (read_only.access_request_status == QLatin1String("pending"))
-		{
-			state = tr("Edit access pending");
-			action = tr("Check request");
-		}
-		else if (read_only.access_request_status == QLatin1String("approved")
-		         && !read_only.approved_assignment_id.isEmpty())
-		{
-			state = tr("Edit access approved");
-			action = tr("Start editing");
-		}
 		map_hub_sync_label->setText(
-		  tr("%1 · <a href=\"map-hub\">%2</a> · "
+		  tr("Read-only r%1 · <a href=\"map-hub\">Start updating</a> · "
 		     "<a href=\"local-copy\">Open local copy</a>")
-		    .arg(state.toHtmlEscaped(), action.toHtmlEscaped()));
+		    .arg(read_only.revision_number));
 		map_hub_sync_label->setToolTip(
-		  tr("This verified Map Hub revision cannot be changed locally."));
-		if (read_only.access_request_status == QLatin1String("pending")
-		    && map_hub_access_timer && !map_hub_access_poll_pending
-		    && !map_hub_access_timer->isActive())
-		{
-			map_hub_access_timer->start(2000);
-		}
-		else if (read_only.access_request_status != QLatin1String("pending")
-		         && map_hub_access_timer)
-		{
-			map_hub_access_timer->stop();
-			map_hub_access_etag.clear();
-		}
+		  tr("This verified Map Studio revision cannot be changed locally."));
 		QTimer::singleShot(0, this, &MainWindow::refreshMapHubImageryCatalog);
 		return;
 	}
 
 	map_hub_read_only = false;
-	if (map_hub_access_timer)
-		map_hub_access_timer->stop();
-	map_hub_access_etag.clear();
 	map_editor->setReadOnly(false);
 	if (save_act)
 		save_act->setEnabled(has_opened_file);
@@ -1663,15 +1565,19 @@ void MainWindow::refreshMapHubImageryCatalog()
 
 	map_hub_imagery_refresh_pending = true;
 	auto* client = new MapHubApiClient(server_url, credential.token, this);
-	client->projectManifest(
+	// The map's templates, plus the club-wide ones, as a project manifest.
+	client->mapDetails(
 		project_id,
 		[this, client, manifest_url](
-			const QJsonObject& manifest,
+			const QJsonObject& details,
 			const MapHubApiClient::Error& api_error) {
 			map_hub_imagery_refresh_pending = false;
 			client->deleteLater();
 			if (api_error)
 				return;
+			auto const manifest = MapHubImageryCatalog::manifestFromMapStudio(
+				details.value(QStringLiteral("map")).toObject(),
+				details.value(QStringLiteral("templates")).toArray());
 			auto const result = MapHubImageryCatalog::install(
 				manifest, manifest_url);
 			if (!result.error.isEmpty())
@@ -1860,319 +1766,166 @@ void MainWindow::refreshMapHubFieldAssets()
 		});
 }
 
-void MainWindow::pollMapHubReadOnlyAccess()
-{
-	if (map_hub_access_poll_pending || currentPath().isEmpty()
-	    || QGuiApplication::applicationState() != Qt::ApplicationActive)
-		return;
-
-	QString error;
-	const auto document =
-	  MapHubReadOnlyDocument::loadForMap(currentPath(), &error);
-	if (!document.isValid()
-	    || document.access_request_status != QLatin1String("pending")
-	    || QUuid(document.access_request_id).isNull())
-		return;
-	const auto credential = MapHubCredentials::readToken(document.server_url);
-	if (!credential || credential.token.isEmpty())
-	{
-		map_hub_sync_label->setToolTip(
-		  tr("Reconnect this Map Hub account to refresh the access request."));
-		return;
-	}
-
-	map_hub_access_poll_pending = true;
-	auto* client =
-	  new MapHubApiClient(document.server_url, credential.token, this);
-	const auto expected_path = DocumentPath::canonical(currentPath());
-	const auto expected_request = document.access_request_id;
-	client->editAccessRequest(
-	  document.access_request_id, map_hub_access_etag,
-	  [this, client, expected_path, expected_request](
-	    const QJsonObject& response, const QString& etag, bool not_modified,
-	    const MapHubApiClient::Error& poll_error) {
-		  map_hub_access_poll_pending = false;
-		  client->deleteLater();
-		  if (DocumentPath::canonical(currentPath()) != expected_path)
-		  {
-			  if (map_hub_access_timer)
-				  map_hub_access_timer->start(0);
-			  return;
-		  }
-		  if (!etag.isEmpty())
-			  map_hub_access_etag = etag;
-		  if (poll_error)
-		  {
-			  if (map_hub_access_timer)
-				  map_hub_access_timer->start(30000);
-			  return;
-		  }
-		  if (!not_modified)
-		  {
-			  auto request =
-			    response.value(QStringLiteral("request")).toObject();
-			  if (request.isEmpty())
-				  request = response;
-			  if (request.value(QStringLiteral("id")).toString()
-			      != expected_request)
-				  return;
-			  updateMapHubReadOnlyAccess(
-			    request.value(QStringLiteral("project_id")).toString(),
-			    request);
-		  }
-		  else if (map_hub_access_timer)
-		  {
-			  map_hub_access_timer->start(10000);
-		  }
-	  });
-}
-
-void MainWindow::renewMapHubLeaseIfNeeded()
-{
-	if (map_hub_lease_renewal_pending || currentPath().isEmpty())
-		return;
-	QString metadata_error;
-	auto managed = ManagedMapWorkspace::loadForMap(currentPath(), &metadata_error);
-	if (!managed.isValid() || managed.status == QLatin1String("submitted")
-	    || managed.file_protocol == QLatin1String("omap-snapshot/1"))
-		return;
-	auto now = QDateTime::currentDateTimeUtc();
-	if (managed.lease_expires_at.isValid()
-	    && now.secsTo(managed.lease_expires_at) > 2 * 60 * 60)
-		return;
-	auto account = MapHubCredentials::readToken(managed.server_url);
-	auto lease_key = MapHubCredentials::workspaceLeaseKey(
-	  managed.server_url, managed.workspace_id);
-	auto lease = MapHubCredentials::readToken(lease_key);
-	if (!account || !lease || account.token.isEmpty() || lease.token.isEmpty())
-	{
-		showStatusBarMessage(
-		  tr("Map Hub could not renew this map's editing lease. Reopen the assignment before checkpointing."),
-		  15000);
-		return;
-	}
-	map_hub_lease_renewal_pending = true;
-	auto* client = new MapHubApiClient(
-	  managed.server_url, account.token, this);
-	client->renewLease(
-	  managed.workspace_id, lease.token,
-	  [this, client, managed](const QJsonObject& response,
-	                          const MapHubApiClient::Error& error) mutable {
-		map_hub_lease_renewal_pending = false;
-		client->deleteLater();
-		if (error)
-		{
-			showStatusBarMessage(
-			  tr("Map Hub editing lease was not renewed: %1").arg(error.message),
-			  15000);
-			return;
-		}
-		auto expires = QDateTime::fromString(
-		  response.value(QStringLiteral("expires_at")).toString(), Qt::ISODate);
-		if (!expires.isValid() || expires <= QDateTime::currentDateTimeUtc())
-		{
-			showStatusBarMessage(
-			  tr("Map Hub returned an invalid editing-lease renewal."), 15000);
-			return;
-		}
-		managed.lease_expires_at = expires;
-		QString sidecar_error;
-		if (!ManagedMapWorkspace::save(managed, &sidecar_error))
-			showStatusBarMessage(
-			  tr("The editing lease renewed, but its local expiry could not be recorded: %1")
-			    .arg(sidecar_error),
-			  15000);
-	  });
-}
-
-void MainWindow::checkpointMapHub()
-{
-	checkpointMapHub(false);
-}
-
-void MainWindow::submitMapHub()
-{
-	checkpointMapHub(true);
-}
-
-void MainWindow::checkpointMapHub(bool submit_after)
+void MainWindow::publishToMapStudio()
 {
 	QString metadata_error;
 	auto managed = ManagedMapWorkspace::loadForMap(currentPath(), &metadata_error);
-	if (!managed.isValid())
+	if (!managed.isValid()
+	    || managed.file_protocol != ManagedMapWorkspace::map_studio_file_protocol)
 	{
-		QMessageBox::warning(this, tr("Map Hub"), metadata_error.isEmpty()
-		                     ? tr("This is a standalone map, not a managed Map Hub workspace.") : metadata_error);
+		QMessageBox::warning(this, tr("Map Studio"), metadata_error.isEmpty()
+		                     ? tr("This map is not being updated on Map Studio. Start updating it from Map Studio first.") : metadata_error);
 		return;
 	}
 	if (DocumentPath::suffix(currentPath()).compare(
 	      QLatin1String("omap"), Qt::CaseInsensitive) != 0)
 	{
-		QMessageBox::warning(this, tr("Native .omap workspace required"),
-		                     tr("Map Hub preserves the complete native Mapper workspace. Save this document as .omap before sending it for review."));
+		QMessageBox::warning(this, tr("Native .omap file required"),
+		                     tr("Map Studio keeps the complete native Mapper file. Save this document as .omap before publishing."));
 		return;
 	}
 	if (hasUnsavedChanges() && !save())
 		return;
 	QString hash_error;
-	auto local_sha = MapHubApiClient::sha256ForFile(currentPath(), &hash_error);
+	auto const local_sha = MapHubApiClient::sha256ForFile(currentPath(), &hash_error).toLower();
 	if (local_sha.isEmpty())
 	{
-		QMessageBox::warning(this, tr("Could not send map"), hash_error);
+		QMessageBox::warning(this, tr("Could not publish map"), hash_error);
 		return;
 	}
-	auto api_credential = MapHubCredentials::readToken(managed.server_url);
-	if (!api_credential || api_credential.token.isEmpty())
+	if (!managed.base_sha256.isEmpty() && managed.base_sha256.compare(local_sha, Qt::CaseInsensitive) == 0)
 	{
-		QMessageBox::warning(this, tr("Map Hub account required"),
-		                     api_credential.error.isEmpty() ? tr("Reconnect this server in Settings → Map Hub.") : api_credential.error);
+		QMessageBox::information(this, tr("Map Studio"),
+		                         tr("This exact map is already the current revision r%1.").arg(managed.base_revision_number));
 		return;
 	}
-
-	auto* client = new MapHubApiClient(managed.server_url, api_credential.token, this);
-	auto submit_revision = [this, client](QString revision_id, ManagedMapWorkspace updated) mutable {
-		showStatusBarMessageImmediately(tr("Sending Map Hub revision for review…"));
-		client->submitRevision(revision_id, {}, [this, client, updated, revision_id](const QJsonObject& response, const MapHubApiClient::Error& error) mutable {
-			if (error)
-			{
-				clearStatusBarMessage();
-				QMessageBox::warning(this, tr("Could not submit map"), error.message);
-				client->deleteLater();
-				return;
-			}
-			if (response.value(QStringLiteral("revision_id")).toString() != revision_id
-			    || response.value(QStringLiteral("state")).toString() != QLatin1String("submitted"))
-			{
-				clearStatusBarMessage();
-				QMessageBox::warning(this, tr("Invalid submission response"),
-				                     tr("Map Hub did not confirm submission of the exact saved map."));
-				client->deleteLater();
-				return;
-			}
-			updated.status = QStringLiteral("submitted");
-			updated.last_synced_at = QDateTime::currentDateTimeUtc();
-			QString sidecar_error;
-			if (!ManagedMapWorkspace::save(updated, &sidecar_error))
-			{
-				clearStatusBarMessage();
-				QMessageBox::warning(this, tr("Map submitted, but local status was not updated"),
-				                     tr("The server accepted the submission, but Mapper could not update its private workspace record: %1").arg(sidecar_error));
-				client->deleteLater();
-				return;
-			}
-			clearStatusBarMessage();
-			updateMapHubActions();
-			configureMapHubSync();
-			QMessageBox::information(this, tr("Submitted to Map Hub"),
-			                         tr("Revision r%1 is ready for review. Your local .omap file remains unchanged.")
-			                           .arg(updated.active_revision_number));
-			client->deleteLater();
-		});
-	};
-
-	const bool needs_checkpoint = managed.active_revision_id.isEmpty()
-	                             || managed.active_sha256.compare(local_sha, Qt::CaseInsensitive) != 0;
-	if (!needs_checkpoint)
-	{
-		if (submit_after)
-			submit_revision(managed.active_revision_id, managed);
-		else
-		{
-			QMessageBox::information(this, tr("Map Hub checkpoint"),
-			                         tr("This exact .omap file is already checkpointed as r%1.").arg(managed.active_revision_number));
-			client->deleteLater();
-		}
-		return;
-	}
-
-	bool accepted = false;
-	auto summary = QInputDialog::getMultiLineText(this,
-	                                             submit_after ? tr("Submit map for review") : tr("Checkpoint map"),
-	                                             tr("What changed?"), {}, &accepted).trimmed();
-	if (!accepted)
-	{
-		client->deleteLater();
-		return;
-	}
-
 	QString file_version_id;
 	if (!map_hub_sync || !map_hub_sync->checkpointFileVersion(&file_version_id))
 	{
 		QMessageBox::information(
-		  this, tr("Map Hub is still saving"),
+		  this, tr("Map Studio is still saving"),
 		  tr("Your work is safe on this device. Wait for “Available on your other devices,” then try again."));
-		client->deleteLater();
 		return;
 	}
-	const auto revision_base = managed.active_revision_id.isEmpty()
-	                         ? managed.base_revision_id : managed.active_revision_id;
-	const auto key_material = managed.workspace_id + QLatin1Char('|')
-	                        + revision_base + QLatin1Char('|')
-	                        + file_version_id + QLatin1Char('|') + local_sha;
-	const auto idempotency_key = QStringLiteral("mapper-%1").arg(QString::fromLatin1(
-	  QCryptographicHash::hash(key_material.toUtf8(), QCryptographicHash::Sha256).toHex().left(48)));
-	showStatusBarMessageImmediately(tr("Creating a reviewable Map Hub checkpoint…"));
-	client->checkpointFile(
-	  managed.workspace_id, currentPath(), revision_base, file_version_id,
-	  managed.client_instance_id,
-	  submit_after ? tr("Submission checkpoint") : tr("Mapper checkpoint"),
-	  summary, idempotency_key,
-	  [this, client, managed, local_sha, submit_after, submit_revision]
-	  (const QJsonObject& response, const MapHubApiClient::Error& error) mutable {
+	auto const credential = MapHubCredentials::readToken(managed.server_url);
+	if (!credential || credential.token.isEmpty())
+	{
+		QMessageBox::warning(this, tr("Map Studio account required"),
+		                     credential.error.isEmpty() ? tr("Reconnect this server in Settings → Map Studio.") : credential.error);
+		return;
+	}
+	bool accepted = false;
+	auto const summary = QInputDialog::getMultiLineText(
+	  this, tr("Publish revision"),
+	  tr("What changed? Map Studio shows this with the new revision."), {}, &accepted).trimmed();
+	if (!accepted)
+		return;
+
+	// The same working-file version always publishes with the same key, so a
+	// retry after a lost response cannot create a second revision.
+	static const QUuid publish_namespace(QStringLiteral("8b2e4f1a-3c6d-5a7e-8f90-1b2c3d4e5f60"));
+	auto const idempotency_key = QUuid::createUuidV5(
+	  publish_namespace, managed.workspace_id + QLatin1Char('|') + file_version_id)
+	  .toString(QUuid::WithoutBraces);
+	auto* client = new MapHubApiClient(managed.server_url, credential.token, this);
+	showStatusBarMessageImmediately(tr("Publishing to Map Studio…"));
+	client->publish(
+	  managed.workspace_id, file_version_id, {}, summary, false, idempotency_key,
+	  [this, client, managed, local_sha](const QJsonObject& response, const MapHubApiClient::Error& error) mutable {
+		client->deleteLater();
+		clearStatusBarMessage();
 		if (error)
 		{
-			clearStatusBarMessage();
 			auto message = error.message;
 			if (error.code == QLatin1String("stale_base"))
-				message += tr("\n\nA newer review checkpoint exists. Your local file is unchanged; reopen Map Hub to compare.");
-			QMessageBox::warning(this, tr("Could not checkpoint map"), message);
-			client->deleteLater();
+				message = tr("Someone published a newer revision of this map since you started updating it. "
+				             "Your file is unchanged. Open Map Studio in Mapper to compare.");
+			else if (error.code == QLatin1String("file_version_conflict"))
+				message = tr("A newer save of this map exists on Map Studio. Your file is unchanged. "
+				             "Wait for the map to sync, then publish again.");
+			else if (error.code == QLatin1String("not_claimed"))
+				message = tr("You no longer hold the claim on this map. Your file is unchanged.");
+			QMessageBox::warning(this, tr("Could not publish map"), message);
 			return;
 		}
-		const auto returned_revision_id = response.value(QStringLiteral("revision_id")).toString();
-		const auto returned_number = response.value(QStringLiteral("number")).toInt();
-		const auto returned_sha = response.value(QStringLiteral("sha256")).toString();
-		const auto returned_state = response.value(QStringLiteral("state")).toString();
-		const auto valid_state = returned_state == QLatin1String("checkpoint")
-		                    || returned_state == QLatin1String("draft")
-		                    || returned_state == QLatin1String("rejected")
-		                    || returned_state == QLatin1String("submitted");
-		static const QRegularExpression sha256_pattern(QStringLiteral("^[0-9a-fA-F]{64}$"));
-		if (QUuid(returned_revision_id).isNull() || returned_number <= 0
-		    || !sha256_pattern.match(returned_sha).hasMatch() || !valid_state
-		    || returned_sha.compare(local_sha, Qt::CaseInsensitive) != 0)
+		auto const revision = response.value(QStringLiteral("revision")).toObject();
+		auto const revision_id = revision.value(QStringLiteral("id")).toString();
+		auto const number = revision.value(QStringLiteral("number")).toInt();
+		auto const sha = revision.value(QStringLiteral("sha256")).toString().toLower();
+		if (QUuid(revision_id).isNull() || number <= 0 || sha != local_sha)
 		{
-			clearStatusBarMessage();
-			QMessageBox::warning(this, tr("Invalid checkpoint response"),
-			                     tr("Map Hub did not confirm the exact saved map. The local workspace was not advanced."));
-			client->deleteLater();
+			QMessageBox::warning(this, tr("Invalid publish response"),
+			                     tr("Map Studio did not confirm the exact saved map. Your file is unchanged."));
 			return;
 		}
-		auto updated = managed;
-		updated.active_revision_id = returned_revision_id;
-		updated.active_revision_number = returned_number;
-		updated.active_sha256 = returned_sha;
-		updated.status = returned_state;
-		updated.last_synced_at = QDateTime::currentDateTimeUtc();
+		managed.base_revision_id = revision_id;
+		managed.base_revision_number = number;
+		managed.base_sha256 = sha;
+		managed.active_revision_id = revision_id;
+		managed.active_revision_number = number;
+		managed.active_sha256 = sha;
+		managed.status = QStringLiteral("claimed");
+		managed.last_synced_at = QDateTime::currentDateTimeUtc();
 		QString sidecar_error;
-		if (!ManagedMapWorkspace::save(updated, &sidecar_error))
-		{
-			clearStatusBarMessage();
-			QMessageBox::warning(this, tr("Checkpoint uploaded, but local status was not updated"), sidecar_error);
-			client->deleteLater();
-			return;
-		}
+		if (!ManagedMapWorkspace::save(managed, &sidecar_error))
+			showStatusBarMessage(tr("Published, but Mapper could not update its local record: %1").arg(sidecar_error), 15000);
 		configureMapHubSync();
-		if (submit_after)
-			submit_revision(updated.active_revision_id, updated);
-		else
-		{
-			clearStatusBarMessage();
-			showStatusBarMessage(tr("Map Hub checkpoint r%1 is ready to review.").arg(updated.active_revision_number), 10000);
-			client->deleteLater();
-		}
+		updateMapHubActions();
+		showStatusBarMessage(tr("Published “%1” as revision r%2.").arg(managed.project_title).arg(number), 10000);
 	  });
 }
+
+void MainWindow::stopUpdatingOnMapStudio()
+{
+	QString metadata_error;
+	auto const managed = ManagedMapWorkspace::loadForMap(currentPath(), &metadata_error);
+	if (!managed.isValid()
+	    || managed.file_protocol != ManagedMapWorkspace::map_studio_file_protocol)
+		return;
+	if (hasUnsavedChanges() && !save())
+		return;
+	auto const local_sha = MapHubApiClient::sha256ForFile(currentPath()).toLower();
+	auto const unpublished = local_sha.isEmpty()
+	                         || managed.base_sha256.compare(local_sha, Qt::CaseInsensitive) != 0;
+	QMessageBox box(QMessageBox::Question, tr("Stop updating"),
+	                unpublished
+	                ? tr("“%1” has changes that are not published. If you stop updating now, they are discarded on Map Studio. "
+	                     "This file keeps them as a standalone local map.").arg(managed.project_title)
+	                : tr("Stop updating “%1”? Another mapper can then claim it. "
+	                     "This file stays on this device as a standalone local map.").arg(managed.project_title),
+	                QMessageBox::Cancel, this);
+	auto* stop = box.addButton(unpublished ? tr("Discard and Stop") : tr("Stop Updating"),
+	                           unpublished ? QMessageBox::DestructiveRole : QMessageBox::AcceptRole);
+	box.setDefaultButton(QMessageBox::Cancel);
+	box.exec();
+	if (box.clickedButton() != stop)
+		return;
+	auto const credential = MapHubCredentials::readToken(managed.server_url);
+	if (!credential || credential.token.isEmpty())
+	{
+		QMessageBox::warning(this, tr("Map Studio account required"),
+		                     tr("Reconnect this server in Settings → Map Studio."));
+		return;
+	}
+	auto* client = new MapHubApiClient(managed.server_url, credential.token, this);
+	auto const path = currentPath();
+	client->releaseClaim(
+	  managed.workspace_id, true,
+	  [this, client, path, title = managed.project_title](const QJsonObject&, const MapHubApiClient::Error& error) {
+		client->deleteLater();
+		if (error && error.code != QLatin1String("not_claimed"))
+		{
+			QMessageBox::warning(this, tr("Could not stop updating"), error.message);
+			return;
+		}
+		QString remove_error;
+		ManagedMapWorkspace::removeForMap(path, &remove_error);
+		configureMapHubSync();
+		updateMapHubActions();
+		showStatusBarMessage(tr("Stopped updating “%1”. Other mappers can claim it now.").arg(title), 10000);
+	  });
+}
+
 void MainWindow::showOpenDialog()
 {
 	const auto selected = getOpenFileName(
@@ -3464,8 +3217,8 @@ bool MainWindow::save()
 	if (map_hub_read_only)
 	{
 		QMessageBox::information(
-		  this, tr("Read-only Map Hub map"),
-		  tr("Request editing access from Map Hub before changing or saving "
+		  this, tr("Read-only Map Studio map"),
+		  tr("Request editing access from Map Studio before changing or saving "
 		     "this map."));
 		return false;
 	}
@@ -3491,8 +3244,8 @@ bool MainWindow::saveTo(const QString &path, const FileFormat& format)
 	if (map_hub_read_only && !map_hub_local_copy_in_progress)
 	{
 		QMessageBox::information(
-		  this, tr("Read-only Map Hub map"),
-		  tr("Request editing access from Map Hub before changing or saving "
+		  this, tr("Read-only Map Studio map"),
+		  tr("Request editing access from Map Studio before changing or saving "
 		     "this map."));
 		return false;
 	}
@@ -4220,8 +3973,8 @@ bool MainWindow::showSaveAsDialog()
 	if (map_hub_read_only && !map_hub_local_copy_in_progress)
 	{
 		QMessageBox::information(
-		  this, tr("Read-only Map Hub map"),
-		  tr("Request editing access from Map Hub before creating an "
+		  this, tr("Read-only Map Studio map"),
+		  tr("Request editing access from Map Studio before creating an "
 		     "editable copy."));
 		return false;
 	}
@@ -4367,7 +4120,7 @@ void MainWindow::openMapHubLocalCopy()
 	if (showSaveAsDialog())
 	{
 		showStatusBarMessage(
-		  tr("Opened an independent local copy. Map Hub will not receive "
+		  tr("Opened an independent local copy. Map Studio will not receive "
 		     "changes from this file."),
 		  8000);
 	}

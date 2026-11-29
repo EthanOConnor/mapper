@@ -36,12 +36,13 @@ bool retryable(const MapHubApiClient::Error &error) {
 
 QString uploadKey(const QString &workspace_id, const QString &base_version_id,
                   const QString &sha256) {
+  // Deterministic, so a retry after a lost response replays the same upload.
+  static const QUuid name_space(
+      QStringLiteral("6c1f3e2a-8d4b-5c7e-9a1f-2b3c4d5e6f70"));
   const auto material = workspace_id + QLatin1Char('|') + base_version_id +
                         QLatin1Char('|') + sha256;
-  return QStringLiteral("file-%1").arg(QString::fromLatin1(
-      QCryptographicHash::hash(material.toUtf8(), QCryptographicHash::Sha256)
-          .toHex()
-          .left(48)));
+  return QUuid::createUuidV5(name_space, material)
+      .toString(QUuid::WithoutBraces);
 }
 
 bool copyFileAtomically(const QString &source_path,
@@ -101,7 +102,7 @@ void MapHubSyncController::configure(const ManagedMapWorkspace &new_workspace,
   working_copy_committer = std::move(new_working_copy_committer);
   observed_revision = revision_provider();
   staged_revision = observed_revision;
-  workspace.file_protocol = QStringLiteral("omap-snapshot/1");
+  workspace.file_protocol = ManagedMapWorkspace::map_studio_file_protocol;
   if (QUuid(workspace.client_instance_id).isNull())
     workspace.client_instance_id =
         QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -245,7 +246,7 @@ void MapHubSyncController::uploadStagedFile(const QString &path,
   const auto credential = MapHubCredentials::readToken(workspace.server_url);
   if (!credential || credential.token.isEmpty()) {
     setState(State::WaitingForNetwork,
-             tr("Saved on this device — reconnect Map Hub to share it"));
+             tr("Saved on this device — reconnect Map Studio to share it"));
     return;
   }
   request_client =
@@ -254,9 +255,9 @@ void MapHubSyncController::uploadStagedFile(const QString &path,
   setState(State::Syncing,
            tr("Making this map available on your other devices…"));
   const auto expected_workspace_id = workspace.workspace_id;
-  request_client->uploadWorkspaceFile(
-      workspace.workspace_id, path, workspace.file_version_id, sha256,
-      workspace.client_instance_id, QSysInfo::machineHostName(),
+  request_client->uploadWorkingFile(
+      workspace.workspace_id, path, workspace.file_version_id,
+      workspace.base_revision_id, sha256, QSysInfo::machineHostName(),
       uploadKey(workspace.workspace_id, workspace.file_version_id, sha256),
       [this, expected_workspace_id, sha256, size_bytes, map_revision](
           const QJsonObject &response, const MapHubApiClient::Error &error) {
@@ -273,7 +274,7 @@ void MapHubSyncController::uploadStagedFile(const QString &path,
             workspace.sync_problem = error.code;
             saveWorkspace();
             const auto message = tr("Your edits and a newer map are both safe. "
-                                    "Reopen Map Hub to compare them.");
+                                    "Reopen Map Studio to compare them.");
             setState(State::UpstreamChanged, message);
             emit upstreamChangeDetected(message);
           } else if (retryable(error)) {
@@ -283,24 +284,24 @@ void MapHubSyncController::uploadStagedFile(const QString &path,
           } else {
             setState(State::ActionRequired,
                      error.message.isEmpty()
-                         ? tr("Your map is safe on this device. Open Map Hub "
+                         ? tr("Your map is safe on this device. Open Map Studio "
                               "to continue.")
                          : error.message);
           }
           return;
         }
         const auto current =
-            response.value(QStringLiteral("current")).toObject();
+            response.value(QStringLiteral("working_file")).toObject();
         const auto version_id = current.value(QStringLiteral("id")).toString();
         const auto returned_sha =
             current.value(QStringLiteral("sha256")).toString().toLower();
         if (QUuid(version_id).isNull() || returned_sha != sha256) {
           setState(State::ActionRequired,
-                   tr("Your map is safe on this device, but Map Hub did not "
+                   tr("Your map is safe on this device, but Map Studio did not "
                       "confirm the same file."));
           return;
         }
-        workspace.file_protocol = QStringLiteral("omap-snapshot/1");
+        workspace.file_protocol = ManagedMapWorkspace::map_studio_file_protocol;
         workspace.file_version_id = version_id;
         workspace.file_generation =
             current.value(QStringLiteral("generation")).toInteger();
@@ -327,8 +328,8 @@ void MapHubSyncController::pollFileState() {
       new MapHubApiClient(workspace.server_url, credential.token, this);
   poll_pending = true;
   const auto expected_workspace_id = workspace.workspace_id;
-  client->workspaceFiles(
-      workspace.workspace_id, workspace.file_etag, workspace.client_instance_id,
+  client->workingFile(
+      workspace.workspace_id, workspace.file_etag,
       [this, client, expected_workspace_id](
           const QJsonObject &response, const QString &etag, bool not_modified,
           const MapHubApiClient::Error &error) {
@@ -351,7 +352,7 @@ void MapHubSyncController::pollFileState() {
           return;
         }
         const auto current =
-            response.value(QStringLiteral("current")).toObject();
+            response.value(QStringLiteral("working_file")).toObject();
         const auto remote_id = current.value(QStringLiteral("id")).toString();
         const auto remote_sha =
             current.value(QStringLiteral("sha256")).toString().toLower();
@@ -392,7 +393,7 @@ void MapHubSyncController::pollFileState() {
         saveWorkspace();
         const auto message =
             tr("A newer saved map is available. Your open "
-               "file is unchanged; reopen Map Hub to compare.");
+               "file is unchanged; reopen Map Studio to compare.");
         setState(State::UpstreamChanged, message);
         emit upstreamChangeDetected(message);
       });
@@ -435,7 +436,7 @@ bool MapHubSyncController::saveWorkspace() {
   setState(
       State::ActionRequired,
       error.isEmpty()
-          ? tr("Your map is safe, but its Map Hub status could not be saved.")
+          ? tr("Your map is safe, but its Map Studio status could not be saved.")
           : error);
   return false;
 }

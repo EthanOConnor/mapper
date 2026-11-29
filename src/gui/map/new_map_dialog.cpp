@@ -289,7 +289,7 @@ void NewMapDialog::setRequiredSymbolStandard(const QString &standard) {
   required_symbol_standard = standard.trimmed();
   requirement_label->setVisible(!required_symbol_standard.isEmpty());
   requirement_label->setText(
-      tr("Map Hub requires symbol standard %1. Compatible installed symbol "
+      tr("Map Studio requires symbol standard %1. Compatible installed symbol "
          "sets are selectable below; a custom file must be confirmed.")
           .arg(required_symbol_standard));
   updateSymbolSetList();
@@ -438,7 +438,7 @@ void NewMapDialog::showFileDialog() {
                                                    Qt::CaseInsensitive) &&
       QMessageBox::question(
           this, tr("Confirm symbol standard"),
-          tr("Map Hub requires %1, but the selected file name does not "
+          tr("Map Studio requires %1, but the selected file name does not "
              "identify that standard:\n%2\n\nUse this symbol set only if you "
              "have "
              "verified that it implements %1.")

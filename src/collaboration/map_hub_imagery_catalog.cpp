@@ -15,6 +15,7 @@
 #include <QSet>
 #include <QUrl>
 
+#include "collaboration/map_hub_api_client.h"
 #include "imagery/imagery_catalog_repository.h"
 
 namespace OpenOrienteering {
@@ -194,12 +195,14 @@ QJsonObject MapHubImageryCatalog::catalogDocument(
 		return {};
 	}
 	auto const trusted_manifest_url = QUrl(manifest_url);
+	auto const trusted_origin = trusted_manifest_url.adjusted(
+		QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment);
+	// HTTPS, or plain HTTP for localhost development (as for the API client).
 	if (!trusted_manifest_url.isValid()
-	    || trusted_manifest_url.scheme().toLower() != QLatin1String("https")
-	    || trusted_manifest_url.host().isEmpty())
+	    || !MapHubApiClient::isAcceptableServerUrl(trusted_origin))
 	{
 		if (error)
-			*error = QStringLiteral("The Map Hub manifest origin is not trusted.");
+			*error = QStringLiteral("The Map Studio manifest origin is not trusted.");
 		return {};
 	}
 
@@ -218,7 +221,7 @@ QJsonObject MapHubImageryCatalog::catalogDocument(
 		if (layer_id.isEmpty())
 		{
 			if (error)
-				*error = QStringLiteral("A Map Hub tile layer has no stable ID.");
+				*error = QStringLiteral("A Map Studio tile layer has no stable ID.");
 			return {};
 		}
 		if (!isLowerHexSha256(generation_token))
@@ -236,7 +239,7 @@ QJsonObject MapHubImageryCatalog::catalogDocument(
 		{
 			if (error)
 				*error = QStringLiteral(
-					"A Map Hub imagery layer belongs to a different project.");
+					"A Map Studio imagery layer belongs to a different project.");
 			return {};
 		}
 		if (!isCredentialFreeMapHubEndpoint(QUrl(template_text), trusted_manifest_url))
@@ -244,7 +247,7 @@ QJsonObject MapHubImageryCatalog::catalogDocument(
 			if (error)
 				*error = QStringLiteral(
 					"Tile layer “%1” is not a credential-free endpoint on "
-					"the exact Map Hub origin.")
+					"the exact Map Studio origin.")
 					.arg(layer.value(QStringLiteral("title")).toString());
 			return {};
 		}
@@ -379,10 +382,10 @@ QJsonObject MapHubImageryCatalog::catalogDocument(
 		{ QStringLiteral("id"), catalogId(project_id, account_catalog) },
 		{ QStringLiteral("revision"), catalogRevision(manifest) },
 		{ QStringLiteral("name"),
-		  QStringLiteral("Map Hub — %1")
+		  QStringLiteral("Map Studio — %1")
 			  .arg(manifest.value(QStringLiteral("title")).toString()) },
 		{ QStringLiteral("description"),
-		  QStringLiteral("Authorized imagery synchronized from Map Hub.") },
+		  QStringLiteral("Authorized imagery synchronized from Map Studio.") },
 		{ QStringLiteral("sources"), sources },
 		{ QStringLiteral("extensions"),
 		  QJsonObject { { QString::fromLatin1(map_hub_extension),
@@ -394,6 +397,86 @@ QJsonObject MapHubImageryCatalog::catalogDocument(
 			                  { QStringLiteral("generation"),
 			                    manifest.value(QStringLiteral("manifest_generation")) },
 		                  } } } },
+	};
+}
+
+
+QJsonObject MapHubImageryCatalog::tileLayerFromMapStudioTemplate(
+	const QJsonObject& map_studio_template)
+{
+	auto const& t = map_studio_template;
+	QJsonObject layer {
+		{ QStringLiteral("id"), t.value(QStringLiteral("id")) },
+		{ QStringLiteral("type"), QStringLiteral("raster") },
+		{ QStringLiteral("title"), t.value(QStringLiteral("title")) },
+		{ QStringLiteral("generation_token"), t.value(QStringLiteral("generation_token")) },
+		{ QStringLiteral("url_template"), t.value(QStringLiteral("tile_url_template")) },
+		{ QStringLiteral("format"), t.value(QStringLiteral("format")).toString(QStringLiteral("image/png")) },
+		{ QStringLiteral("scheme"), QStringLiteral("xyz") },
+		{ QStringLiteral("min_zoom"), t.value(QStringLiteral("min_zoom")) },
+		{ QStringLiteral("max_zoom"), t.value(QStringLiteral("max_zoom")) },
+		// Map Studio serves PMTiles archives as Web Mercator XYZ tiles.
+		{ QStringLiteral("tile_matrix_set"), QStringLiteral("WebMercatorQuad") },
+	};
+	auto const map_id = t.value(QStringLiteral("map_id"));
+	if (map_id.isString() && !map_id.toString().isEmpty())
+		layer.insert(QStringLiteral("project_id"), map_id);
+	auto const bounds = t.value(QStringLiteral("bounds")).toArray();
+	if (bounds.size() == 4)
+	{
+		layer.insert(QStringLiteral("coverage_bbox"), bounds);
+		layer.insert(QStringLiteral("coverage_crs"), QStringLiteral("EPSG:4326"));
+	}
+	for (auto const* key : { "category", "description", "attribution" })
+	{
+		auto const value = t.value(QString::fromLatin1(key));
+		if (value.isString() && !value.toString().isEmpty())
+			layer.insert(QString::fromLatin1(key), value);
+	}
+	return layer;
+}
+
+QJsonObject MapHubImageryCatalog::manifestFromMapStudio(
+	const QJsonObject& map, const QJsonArray& templates)
+{
+	QJsonArray layers;
+	for (auto const& value : templates)
+		layers.append(tileLayerFromMapStudioTemplate(value.toObject()));
+	auto const generation = QString::fromLatin1(
+		QCryptographicHash::hash(
+			QJsonDocument(layers).toJson(QJsonDocument::Compact),
+			QCryptographicHash::Sha256)
+			.toHex());
+	return {
+		{ QStringLiteral("id"), map.value(QStringLiteral("id")) },
+		{ QStringLiteral("title"), map.value(QStringLiteral("title")) },
+		{ QStringLiteral("manifest_generation"), generation },
+		{ QStringLiteral("tile_layers"), layers },
+	};
+}
+
+QJsonObject MapHubImageryCatalog::accountCatalogFromMapStudio(
+	const QJsonArray& templates, const QHash<QString, QString>& map_titles)
+{
+	QJsonArray layers;
+	for (auto const& value : templates)
+	{
+		auto layer = tileLayerFromMapStudioTemplate(value.toObject());
+		auto const map_id = layer.value(QStringLiteral("project_id")).toString();
+		if (!map_id.isEmpty())
+			layer.insert(QStringLiteral("project_title"),
+						 map_titles.value(map_id, QStringLiteral("Map")));
+		layers.append(layer);
+	}
+	auto const generation = QString::fromLatin1(
+		QCryptographicHash::hash(
+			QJsonDocument(layers).toJson(QJsonDocument::Compact),
+			QCryptographicHash::Sha256)
+			.toHex());
+	return {
+		{ QStringLiteral("schema_version"), 1 },
+		{ QStringLiteral("catalog_generation"), generation },
+		{ QStringLiteral("layers"), layers },
 	};
 }
 
@@ -451,7 +534,7 @@ MapHubImageryCatalog::installAuthorizedCatalog(
 	if (catalog.value(QStringLiteral("schema_version")).toInt() != 1)
 	{
 		batch.error = QStringLiteral(
-			"Map Hub returned an unsupported imagery catalog version.");
+			"Map Studio returned an unsupported imagery catalog version.");
 		return batch;
 	}
 	auto const generation =
@@ -459,7 +542,7 @@ MapHubImageryCatalog::installAuthorizedCatalog(
 	if (!isLowerHexSha256(generation))
 	{
 		batch.error = QStringLiteral(
-			"Map Hub returned an imagery catalog without a verifiable generation.");
+			"Map Studio returned an imagery catalog without a verifiable generation.");
 		return batch;
 	}
 

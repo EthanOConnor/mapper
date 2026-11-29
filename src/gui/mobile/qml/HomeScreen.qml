@@ -97,7 +97,7 @@ Rectangle {
                 Layout.rightMargin: 16
                 spacing: 10
                 ActionCard {
-                    title: qsTr("Map Hub")
+                    title: qsTr("Map Studio")
                     subtitle: qsTr("Team maps, sync, and shared field work")
                     glyph: "🌐"
                     onClicked: homeBridge.mapHub()

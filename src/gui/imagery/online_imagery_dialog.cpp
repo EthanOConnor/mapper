@@ -20,7 +20,10 @@
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
@@ -181,7 +184,7 @@ OnlineImageryDialog::OnlineImageryDialog(
 	auto* map_hub_row = new QHBoxLayout();
 	map_hub_row->addWidget(map_hub_status_, 1);
 	map_hub_row->addWidget(map_hub_refresh_);
-	auto* map_hub_box = new QGroupBox(tr("Map Hub"), this);
+	auto* map_hub_box = new QGroupBox(tr("Map Studio"), this);
 	map_hub_box->setObjectName(QStringLiteral("map_hub_imagery_provider"));
 	map_hub_box->setLayout(map_hub_row);
 
@@ -533,7 +536,7 @@ OnlineImageryDialog::OnlineImageryDialog(
 	if (!map_hub_project_id_.isEmpty())
 	{
 		map_hub_status_->setText(
-			tr("Authorized Map Hub imagery, including %1")
+			tr("Authorized Map Studio imagery, including %1")
 				.arg(map_hub_project_title_));
 	}
 	else
@@ -541,7 +544,7 @@ OnlineImageryDialog::OnlineImageryDialog(
 		map_hub_server_url_ = Settings::getInstance()
 			.getSetting(Settings::MapHub_ServerUrl).toString().trimmed();
 		map_hub_status_->setText(tr(
-			"Imagery authorized for your connected Map Hub account."));
+			"Imagery authorized for your connected Map Studio account."));
 	}
 	if (!map_hub_server_url_.isEmpty()
 	    && !MapHubCredentials::readToken(map_hub_server_url_).token.isEmpty())
@@ -552,7 +555,7 @@ OnlineImageryDialog::OnlineImageryDialog(
 	else
 	{
 		map_hub_status_->setText(tr(
-			"Connect a Map Hub account to browse authorized imagery."));
+			"Connect a Map Studio account to browse authorized imagery."));
 		map_hub_refresh_->setEnabled(false);
 	}
 
@@ -579,62 +582,89 @@ void OnlineImageryDialog::refreshMapHub()
 	{
 		map_hub_status_->setText(
 			credential.error.isEmpty()
-				? tr("Connect your Map Hub account to refresh imagery.")
-				: tr("Map Hub credential error: %1").arg(credential.error));
+				? tr("Connect your Map Studio account to refresh imagery.")
+				: tr("Map Studio credential error: %1").arg(credential.error));
 		return;
 	}
 	map_hub_refresh_->setEnabled(false);
-	map_hub_status_->setText(tr("Refreshing authorized Map Hub imagery…"));
+	map_hub_status_->setText(tr("Refreshing authorized Map Studio imagery…"));
 	map_hub_client_ = new MapHubApiClient(
 		map_hub_server_url_, credential.token, this);
-	map_hub_client_->imageryCatalog(
-		map_hub_etag_,
-		[this](const QJsonObject& manifest, const QString& etag,
-		       bool not_modified, const MapHubApiClient::Error& error) {
-			auto* client = map_hub_client_;
-			map_hub_client_ = nullptr;
-			if (client)
-				client->deleteLater();
-			if (error)
+	// The account catalog is every Map Studio template the account can see;
+	// map titles label the per-map catalogs.
+	map_hub_client_->maps(
+		[this](const QJsonObject& maps_response, const MapHubApiClient::Error& maps_error) {
+			if (maps_error)
 			{
+				if (map_hub_client_)
+					map_hub_client_->deleteLater();
+				map_hub_client_ = nullptr;
 				map_hub_status_->setText(
-					tr("Map Hub imagery could not be refreshed: %1")
-						.arg(error.message));
+					tr("Map Studio imagery could not be refreshed: %1")
+						.arg(maps_error.message));
 				map_hub_refresh_->setEnabled(true);
 				return;
 			}
-			if (!etag.isEmpty())
-				map_hub_etag_ = etag;
-			if (not_modified)
+			QHash<QString, QString> map_titles;
+			for (auto const& value : maps_response.value(QStringLiteral("maps")).toArray())
 			{
-				map_hub_status_->setText(tr("Map Hub imagery is up to date."));
-				map_hub_refresh_->setEnabled(true);
-				return;
+				auto const map = value.toObject();
+				map_titles.insert(map.value(QStringLiteral("id")).toString(),
+				                  map.value(QStringLiteral("title")).toString());
 			}
-			auto endpoint = map_hub_server_url_;
-			while (endpoint.endsWith(QLatin1Char('/')))
-				endpoint.chop(1);
-			endpoint += QStringLiteral("/api/v1/imagery/catalog");
-			auto const result = MapHubImageryCatalog::installAuthorizedCatalog(
-				manifest, endpoint, &repository_);
-			if (!result.error.isEmpty())
-			{
-				map_hub_status_->setText(result.error);
-				map_hub_refresh_->setEnabled(true);
+			if (!map_hub_client_)
 				return;
-			}
-			if (result.operation_ids.isEmpty())
-			{
-				map_hub_status_->setText(
-					result.installed_sources > 0
-						? tr("Map Hub imagery is up to date.")
-						: tr("No imagery layers are currently available to this account."));
-				map_hub_refresh_->setEnabled(true);
-				return;
-			}
-			map_hub_operation_error_.clear();
-			for (auto const id : result.operation_ids)
-				map_hub_operations_.insert(id);
+			map_hub_client_->templates(
+				QString{}, map_hub_etag_,
+				[this, map_titles](const QJsonObject& response, const QString& etag,
+				                   bool not_modified, const MapHubApiClient::Error& error) {
+					auto* client = map_hub_client_;
+					map_hub_client_ = nullptr;
+					if (client)
+						client->deleteLater();
+					if (error)
+					{
+						map_hub_status_->setText(
+							tr("Map Studio imagery could not be refreshed: %1")
+								.arg(error.message));
+						map_hub_refresh_->setEnabled(true);
+						return;
+					}
+					if (!etag.isEmpty())
+						map_hub_etag_ = etag;
+					if (not_modified)
+					{
+						map_hub_status_->setText(tr("Map Studio imagery is up to date."));
+						map_hub_refresh_->setEnabled(true);
+						return;
+					}
+					auto endpoint = map_hub_server_url_;
+					while (endpoint.endsWith(QLatin1Char('/')))
+						endpoint.chop(1);
+					endpoint += QStringLiteral("/api/v2/templates");
+					auto const catalog = MapHubImageryCatalog::accountCatalogFromMapStudio(
+						response.value(QStringLiteral("templates")).toArray(), map_titles);
+					auto const result = MapHubImageryCatalog::installAuthorizedCatalog(
+						catalog, endpoint, &repository_);
+					if (!result.error.isEmpty())
+					{
+						map_hub_status_->setText(result.error);
+						map_hub_refresh_->setEnabled(true);
+						return;
+					}
+					if (result.operation_ids.isEmpty())
+					{
+						map_hub_status_->setText(
+							result.installed_sources > 0
+								? tr("Map Studio imagery is up to date.")
+								: tr("No imagery layers are currently available to this account."));
+						map_hub_refresh_->setEnabled(true);
+						return;
+					}
+					map_hub_operation_error_.clear();
+					for (auto const id : result.operation_ids)
+						map_hub_operations_.insert(id);
+				});
 		});
 }
 
@@ -652,12 +682,12 @@ void OnlineImageryDialog::onCatalogOperationFinished(
 	map_hub_refresh_->setEnabled(true);
 	if (map_hub_operation_error_.isEmpty())
 	{
-		map_hub_status_->setText(tr("Map Hub imagery is up to date."));
+		map_hub_status_->setText(tr("Map Studio imagery is up to date."));
 		select_map_hub_after_refresh_ = true;
 	}
 	else
 		map_hub_status_->setText(
-			tr("Map Hub imagery could not be installed: %1")
+			tr("Map Studio imagery could not be installed: %1")
 				.arg(map_hub_operation_error_));
 	source_tree_->expandAll();
 }

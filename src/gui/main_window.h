@@ -357,18 +357,14 @@ public slots:
 	bool openMapHubReadOnly(const QString& source_path,
 	                       const MapHubReadOnlyDocument& document);
 
-	/** Fork the current immutable Map Hub revision into an ordinary local map. */
+	/** Fork the current immutable Map Studio revision into an ordinary local map. */
 	void openMapHubLocalCopy();
 
-	/** Persist native edit-access state for the current read-only map. */
-	void updateMapHubReadOnlyAccess(const QString& project_id,
-	                                const QJsonObject& request);
+	/** Publish the current map as a new current revision on Map Studio. */
+	void publishToMapStudio();
 
-	/** Save and upload an immutable checkpoint for the current managed map. */
-	void checkpointMapHub();
-
-	/** Submit the current managed-map checkpoint for review. */
-	void submitMapHub();
+	/** Release the Map Studio claim on the current map; the file stays local. */
+	void stopUpdatingOnMapStudio();
 	
 	/**
 	 * Show a file-open dialog and load the select file.
@@ -580,13 +576,10 @@ private:
 	MainWindow* createNewMapWithWizard(unsigned int required_scale = 0,
 	                                   const QString& required_crs = {},
 	                                   const QString& required_symbol_standard = {});
-	void checkpointMapHub(bool submit_after);
 	void updateMapHubActions();
-	void renewMapHubLeaseIfNeeded();
 	void configureMapHubSync();
 	void refreshMapHubImageryCatalog();
 	void refreshMapHubFieldAssets();
-	void pollMapHubReadOnlyAccess();
 
 	static MainWindow* findMainWindow(const QString& file_name);
 
@@ -630,11 +623,6 @@ private:
 	QAction* close_act;
 	QAction* map_hub_checkpoint_act = nullptr;
 	QAction* map_hub_submit_act = nullptr;
-	QTimer* map_hub_lease_timer = nullptr;
-	bool map_hub_lease_renewal_pending = false;
-	QTimer* map_hub_access_timer = nullptr;
-	bool map_hub_access_poll_pending = false;
-	QString map_hub_access_etag;
 	MapHubSyncController* map_hub_sync = nullptr;
 	QLabel* map_hub_sync_label = nullptr;
 	bool map_hub_read_only = false;

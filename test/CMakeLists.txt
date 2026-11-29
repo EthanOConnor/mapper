@@ -203,13 +203,19 @@ add_unit_test(map_hub_workspace_t
 	../src/collaboration/map_hub_device_authorization
 	../src/collaboration/map_hub_imagery_catalog
 	../src/collaboration/map_hub_sync_queue
-	../src/collaboration/map_hub_work_item_projection
 	../src/collaboration/map_hub_workspace
 	../src/collaboration/oom_json
 	../src/collaboration/zstd_codec
 	../src/core/document_path
 )
 target_link_libraries(map_hub_workspace_t PRIVATE Mapper::ImageryCore Mapper::ImageryNetwork Qt6::Network zstd::libzstd)
+# Against a real Map Studio server; skipped unless MAPPER_MAP_STUDIO_TEST_URL
+# and tokens are set (map-studio: tests/run_mapper_live_test.sh).
+add_unit_test(map_studio_live_t
+	../src/collaboration/map_hub_api_client
+	../src/collaboration/zstd_codec
+)
+target_link_libraries(map_studio_live_t PRIVATE Qt6::Network zstd::libzstd)
 add_unit_test(map_color_t ../src/core/map_color)
 add_unit_test(ocd_t ../src/fileformats/ocd_types)
 add_unit_test(ocd_parameter_stream_reader_t ../src/fileformats/ocd_parameter_stream_reader)

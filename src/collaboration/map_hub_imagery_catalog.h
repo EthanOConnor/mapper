@@ -7,6 +7,8 @@
 #ifndef OPENORIENTEERING_MAP_HUB_IMAGERY_CATALOG_H
 #define OPENORIENTEERING_MAP_HUB_IMAGERY_CATALOG_H
 
+#include <QHash>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
 #include <QVector>
@@ -44,6 +46,23 @@ public:
   static MapHubImageryCatalogResult install(const QJsonObject &manifest,
                                             const QString &manifest_url,
                                             imagery::ImageryCatalogRepository *repository = nullptr);
+  /**
+   * Converts a Cascade Map Studio API v2 template into the tile-layer object
+   * that catalogDocument() validates. Club-wide templates (no map_id) have
+   * no project_id.
+   */
+  static QJsonObject tileLayerFromMapStudioTemplate(const QJsonObject &map_studio_template);
+
+  /** A project manifest for one Map Studio map and its templates. */
+  static QJsonObject manifestFromMapStudio(const QJsonObject &map, const QJsonArray &templates);
+
+  /**
+   * An account imagery catalog from all Map Studio templates, for
+   * installAuthorizedCatalog(). map_titles maps map ids to titles.
+   */
+  static QJsonObject accountCatalogFromMapStudio(
+      const QJsonArray &templates, const QHash<QString, QString> &map_titles);
+
   static MapHubImageryCatalogBatchResult installAuthorizedCatalog(
       const QJsonObject &catalog, const QString &catalog_url,
       imagery::ImageryCatalogRepository *repository = nullptr);

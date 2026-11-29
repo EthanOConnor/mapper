@@ -7,7 +7,10 @@
 #ifndef OPENORIENTEERING_MAP_HUB_DIALOG_H
 #define OPENORIENTEERING_MAP_HUB_DIALOG_H
 
+#include <functional>
+
 #include <QDialog>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QPointer>
 
@@ -28,6 +31,10 @@ class MainWindow;
 class MapHubDeviceAuthorization;
 struct ManagedMapWorkspace;
 
+/**
+ * The Cascade Map Studio library: connect an account, browse the club's maps,
+ * open a revision read-only, claim a map for updating, or create a new map.
+ */
 class MapHubDialog final : public QDialog {
   Q_OBJECT
 public:
@@ -36,16 +43,13 @@ public:
 
 private slots:
   void refresh();
-  void startSelectedAssignment();
+  void startSelectedMap();
   void openSelectedProject();
-  void requestSelectedProjectAccess();
-  void openSelectedEvent();
   void createConnectedMap();
   void updateActions();
   void browseFirstUseWorkspace();
   void beginPasskeyConnection();
   void connectExistingAccount();
-  void openFirstUseInvitation();
 
 private:
   void showFirstUse(const QString &problem = {});
@@ -55,24 +59,36 @@ private:
   bool saveFirstUseConnection(const QString &server,
                               const QString &workspace_root,
                               const QString &token, QString &error);
+  /** Calls on_map_studio only if server answers /api/v2/health as v2. */
+  void probeServer(const QString &server, std::function<void()> on_map_studio);
+  /** Checks token with me(), stores it and opens the library. */
+  void verifyAndSaveConnection(const QString &server,
+                               const QString &workspace_root,
+                               const QString &token);
   void clearPasskeyConnection();
   void showError(const QString &title, const MapHubApiClient::Error &error);
-  void populate(const QJsonObject &response);
-  void beginWorkspace(const QJsonObject &response, const QString &assignment_id,
-                      const QString &project_title,
-                      const QString &client_instance_id,
-                      const ManagedMapWorkspace &defaults);
-  void startAssignment(const QString &assignment_id, const QString &project_id,
-                       const QString &project_title,
-                       const QString &assignment_title,
-                       const QString &workspace_id = {});
-  void openProject(const QString &project_id, const QString &project_title);
-  void requestProjectAccess(const QString &project_id,
-                            const QString &project_title);
-  QString projectTitle(const QString &project_id) const;
-  QString uniqueDestination(const QString &project_title,
-                            const QString &project_id,
-                            const QString &workspace_id, int revision_number,
+  void populate(const QJsonObject &me, const QJsonArray &maps);
+  QJsonObject mapById(const QString &map_id) const;
+  QString myUserId() const;
+  bool canEdit() const;
+  bool canCreateMap() const;
+  QString mapperRoleMessage() const;
+  /** Checks role and claim locally, then calls startUpdating(). */
+  void startUpdatingFromLibrary(const QString &map_id,
+                                const QString &map_title);
+  /** Claims the map, then opens or creates its local working copy.
+   * known_map stands in for the map when its details cannot be loaded. */
+  void startUpdating(const QString &map_id, const QString &map_title,
+                     const ManagedMapWorkspace &defaults,
+                     const QJsonObject &known_map);
+  /** Tells the user who holds the claim on map_id. */
+  void explainClaimed(const QString &map_id);
+  void beginWorkingCopy(const QJsonObject &map, const QJsonObject &claim_response,
+                        const QJsonArray &revisions,
+                        const ManagedMapWorkspace &defaults);
+  void openProject(const QString &map_id, const QString &map_title);
+  QString uniqueDestination(const QString &map_title, const QString &map_id,
+                            int revision_number,
                             const QString &extension) const;
   void setBusy(bool busy, const QString &message = {});
 
@@ -85,7 +101,6 @@ private:
   QLineEdit *first_use_server;
   QLineEdit *first_use_workspace;
   QLineEdit *first_use_token;
-  QLineEdit *first_use_invite;
   QTabWidget *first_use_account_tabs;
   QStackedWidget *first_use_flow = nullptr;
   QWidget *passkey_page = nullptr;
@@ -97,20 +112,17 @@ private:
   QLabel *first_use_connection_summary = nullptr;
   QPushButton *first_use_browse;
   QPushButton *connect_button;
-  QPushButton *invitation_button;
   QLabel *connection_label;
   QLabel *activity_label;
   QTabWidget *tabs;
-  QTreeWidget *assignment_list;
-  QTreeWidget *project_list;
-  QTreeWidget *event_list;
+  QTreeWidget *my_work_list;
+  QTreeWidget *map_list;
   QPushButton *start_button;
   QPushButton *open_project_button;
-  QPushButton *request_access_button;
-  QPushButton *open_event_button;
   QPushButton *new_button;
   QPushButton *refresh_button;
-  QJsonObject library_response;
+  QJsonObject me_response;
+  QJsonArray maps_response;
   QString passkey_server;
   QString passkey_workspace_root;
   QUrl passkey_verification_url;

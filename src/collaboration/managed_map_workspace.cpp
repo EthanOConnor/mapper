@@ -38,7 +38,10 @@ QDateTime parseDate(const QJsonValue &value) {
 bool ManagedMapWorkspace::isValid() const {
   return schema_version == current_schema_version &&
          !local_map_path.isEmpty() && !server_url.isEmpty() &&
-         !project_id.isEmpty() && !work_package_id.isEmpty() &&
+         !project_id.isEmpty() &&
+         // Map Studio has no work packages; workspace_id is the map id.
+         (!work_package_id.isEmpty() ||
+          file_protocol == map_studio_file_protocol) &&
          !workspace_id.isEmpty();
 }
 
