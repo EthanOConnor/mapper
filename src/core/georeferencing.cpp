@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cmath> // IWYU pragma: keep
 #include <iterator>
+#include <optional>
 #include <utility>
 
 #include <QtGlobal>
@@ -92,6 +93,7 @@ namespace literal
 
 	static const QLatin1String frame("frame");
 	static const QLatin1String epoch("epoch");
+	static const QLatin1String frame_ref_point_deg("frame_ref_point_deg");
 }
 
 
@@ -722,6 +724,7 @@ void Georeferencing::load(QXmlStreamReader& xml, bool load_scale_only)
 			else if (xml.name() == literal::geographic_crs)
 			{
 				XmlElementReader geographic_crs_element(xml);
+				std::optional<LatLon> frame_ref_point;
 				if (geographic_crs_element.hasAttribute(literal::frame))
 					geographic_frame = geographic_crs_element.attribute<QString>(literal::frame);
 				if (geographic_crs_element.hasAttribute(literal::epoch))
@@ -752,11 +755,23 @@ void Georeferencing::load(QXmlStreamReader& xml, bool load_scale_only)
 						double longitude = current_element.attribute<double>(literal::lon);
 						geographic_ref_point = LatLon(latitude, longitude);
 					}
+					else if (xml.name() == literal::frame_ref_point_deg)
+					{
+						// Latitude/longitude in degrees, in the geographic frame
+						double latitude  = current_element.attribute<double>(literal::lat);
+						double longitude = current_element.attribute<double>(literal::lon);
+						frame_ref_point = LatLon(latitude, longitude);
+					}
 					else // unknown
 					{
 						; // nothing
 					}
 				}
+				// With a frame, ref_point_deg holds the legacy (WGS84 ensemble)
+				// coordinates for older versions. Files written before
+				// frame_ref_point_deg existed hold the frame coordinates there.
+				if (!geographic_frame.isEmpty() && frame_ref_point)
+					geographic_ref_point = *frame_ref_point;
 			}
 			else // unknown
 			{
@@ -854,15 +869,35 @@ void Georeferencing::save(QXmlStreamWriter& xml) const
 			spec_element.writeAttribute(literal::language, literal::proj_4);
 			xml.writeCharacters(geographic_crs_spec);
 		}
+		// Older versions ignore the frame and interpret ref_point_deg as WGS84
+		// ensemble coordinates. Give them the coordinates which they would
+		// compute themselves from the projected reference point, so that the
+		// georeferencing they see is consistent. The frame coordinates follow
+		// in frame_ref_point_deg, which older versions skip.
+		auto legacy_ref_point = geographic_ref_point;
+		if (!geographic_frame.isEmpty())
+		{
+			auto const legacy_transform = ProjTransform{projected_crs_spec};
+			bool ok = false;
+			auto const legacy = legacy_transform.isValid() ? legacy_transform.inverse(projected_ref_point, &ok) : LatLon{};
+			if (ok)
+				legacy_ref_point = legacy;
+		}
 		if (XMLFileFormat::active_version < 6)
 		{
 			// Legacy compatibility
 			XmlElementWriter ref_point_element(xml, literal::ref_point);
-			ref_point_element.writeAttribute(literal::lat, degToRad(geographic_ref_point.latitude()), 10);
-			ref_point_element.writeAttribute(literal::lon, degToRad(geographic_ref_point.longitude()), 10);
+			ref_point_element.writeAttribute(literal::lat, degToRad(legacy_ref_point.latitude()), 10);
+			ref_point_element.writeAttribute(literal::lon, degToRad(legacy_ref_point.longitude()), 10);
 		}
 		{
 			XmlElementWriter ref_point_element(xml, literal::ref_point_deg);
+			ref_point_element.writeAttribute(literal::lat, legacy_ref_point.latitude(), 8);
+			ref_point_element.writeAttribute(literal::lon, legacy_ref_point.longitude(), 8);
+		}
+		if (!geographic_frame.isEmpty())
+		{
+			XmlElementWriter ref_point_element(xml, literal::frame_ref_point_deg);
 			ref_point_element.writeAttribute(literal::lat, geographic_ref_point.latitude(), 8);
 			ref_point_element.writeAttribute(literal::lon, geographic_ref_point.longitude(), 8);
 		}
@@ -1211,6 +1246,117 @@ void Georeferencing::setGeographicFrame(const QString& frame_id, double epoch)
 	}
 	emit projectionChanged();
 }
+
+namespace {
+
+/// The start of the notes line which records the geographic frame.
+/// It must stay stable: files carry it through older versions of Mapper.
+const QLatin1String frame_notes_prefix("Mapper georeferencing data (keeps the reference frame for newer Mapper versions, please do not edit): ");
+
+}  // namespace
+
+QString Georeferencing::frameNotesRecord() const
+{
+	if (geographic_frame.isEmpty() || getState() != Geospatial)
+		return {};
+	
+	auto const c_locale = QLocale::c();
+	return QString(frame_notes_prefix)
+	       + QLatin1String("frame=") + geographic_frame
+	       + QLatin1String("; epoch=") + c_locale.toString(coordinate_epoch, 'f', 3)
+	       + QLatin1String("; lat=") + c_locale.toString(geographic_ref_point.latitude(), 'f', 8)
+	       + QLatin1String("; lon=") + c_locale.toString(geographic_ref_point.longitude(), 'f', 8);
+}
+
+std::optional<Georeferencing::FrameNotesRecord> Georeferencing::takeFrameNotesRecord(QString& notes)
+{
+	auto const start = notes.indexOf(frame_notes_prefix);
+	if (start < 0 || (start > 0 && notes.at(start - 1) != QLatin1Char('\n')))
+		return std::nullopt;
+	
+	auto end = notes.indexOf(QLatin1Char('\n'), start);
+	if (end < 0)
+		end = notes.size();
+	auto const line = QStringView{notes}.mid(start + frame_notes_prefix.size(), end - start - frame_notes_prefix.size()).trimmed();
+	
+	FrameNotesRecord record;
+	bool has_lat = false;
+	bool has_lon = false;
+	auto const c_locale = QLocale::c();
+	for (auto const item : line.split(QLatin1Char(';')))
+	{
+		auto const separator = item.indexOf(QLatin1Char('='));
+		if (separator < 0)
+			continue;
+		auto const key = item.left(separator).trimmed();
+		auto const value = item.mid(separator + 1).trimmed();
+		bool ok = false;
+		if (key == QLatin1String("frame"))
+		{
+			record.frame = value.toString();
+		}
+		else if (key == QLatin1String("epoch"))
+		{
+			record.epoch = c_locale.toDouble(value, &ok);
+			if (!ok)
+				record.epoch = 0;
+		}
+		else if (key == QLatin1String("lat"))
+		{
+			auto const lat = c_locale.toDouble(value, &has_lat);
+			record.ref_point = LatLon(lat, record.ref_point.longitude());
+		}
+		else if (key == QLatin1String("lon"))
+		{
+			auto const lon = c_locale.toDouble(value, &has_lon);
+			record.ref_point = LatLon(record.ref_point.latitude(), lon);
+		}
+	}
+	
+	// Remove the line, and the blank line which separated it from the
+	// user's notes when it was appended (cf. XMLFileExporter).
+	auto remove_start = start;
+	auto remove_end = end < notes.size() ? end + 1 : end;
+	if (remove_end == notes.size() && remove_start >= 2
+	    && notes.at(remove_start - 1) == QLatin1Char('\n')
+	    && notes.at(remove_start - 2) == QLatin1Char('\n'))
+	{
+		remove_start -= 2;
+	}
+	notes.remove(remove_start, remove_end - remove_start);
+	
+	if (record.frame.isEmpty() || !has_lat || !has_lon)
+		return std::nullopt;
+	return record;
+}
+
+bool Georeferencing::restoreGeographicFrame(const FrameNotesRecord& record)
+{
+	if (getState() != Geospatial || record.frame != itrf2014_frame_id)
+		return false;
+	
+	auto candidate = Georeferencing{*this};
+	candidate.setGeographicFrame(record.frame, record.epoch);
+	if (candidate.getState() != Geospatial)
+		return false;
+	
+	bool ok = false;
+	auto const projected = candidate.proj_transform.forward(record.ref_point, &ok);
+	if (!ok)
+		return false;
+	
+	// The legacy and the frame interpretations differ by decimeters to
+	// meters for the datums where the frame matters (cf. GeoreferencingTest).
+	// Within this tolerance, the record still describes this georeferencing.
+	constexpr auto tolerance = 0.05;  // projected CRS units, i.e. meters
+	if (std::hypot(projected.x() - projected_ref_point.x(), projected.y() - projected_ref_point.y()) > tolerance)
+		return false;
+	
+	setGeographicFrame(record.frame, record.epoch);
+	geographic_ref_point = record.ref_point;
+	return true;
+}
+
 
 bool Georeferencing::setProjectedCRS(const QString& id, QString spec, std::vector<QString> params)
 {

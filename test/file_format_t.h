@@ -80,6 +80,13 @@ private slots:
      * them and loading them again.
      */
 	void saveAndLoad();
+	
+	/**
+	 * Tests that a geographic frame survives a round trip through older
+	 * versions which drop the frame attributes, and that it is not restored
+	 * when an older version changed the georeferencing.
+	 */
+	void geographicFrameSurvivesOlderVersions();
 	void saveAndLoad_data();
 	
 	/**

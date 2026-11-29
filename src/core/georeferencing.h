@@ -22,6 +22,7 @@
 #define OPENORIENTEERING_GEOREFERENCING_H
 
 #include <cmath>
+#include <optional>
 #include <vector>
 
 #include <QObject>
@@ -489,6 +490,51 @@ public:
 	 * configuration, e.g. via setGeographicRefPoint().
 	 */
 	void setGeographicFrame(const QString& frame_id, double epoch);
+
+	/**
+	 * A geographic frame record which survives older versions of Mapper.
+	 *
+	 * Older versions drop the frame and epoch attributes when they save a
+	 * file, but they keep the map notes verbatim. When a frame is set, the
+	 * file format therefore also appends a one-line record to the notes
+	 * (cf. frameNotesRecord()). On loading, the record is removed from the
+	 * notes again, and the frame is restored only if it is still consistent
+	 * with the georeferencing (cf. restoreGeographicFrame()).
+	 */
+	struct FrameNotesRecord
+	{
+		QString frame;      ///< Geographic frame id, e.g. itrf2014_frame_id
+		double epoch = 0;   ///< Coordinate epoch as decimal year, or 0
+		LatLon ref_point;   ///< Reference point in the geographic frame
+	};
+
+	/**
+	 * Returns the notes line which records the geographic frame, or an
+	 * empty string when no frame is set or the georeferencing is not
+	 * geospatial.
+	 */
+	QString frameNotesRecord() const;
+
+	/**
+	 * Removes a geographic frame record from the given map notes.
+	 *
+	 * Returns the parsed record if the notes contained a valid one.
+	 * The notes are left unchanged if they contain no record.
+	 */
+	static std::optional<FrameNotesRecord> takeFrameNotesRecord(QString& notes);
+
+	/**
+	 * Restores a geographic frame from a notes record if it is consistent.
+	 *
+	 * The record is consistent when, under the recorded frame and epoch,
+	 * its reference point maps to this georeferencing's projected reference
+	 * point within a few centimeters. An older version which changed the
+	 * reference point or the projected CRS breaks this consistency, and the
+	 * legacy interpretation is kept.
+	 *
+	 * Returns true if the frame was restored.
+	 */
+	bool restoreGeographicFrame(const FrameNotesRecord& record);
 
 	/**
 	 * Returns the geographic coordinates of the reference point.

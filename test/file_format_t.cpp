@@ -46,12 +46,14 @@
 #include <QIODevice>
 #include <QLatin1Char>
 #include <QLatin1String>
+#include <QLineF>
 #include <QMetaObject>
 #include <QMetaType>
 #include <QPageSize>
 #include <QPoint>
 #include <QPointF>
 #include <QRectF>
+#include <QRegularExpression>
 #include <QSize>
 #include <QSizeF>
 #include <QString>
@@ -1033,6 +1035,169 @@ void FileFormatTest::xmlInvalidCharacterExportTest()
 	QVERIFY(!exporter->doExport());
 	QVERIFY(!exporter->warnings().empty());
 	QVERIFY(!exporter->warnings().back().isEmpty());
+}
+
+
+
+void FileFormatTest::geographicFrameSurvivesOlderVersions()
+{
+#ifdef ACCEPT_USE_OF_DEPRECATED_PROJ_API_H
+	QSKIP("Geographic frames are not supported with the deprecated PROJ API");
+#else
+	XMLFileFormat format;
+	auto const user_notes = QStringLiteral("Mapped by the club.\nLiDAR 2024.");
+	auto const itrf_epoch = 2026.245;
+	auto const frame_point = LatLon { 47.5886, -122.232 };
+	
+	auto save = [&format](const Map& map) {
+		QBuffer buffer;
+		auto exporter = format.makeExporter({}, &map, nullptr);
+		exporter->setDevice(&buffer);
+		if (!buffer.open(QIODevice::WriteOnly) || !exporter->doExport())
+			return QByteArray{};
+		return buffer.data();
+	};
+	struct Loaded { std::unique_ptr<Map> map; std::vector<QString> warnings; };
+	auto load = [&format](QByteArray data) {
+		Loaded loaded { std::make_unique<Map>(), {} };
+		QBuffer buffer { &data };
+		auto importer = format.makeImporter({}, loaded.map.get(), nullptr);
+		importer->setDevice(&buffer);
+		if (!buffer.open(QIODevice::ReadOnly) || !importer->doImport())
+			loaded.map.reset();
+		else
+			loaded.warnings = importer->warnings();
+		return loaded;
+	};
+	auto attribute = [](const QByteArray& data, const QString& element, const QString& name) {
+		auto const pattern = QStringLiteral("<%1 [^>]*%2=\"([^\"]*)\"").arg(element, name);
+		auto const match = QRegularExpression(pattern).match(QString::fromUtf8(data));
+		return match.hasMatch() ? match.captured(1).toDouble() : qQNaN();
+	};
+	
+	Map map;
+	{
+		Georeferencing georef;
+		georef.setScaleDenominator(10000);
+		QVERIFY(georef.setProjectedCRS(QStringLiteral("EPSG"), QStringLiteral("+init=epsg:6596"), { QStringLiteral("6596") }));
+		georef.setGeographicFrame(Georeferencing::itrf2014_frame_id, itrf_epoch);
+		georef.setGeographicRefPoint(frame_point);
+		QCOMPARE(georef.getState(), Georeferencing::Geospatial);
+		map.setGeoreferencing(georef);
+	}
+	map.setMapNotes(user_notes);
+	auto const projected = map.getGeoreferencing().getProjectedRefPoint();
+	
+	auto const saved = save(map);
+	QVERIFY(!saved.isEmpty());
+	QVERIFY(saved.contains("frame=\"ITRF2014\""));
+	QVERIFY(saved.contains("<frame_ref_point_deg"));
+	QVERIFY(saved.contains("Mapper georeferencing data"));
+	
+	// Older versions see ref_point_deg as WGS84 ensemble coordinates: it holds
+	// what they compute from the projected reference point themselves.
+	{
+		bool ok = false;
+		auto const legacy = ProjTransform{ map.getGeoreferencing().getProjectedCRSSpec() }.inverse(projected, &ok);
+		QVERIFY(ok);
+		QVERIFY(std::abs(attribute(saved, QStringLiteral("ref_point_deg"), QStringLiteral("lat")) - legacy.latitude()) < 1e-8);
+		QVERIFY(std::abs(attribute(saved, QStringLiteral("ref_point_deg"), QStringLiteral("lon")) - legacy.longitude()) < 1e-8);
+		// ... which differs measurably from the frame coordinates.
+		QVERIFY(std::abs(legacy.longitude() - frame_point.longitude()) + std::abs(legacy.latitude() - frame_point.latitude()) > 2e-6);
+	}
+	
+	auto verify_frame = [&](const Loaded& loaded) {
+		QVERIFY(loaded.map);
+		auto const& georef = loaded.map->getGeoreferencing();
+		QCOMPARE(georef.getGeographicFrame(), Georeferencing::itrf2014_frame_id);
+		QCOMPARE(georef.getCoordinateEpoch(), itrf_epoch);
+		QVERIFY(std::abs(georef.getGeographicRefPoint().latitude() - frame_point.latitude()) < 1e-8);
+		QVERIFY(std::abs(georef.getGeographicRefPoint().longitude() - frame_point.longitude()) < 1e-8);
+		QCOMPARE(loaded.map->getMapNotes(), user_notes);
+		QVERIFY(loaded.warnings.empty());
+	};
+	
+	// This version: the attributes carry the frame; the notes are clean.
+	auto const reloaded = load(saved);
+	verify_frame(reloaded);
+	QVERIFY(QLineF(reloaded.map->getGeoreferencing().getProjectedRefPoint(), projected).length() < 0.001);
+	QCOMPARE(save(*reloaded.map), saved);
+	
+	// An older version loads and saves the file: it drops the frame
+	// attributes and the frame_ref_point_deg element, but keeps the notes.
+	auto old_version_saved = saved;
+	old_version_saved.replace(" frame=\"ITRF2014\"", "");
+	old_version_saved.replace(" epoch=\"2026.245\"", "");
+	{
+		auto text = QString::fromUtf8(old_version_saved);
+		text.remove(QRegularExpression(QStringLiteral("<frame_ref_point_deg [^>]*/>")));
+		old_version_saved = text.toUtf8();
+	}
+	QVERIFY(!old_version_saved.contains("ITRF2014\""));
+	QVERIFY(!old_version_saved.contains("frame_ref_point_deg"));
+	{
+		auto const restored = load(old_version_saved);
+		verify_frame(restored);
+		// Restoring the frame is part of loading, not an edit.
+		QCOMPARE(restored.map->hasUnsavedChanges(), reloaded.map->hasUnsavedChanges());
+		QCOMPARE(save(*restored.map), saved);
+	}
+	
+	// An older version moved the reference point: the recorded frame no
+	// longer matches, so it is not restored, and the user is warned.
+	{
+		auto text = QString::fromUtf8(old_version_saved);
+		auto const projected_x = QRegularExpression(QStringLiteral("(<projected_crs[^>]*>.*?<ref_point x=\")([^\"]+)"),
+		                                            QRegularExpression::DotMatchesEverythingOption).match(text);
+		QVERIFY(projected_x.hasMatch());
+		text.replace(projected_x.capturedStart(2), projected_x.capturedLength(2), QString::number(projected.x() + 10.0, 'f', 6));
+		auto const stale = load(text.toUtf8());
+		QVERIFY(stale.map);
+		QVERIFY(stale.map->getGeoreferencing().getGeographicFrame().isEmpty());
+		QCOMPARE(stale.map->getMapNotes(), user_notes);
+		// The crude edit may also trigger the declination check; ours must be there.
+		QVERIFY(std::any_of(stale.warnings.begin(), stale.warnings.end(), [](const QString& warning) {
+			return warning.contains(QLatin1String("ITRF2014"));
+		}));
+	}
+	
+	// Files saved before frame_ref_point_deg existed hold the frame
+	// coordinates in ref_point_deg.
+	{
+		auto text = QString::fromUtf8(saved);
+		text.remove(QRegularExpression(QStringLiteral("<frame_ref_point_deg [^>]*/>")));
+		text.replace(QRegularExpression(QStringLiteral("<ref_point_deg lat=\"[^\"]*\" lon=\"[^\"]*\"/>")),
+		             QStringLiteral("<ref_point_deg lat=\"%1\" lon=\"%2\"/>")
+		             .arg(frame_point.latitude(), 0, 'f', 8).arg(frame_point.longitude(), 0, 'f', 8));
+		verify_frame(load(text.toUtf8()));
+	}
+	
+	// Without a frame, nothing changes: no record, no extra element.
+	{
+		auto georef = map.getGeoreferencing();
+		georef.setGeographicFrame({}, 0);
+		map.setGeoreferencing(georef);
+		auto const legacy_saved = save(map);
+		QVERIFY(!legacy_saved.contains("frame"));
+		QVERIFY(!legacy_saved.contains("Mapper georeferencing data"));
+		auto const legacy_loaded = load(legacy_saved);
+		QVERIFY(legacy_loaded.map);
+		QCOMPARE(legacy_loaded.map->getMapNotes(), user_notes);
+		QVERIFY(legacy_loaded.map->getGeoreferencing().getGeographicFrame().isEmpty());
+	}
+	
+	// A record alone in otherwise empty notes leaves empty notes.
+	{
+		map.setMapNotes({});
+		auto georef = map.getGeoreferencing();
+		georef.setGeographicFrame(Georeferencing::itrf2014_frame_id, itrf_epoch);
+		georef.setGeographicRefPoint(frame_point);
+		map.setGeoreferencing(georef);
+		auto const loaded = load(save(map));
+		QVERIFY(loaded.map);
+		QVERIFY(loaded.map->getMapNotes().isEmpty());
+	}
+#endif
 }
 
 

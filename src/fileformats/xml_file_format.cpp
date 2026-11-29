@@ -257,7 +257,15 @@ bool XMLFileExporter::exportImplementation()
 		map_element.writeAttribute(literal::version, XMLFileFormat::active_version);
 		writeLineBreak(xml);
 		
-		xml.writeTextElement(literal::notes, map->getMapNotes());
+		{
+			// Older versions drop the geographic frame from the georeferencing
+			// element but keep the notes: record the frame there, too.
+			auto notes = map->getMapNotes();
+			auto const frame_record = map->getGeoreferencing().frameNotesRecord();
+			if (!frame_record.isEmpty())
+				notes = notes.isEmpty() ? frame_record : notes + QLatin1String("\n\n") + frame_record;
+			xml.writeTextElement(literal::notes, notes);
+		}
 		writeLineBreak(xml);
 		
 		exportGeoreferencing();
@@ -573,6 +581,8 @@ bool XMLFileImporter::importImplementation()
 	MapCoord::boundsOffset().reset(true);
 	georef_offset_adjusted = false;
 	importElements();
+	if (!loadSymbolsOnly())
+		restoreGeographicFrame();
 	
 	auto offset = MapCoord::boundsOffset();
 	if (!loadSymbolsOnly() && !offset.isZero())
@@ -689,6 +699,32 @@ void XMLFileImporter::importMapNotes()
 	{
 		addWarning(tr("Some invalid characters had to be removed."));
 		map->setMapNotes(xml.readElementText());
+	}
+}
+
+void XMLFileImporter::restoreGeographicFrame()
+{
+	auto notes = map->getMapNotes();
+	auto const record = Georeferencing::takeFrameNotesRecord(notes);
+	if (notes == map->getMapNotes())
+		return;
+	
+	map->setMapNotes(notes);
+	auto georef = map->getGeoreferencing();
+	if (!record || !georef.getGeographicFrame().isEmpty())
+		return;  // The frame attributes, if present, take precedence.
+	
+	// The file was last saved by a version which does not support frames.
+	if (georef.restoreGeographicFrame(*record))
+	{
+		map->setGeoreferencing(georef);
+	}
+	else
+	{
+		addWarning(tr("This map was last saved by a Mapper version which does not support geographic reference frames, "
+		              "and its georeferencing was changed there. The reference frame %1 (epoch %2) recorded before "
+		              "was not restored. Please check the georeferencing.")
+		           .arg(record->frame, QLocale().toString(record->epoch, 'f', 3)));
 	}
 }
 

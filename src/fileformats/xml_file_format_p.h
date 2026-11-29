@@ -90,6 +90,7 @@ protected:
 	void addWarningUnsupportedElement();
 	void importMapNotes();
 	void importGeoreferencing();
+	void restoreGeographicFrame();
 	void validateGeoreferencing();
 	void importColors();
 	void importSymbols();
