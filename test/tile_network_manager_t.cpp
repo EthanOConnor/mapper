@@ -41,10 +41,14 @@ public:
 	explicit MiniHttpServer(QObject* parent = nullptr)
 	 : QObject(parent)
 	{
-		connect(&server_, &QTcpServer::newConnection, this, [this] {
+		connect(&server_, &QTcpServer::newConnection, this, [this, alive = alive_] {
+			if (!*alive)
+				return;
 			while (auto* socket = server_.nextPendingConnection())
 			{
-				connect(socket, &QTcpSocket::readyRead, this, [this, socket] {
+				connect(socket, &QTcpSocket::readyRead, this, [this, socket, alive] {
+					if (!*alive)
+						return;
 					buffers_[socket] += socket->readAll();
 					if (!buffers_[socket].contains("\r\n\r\n"))
 						return;
@@ -61,13 +65,25 @@ public:
 					requests_.push_back(request);
 					handle(socket, path, request);
 				});
-				connect(socket, &QTcpSocket::disconnected, this, [this, socket] {
+				connect(socket, &QTcpSocket::disconnected, this, [this, socket, alive] {
+					if (!*alive)
+						return;
 					buffers_.remove(socket);
 					socket->deleteLater();
 				});
 			}
 		});
 		QVERIFY(server_.listen(QHostAddress::LocalHost));
+	}
+
+	~MiniHttpServer() override
+	{
+		// The accepted sockets are children of server_. They are deleted, and
+		// emit disconnected(), only when server_ is destroyed, which happens
+		// after buffers_ (declared later) is already gone. The handlers check
+		// this flag instead of touching destroyed members (intermittent
+		// "numBuckets > 0" abort).
+		*alive_ = false;
 	}
 
 	QUrl url(const QString& path) const
@@ -262,6 +278,7 @@ private:
 		}
 	}
 
+	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 	QTcpServer server_;
 	QHash<QTcpSocket*, QByteArray> buffers_;
 	QVector<QPointer<QTcpSocket>> held_;
