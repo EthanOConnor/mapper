@@ -12,7 +12,7 @@
 
 cmake_minimum_required(VERSION 4.4.2)
 
-project(Mapper VERSION 0.1.0 LANGUAGES C CXX)
+project(Mapper VERSION 0.2.0 LANGUAGES C CXX)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
@@ -22,7 +22,7 @@ include(GNUInstallDirs)
 include(MapperBuild)
 
 set(Mapper_COPYRIGHT "(C) 2026 The OpenOrienteering developers")
-set(Mapper_BUILD_NUMBER "90702" CACHE STRING
+set(Mapper_BUILD_NUMBER "90703" CACHE STRING
 	"Monotonically increasing mobile build number")
 if(NOT Mapper_BUILD_NUMBER MATCHES "^[1-9][0-9]*$")
 	message(FATAL_ERROR "Mapper_BUILD_NUMBER must be a positive integer")
@@ -41,8 +41,9 @@ endif()
 
 if(Mapper_VERSION_DISPLAY)
 	message(STATUS "Custom version display string: \"${Mapper_VERSION_DISPLAY}\"")
-elseif(Mapper_VERSION STREQUAL "0.1.0")
-	set(Mapper_VERSION_DISPLAY "0.1")
+elseif(Mapper_VERSION_PATCH EQUAL 0)
+	# Releases are named by major and minor version only, e.g. "0.2".
+	set(Mapper_VERSION_DISPLAY "${Mapper_VERSION_MAJOR}.${Mapper_VERSION_MINOR}")
 elseif(CMAKE_BUILD_TYPE AND NOT CMAKE_BUILD_TYPE MATCHES "Release|MinSizeRel|RelWithDebInfo")
 	set(Mapper_VERSION_DISPLAY "${CMAKE_BUILD_TYPE} ${Mapper_VERSION}")
 else()
