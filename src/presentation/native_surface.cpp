@@ -157,6 +157,23 @@ NativeSurfaceWindow::~NativeSurfaceWindow()
 	state_handler_ = {};
 	input_handler_ = {};
 #if defined(Q_OS_ANDROID)
+	if (handle())
+	{
+		// Qt only hides the Java view of a destroyed child window, so remove
+		// the SurfaceView installed for it. Don't wait: the renderer has
+		// already let go of this surface.
+		auto const qt_window = QJniObject(reinterpret_cast<jobject>(winId()));
+		if (qt_window.isValid())
+		{
+			QNativeInterface::QAndroidApplication::runOnAndroidMainThread([qt_window]() {
+				QJniObject::callStaticMethod<void>(
+					"org/openorienteering/mapper/MapperActivity",
+					"releaseNativeSurfaceForQtWindow",
+					"(Ljava/lang/Object;)V",
+					qt_window.object<jobject>());
+			});
+		}
+	}
 	retireAndroidNativeWindow();
 	for (auto* window : retired_android_native_windows_)
 		ANativeWindow_release(static_cast<ANativeWindow*>(window));
