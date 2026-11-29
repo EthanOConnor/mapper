@@ -24,8 +24,15 @@ env:
   CACHE_SCHEMA: v4
   CARGO_ABOUT_VERSION: "0.9.3"
   CMAKE_BUILD_PARALLEL_LEVEL: 4
-  # Newest stable Qt release supported by the complete public installer matrix.
-  QT_VERSION: "6.10.3"
+  # Desktop: Qt 6.12 LTS (supported to 2031-09-30). Released aqtinstall 3.3.0
+  # cannot read Qt's split Windows metadata for 6.11.2+, so the Qt steps
+  # install aqtinstall from a pinned git commit (AQT_SOURCE) until a release
+  # contains miurahr/aqtinstall#1048.
+  QT_VERSION: "6.12.1"
+  # Android stays on 6.10.3 until Qt 6.12.2 fixes QMenu on Android
+  # (QTBUG-152545); 6.12 also moves Android to NDK r30 and AGP 9.2.
+  ANDROID_QT_VERSION: "6.10.3"
+  AQT_SOURCE: "git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4"
   RUST_VERSION: "1.100.1"
   VCPKG_MAX_CONCURRENCY: 4
   VCPKG_ROOT: ${{ github.workspace }}/.vcpkg
@@ -194,6 +201,7 @@ jobs:
         with:
           version: ${{ env.QT_VERSION }}
           arch: ${{ matrix.qt-arch }}
+          aqtsource: ${{ env.AQT_SOURCE }}
           modules: qtimageformats qtpositioning qtsensors qtserialport qtconnectivity
           cache: false
           install-deps: true
@@ -718,7 +726,7 @@ jobs:
       - name: Install host Qt tools
         uses: jurplel/install-qt-action/action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
         with:
-          version: ${{ env.QT_VERSION }}
+          version: ${{ env.ANDROID_QT_VERSION }}
           host: linux
           target: desktop
           arch: linux_gcc_64
@@ -728,7 +736,7 @@ jobs:
       - name: Install Qt for Android
         uses: jurplel/install-qt-action/action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
         with:
-          version: ${{ env.QT_VERSION }}
+          version: ${{ env.ANDROID_QT_VERSION }}
           host: all_os
           target: android
           arch: android_arm64_v8a
@@ -918,7 +926,9 @@ jobs:
       DEVELOPER_DIR: ${{ matrix.developer_dir }}
       IOS_BUILD_NUMBER: "${{ github.run_number }}.${{ github.run_attempt }}"
       IOS_NATIVE_LPROJ_MIN: "30"
-      IOS_QT_VERSION: "6.11.1"
+      # 6.11.3 keeps the single "ios" kit layout; Qt 6.12 splits device and
+      # simulator kits, which needs two installs per lane (follow-up).
+      IOS_QT_VERSION: "6.11.3"
       IOS_SDK_VERSION: ${{ matrix.sdk_version }}
       IOS_SIMULATOR_LANE: ${{ matrix.simulator }}
       IOS_XCODE_VERSION: ${{ matrix.xcode_version }}

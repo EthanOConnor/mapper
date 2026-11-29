@@ -3,17 +3,18 @@
 Mapper uses one CMake build on Linux, macOS, Windows, Android, and iOS. Ninja
 drives the desktop and Android builds; iOS uses CMake's Xcode generator and the
 official Qt iOS toolchain. The project baseline is CMake 4.4.2 or newer (CI pins 4.4.5), Ninja 1.13.2,
-a C++23 compiler, and Qt 6.10.3 for desktop and Android. The validated iOS
-baseline is the official Qt 6.11.1 kit. The same checked-in presets drive local
-and hosted builds.
+a C++23 compiler, and Qt 6.12.1 (LTS) for the desktop platforms. Android
+builds with Qt 6.10.3 and iOS with the official Qt 6.11.3 kit. The same
+checked-in presets drive local and hosted builds; CMake still accepts Qt 6.10.3
+or newer so that every platform shares one requirement.
 
-The Qt 6.10.3 desktop/Android baseline is deliberate: it is the newest stable
-release with a complete unauthenticated installer matrix in the public Qt
-online repository. Qt 6.11.1 is stable, but released `aqtinstall` cannot
-consume its split Windows metadata layout; the project does not add
-credentials or unreleased download machinery just to claim a newer version.
-iOS advances independently to the official Qt 6.11.1 kit because it is the
-validated current static device/simulator toolchain for this foundation. The
+Qt 6.12 is a long-term-support release, supported until 2031-09-30. Released
+`aqtinstall` (3.3.0) cannot read Qt's split Windows metadata for 6.11.2 and
+newer, so CI installs `aqtinstall` from a pinned git commit until a release
+contains that support. Android stays on Qt 6.10.3 until Qt 6.12.2 fixes QMenu
+on Android (QTBUG-152545); Qt 6.12 also moves Android to NDK r30 and AGP 9.2.
+iOS uses Qt 6.11.3, which keeps the single `ios` kit with device and simulator
+slices; Qt 6.12 splits those into separate kits. The
 native document picker, coordinated `UIDocument` writes, and persisted
 security-scoped bookmarks are implemented by Mapper with public UIKit and
 Foundation APIs. Update each CMake requirement, its CI environment, and this
@@ -46,7 +47,7 @@ SQLite port and stays until vcpkg carries an equivalent.
 
 ## Reproducible desktop build
 
-Install Qt 6.10.3 with the Image Formats, Positioning, Sensors, and Serial Port
+Install Qt 6.12.1 with the Image Formats, Positioning, Sensors, and Serial Port
 modules. Clone and bootstrap the vcpkg baseline recorded in `vcpkg.json`,
 then expose its root to CMake:
 
@@ -182,8 +183,8 @@ the Vello/wgpu renderer. It is an ordinary Qt application, not a Mac Catalyst
 build.
 
 Install Xcode with the iOS SDK, CMake 4.4 or newer, Rust, Doxygen, and the
-official Qt 6.11.1 iOS kit with the Image Formats, Positioning, and Sensors
-modules. Install the matching Qt 6.11.1 macOS host tools as well. Release
+official Qt 6.11.3 iOS kit with the Image Formats, Positioning, and Sensors
+modules. Install the matching Qt 6.11.3 macOS host tools as well. Release
 builds also require `cargo-about` 0.9.3 for dependency notices:
 
 ```sh
@@ -205,8 +206,8 @@ then expose all three toolchain roots:
 
 ```sh
 export VCPKG_ROOT="$PWD/.vcpkg"
-export QT_ROOT_DIR="$HOME/Qt/6.11.1/ios"
-export QT_HOST_PATH="$HOME/Qt/6.11.1/macos"
+export QT_ROOT_DIR="$HOME/Qt/6.11.3/ios"
+export QT_HOST_PATH="$HOME/Qt/6.11.3/macos"
 ```
 
 The presets use the Qt toolchain as CMake's primary toolchain and ask Qt to
