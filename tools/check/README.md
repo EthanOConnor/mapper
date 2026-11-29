@@ -86,6 +86,10 @@ Traps found while setting these up:
 - **vcpkg root:** `vcvars64.bat` sets `VCPKG_ROOT` to Visual Studio's bundled
   vcpkg. `check-windows.ps1` re-applies ours afterwards, and starts the build
   directory over if a configure cached another vcpkg root.
+- **Line endings on Windows:** Git for Windows defaults to `core.autocrlf=true`.
+  Files without an eol attribute then come out with CRLF, and tests that
+  regenerate them make them show as modified. The Windows check clone uses
+  `core.autocrlf=false`, giving exactly the committed bytes.
 - **Upstream download outages:** a vcpkg source mirror can be down (e.g.
   `download.osgeo.org` returning 502 for GEOS). Copy the archive from another
   host's `vcpkg/downloads/` (same baseline; vcpkg verifies the SHA-512) and

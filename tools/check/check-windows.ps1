@@ -26,8 +26,16 @@ if (-not ((Test-Path $stamp) -and ((Get-Content $stamp -Raw).Trim() -eq $Baselin
     Set-Content -Path $stamp -Value $Baseline
 }
 
-if (-not (Test-Path (Join-Path $src '.git'))) { git clone --quiet $Relay $src }
+# Check out the committed bytes, as on Linux and macOS. With Git for Windows'
+# default core.autocrlf=true, files without an eol attribute (e.g. the .ts
+# translations that symbol_set_t regenerates) came out with CRLF, and the
+# tests' LF rewrites then showed up as modified tracked files.
+if (-not (Test-Path (Join-Path $src '.git'))) { git -c core.autocrlf=false clone --quiet $Relay $src }
 Set-Location $src
+if ((git config core.autocrlf) -ne 'false') {
+    git config core.autocrlf false
+    git rm -r --cached --quiet . ; git reset --quiet --hard
+}
 git fetch --quiet $Relay refs/check/head
 git checkout --quiet --detach $Sha; if ($LASTEXITCODE) { exit 1 }
 
