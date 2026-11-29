@@ -36,9 +36,7 @@
 #include <QXmlStreamWriter>
 
 #include <geodesic.h>
-#ifndef ACCEPT_USE_OF_DEPRECATED_PROJ_API_H
 #  include <proj.h>
-#endif
 
 #ifdef MAPPER_TEST_GDAL
 #  include <gdal.h>
@@ -125,11 +123,9 @@ void GeoreferencingTest::initTestCase()
 {
 	XMLFileFormat::active_version = 6;
 	
-#ifndef ACCEPT_USE_OF_DEPRECATED_PROJ_API_H
 	auto info = proj_info();
 	QVERIFY(info.major == PROJ_VERSION_MAJOR);
 	QVERIFY(info.minor == PROJ_VERSION_MINOR);
-#endif
 	
 #ifdef MAPPER_TEST_GDAL
 	QVERIFY(GDALCheckVersion(GDAL_VERSION_MAJOR, GDAL_VERSION_MINOR, "GeoreferencingTest") == TRUE);
@@ -356,12 +352,7 @@ void GeoreferencingTest::testCRS()
 	QFETCH(QString, spec);
 	QFETCH(bool, is_geographic);
 	
-#ifdef ACCEPT_USE_OF_DEPRECATED_PROJ_API_H
-	if (qstrcmp(QTest::currentDataTag(), "WGS 84 (G730)") == 0)
-		QSKIP("WGS 84 (G730) requires up-to-date EPSG info");
-#endif
 	
-#ifndef ACCEPT_USE_OF_DEPRECATED_PROJ_API_H
 	// Test with IDs
 	{
 		auto t = ProjTransform::crs(id);
@@ -374,7 +365,6 @@ void GeoreferencingTest::testCRS()
 		QVERIFY2(success, error_text.constData());
 		QCOMPARE(georef.isGeographic(), is_geographic);
 	}
-#endif
 	
 	// Test with specs.
 	{
@@ -530,7 +520,6 @@ void GeoreferencingTest::testProjection()
 
 
 
-#ifndef ACCEPT_USE_OF_DEPRECATED_PROJ_API_H
 
 namespace {
 	bool finder_called;
@@ -558,8 +547,32 @@ void GeoreferencingTest::testProjContextSetFileFinder()
 	QVERIFY(finder_called);
 }
 
-#endif
 
+
+void GeoreferencingTest::testGeographicFrameRefusesBallpark()
+{
+	// ETRS89 / UTM zone 32N: PROJ has no exact ITRF2014 -> ETRS89 operation
+	// for this CRS, only a ballpark "null" offset, about a metre wrong at
+	// current epochs. With an explicit ITRF2014 frame, Mapper must refuse it.
+	auto const epsg_id = QStringLiteral("EPSG");
+	auto const utm32_spec = QStringLiteral("+init=epsg:25832");
+	auto const utm32_params = std::vector<QString>{ QStringLiteral("25832") };
+	auto const test_point = LatLon { 50.0, 9.0 };
+
+	Georeferencing legacy_georef;
+	QVERIFY(legacy_georef.setProjectedCRS(epsg_id, utm32_spec, utm32_params));
+	bool ok = false;
+	legacy_georef.toProjectedCoords(test_point, &ok);
+	QVERIFY(ok);  // Without a frame, the usual WGS84 handling applies.
+
+	Georeferencing itrf_georef;
+	QVERIFY(itrf_georef.setProjectedCRS(epsg_id, utm32_spec, utm32_params));
+	itrf_georef.setGeographicFrame(Georeferencing::itrf2014_frame_id, 2026.9);
+	ok = true;
+	itrf_georef.toProjectedCoords(test_point, &ok);
+	QVERIFY2(!ok || itrf_georef.getState() != Georeferencing::Geospatial,
+	         "ITRF2014 frame must not use a ballpark operation to ETRS89");
+}
 
 void GeoreferencingTest::testUTMZoneCalculation_data()
 {
@@ -587,9 +600,6 @@ void GeoreferencingTest::testUTMZoneCalculation_data()
 
 void GeoreferencingTest::testGeographicFrame()
 {
-#ifdef ACCEPT_USE_OF_DEPRECATED_PROJ_API_H
-	QSKIP("Geographic frames are not supported with the deprecated PROJ API");
-#else
 	// NAD83(2011) / Washington North (meters), as produced by the EPSG CRS template.
 	auto const epsg_id = QStringLiteral("EPSG");
 	auto const wa_north_spec = QStringLiteral("+init=epsg:6596");
@@ -673,7 +683,6 @@ void GeoreferencingTest::testGeographicFrame()
 	auto const loaded_projected = loaded_georef.toProjectedCoords(test_point, &ok);
 	QVERIFY(ok);
 	QVERIFY(QLineF(loaded_projected, itrf_projected).length() < 0.001);
-#endif  // !ACCEPT_USE_OF_DEPRECATED_PROJ_API_H
 }
 
 void GeoreferencingTest::testUTMZoneCalculation()

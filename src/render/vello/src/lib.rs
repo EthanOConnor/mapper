@@ -188,6 +188,11 @@ mod ffi {
     }
 }
 
+/// Upper bound for one offscreen render's GPU work. wgpu 29's Metal backend
+/// never completed a wait on a faulted command buffer (wgpu#9328, fixed in
+/// 30), so an unbounded wait could hang; this limit is generous for exports.
+const OFFSCREEN_GPU_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 const SURFACE_UNAVAILABLE: u8 = 0;
 const SURFACE_EXPOSED: u8 = 2;
 
@@ -357,13 +362,11 @@ fn stroke(value: ffi::Stroke) -> Option<Stroke> {
     Some(stroke)
 }
 
-/// The largest per-axis scale factor of an affine map, as an upper bound on
-/// how much it stretches lengths.
+/// Upper bound on how much an affine map stretches lengths: the spectral
+/// norm of its linear part (exact for shear and non-uniform scale, unlike
+/// the largest row norm).
 fn affine_scale(transform: Affine) -> f64 {
-    let [m11, m12, m21, m22, ..] = transform.as_coeffs();
-    let x = f64::hypot(m11, m12);
-    let y = f64::hypot(m21, m22);
-    let scale = x.max(y);
+    let scale = transform.spectral_norm();
     if scale.is_finite() && scale > 0.0 {
         scale
     } else {
@@ -2232,9 +2235,13 @@ fn render_offscreen(target: &mut OffscreenTarget, frame: &FrameBuilder) -> Resul
     slice.map_async(wgpu::MapMode::Read, move |result| {
         let _ = mapped_tx.send(result);
     });
+    // Bounded: a faulted command buffer must not hang an export forever.
     target
         .device
-        .poll(wgpu::PollType::wait_indefinitely())
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(OFFSCREEN_GPU_TIMEOUT),
+        })
         .map_err(|error| format!("offscreen GPU wait failed: {error}"))?;
     mapped_rx
         .recv()

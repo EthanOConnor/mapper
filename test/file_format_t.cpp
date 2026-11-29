@@ -1041,9 +1041,6 @@ void FileFormatTest::xmlInvalidCharacterExportTest()
 
 void FileFormatTest::geographicFrameSurvivesOlderVersions()
 {
-#ifdef ACCEPT_USE_OF_DEPRECATED_PROJ_API_H
-	QSKIP("Geographic frames are not supported with the deprecated PROJ API");
-#else
 	XMLFileFormat format;
 	auto const user_notes = QStringLiteral("Mapped by the club.\nLiDAR 2024.");
 	auto const itrf_epoch = 2026.245;
@@ -1197,7 +1194,6 @@ void FileFormatTest::geographicFrameSurvivesOlderVersions()
 		QVERIFY(loaded.map);
 		QVERIFY(loaded.map->getMapNotes().isEmpty());
 	}
-#endif
 }
 
 

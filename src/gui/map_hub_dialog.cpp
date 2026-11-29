@@ -1803,6 +1803,9 @@ void MapHubDialog::showError(const QString &title,
   else if (error.code == QLatin1String("network_error"))
     detail = tr("Mapper could not reach Map Hub. Your work remains saved on "
                 "this device; try again when the connection is available.");
+  else if (error.code == QLatin1String("timeout"))
+    detail = tr("Map Hub did not answer in time. Your work remains saved on "
+                "this device; try again in a moment.");
   if (detail.isEmpty())
     detail = tr("Map Hub could not complete that request. Nothing local was "
                 "discarded or overwritten.");

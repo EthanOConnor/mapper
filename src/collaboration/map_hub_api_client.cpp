@@ -222,10 +222,19 @@ MapHubApiClient::Error MapHubApiClient::replyError(QNetworkReply *reply,
   }
   if (error.message.isEmpty())
     error.message = reply->errorString();
-  if (error.code.isEmpty())
-    error.code = reply->error() == QNetworkReply::OperationCanceledError
-                     ? QStringLiteral("cancelled")
-                     : QStringLiteral("network_error");
+  if (error.code.isEmpty()) {
+    switch (reply->error()) {
+    case QNetworkReply::OperationCanceledError:
+      error.code = QStringLiteral("cancelled");
+      break;
+    case QNetworkReply::TimeoutError:
+      error.code = QStringLiteral("timeout");
+      break;
+    default:
+      error.code = QStringLiteral("network_error");
+      break;
+    }
+  }
   return error;
 }
 

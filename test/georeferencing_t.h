@@ -74,7 +74,6 @@ private slots:
 	
 	void testProjection_data();
 	
-#ifndef ACCEPT_USE_OF_DEPRECATED_PROJ_API_H
 	/**
 	 * Tests whether the `proj_context_set_file_finder()` function is working.
 	 * 
@@ -82,13 +81,18 @@ private slots:
 	 * This test covers this function in native builds.
 	 */
 	void testProjContextSetFileFinder();
-#endif
 	
 	/**
 	 * Tests geographic frame and coordinate epoch support (ITRF2014 vs. the
 	 * legacy WGS84 ensemble interpretation of geographic coordinates).
 	 */
 	void testGeographicFrame();
+	
+	/**
+	 * Tests that an explicit geographic frame never silently falls back to a
+	 * ballpark (null) datum shift.
+	 */
+	void testGeographicFrameRefusesBallpark();
 
 	/**
 	 * Tests the determination of the UTM zone from the given latitude and longitude.
