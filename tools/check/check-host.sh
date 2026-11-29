@@ -35,7 +35,8 @@ run)
     # connect(). The tests need no printer: fail fast, as on CI runners.
     [[ "$platform" == linux ]] && export CUPS_SERVER=/nonexistent/mapper-check-cups.sock
     [[ "$platform" == linux ]] && run_tests=(xvfb-run --auto-servernum "${run_tests[@]}")
-    if [[ "$platform" == macos ]] && ioreg -l -w0 2>/dev/null | grep -q '"CGSSessionScreenIsLocked"=Yes'; then
+    # (Not "ioreg | grep -q": with pipefail, grep's early exit fails the pipeline.)
+    if [[ "$platform" == macos && "$(ioreg -l -w0 2>/dev/null)" == *'"CGSSessionScreenIsLocked"=Yes'* ]]; then
       # macOS never presents windows on a locked console. Skip only the tests
       # that need a visible window, and say so in the summary.
       export MAPPER_TEST_SKIP_ONSCREEN=1
