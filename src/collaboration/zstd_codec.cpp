@@ -15,6 +15,9 @@ namespace OpenOrienteering::ZstdCodec {
 
 namespace {
 
+// RFC 9659: HTTP zstd decoders need not support windows above 8 MiB.
+constexpr int max_streaming_window_log = 23;
+
 void setError(QString *error, const QString &message) {
   if (error)
     *error = message;
@@ -79,7 +82,15 @@ QByteArray decompress(const QByteArray &frame, qsizetype maximum_output_bytes,
     void operator()(ZSTD_DStream *stream) const { ZSTD_freeDStream(stream); }
   };
   std::unique_ptr<ZSTD_DStream, Deleter> stream(ZSTD_createDStream());
-  if (!stream || ZSTD_isError(ZSTD_initDStream(stream.get()))) {
+  // Without a content size, the decoder allocates whatever window the frame
+  // header asks for: by default up to 128 MiB (windowLog 27). Cap it at the
+  // 8 MiB that HTTP zstd allows (RFC 9659). Cloudflare, which re-encodes the
+  // Map Studio and Map Hub JSON responses, sends 2 MiB windows (windowLog 21,
+  // seen 2026-11-29); Map Hub's own level-3 frames carry their content size
+  // and are decoded in one call above, within maximum_output_bytes.
+  if (!stream || ZSTD_isError(ZSTD_initDStream(stream.get())) ||
+      ZSTD_isError(ZSTD_DCtx_setParameter(stream.get(), ZSTD_d_windowLogMax,
+                                          max_streaming_window_log))) {
     setError(error, QStringLiteral("Cannot initialize Zstandard."));
     return {};
   }

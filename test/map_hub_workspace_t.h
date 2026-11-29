@@ -33,6 +33,7 @@ private slots:
   void canonicalizesOperationJsonExactly();
   void rejectsValuesOutsideOperationJsonProfile();
   void boundsZstdTransportFrames();
+  void capsStreamingZstdWindow();
   void workspaceSyncStateDecodesBoundedZstd();
   void pendingDraftRoundTripsAndCoalesces();
   void pendingDraftRejectsMovedOrMissingSnapshots();

@@ -8,7 +8,10 @@
 
 #include <algorithm>
 #include <limits>
+#include <memory>
 #include <utility>
+
+#include <zstd.h>
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -178,6 +181,78 @@ void MapHubWorkspaceTest::boundsZstdTransportFrames() {
   corrupt[0] ^= char(0x40);
   error.clear();
   QVERIFY(ZstdCodec::decompress(corrupt, source.size(), &error).isEmpty());
+  QVERIFY(!error.isEmpty());
+}
+
+namespace {
+
+// A streamed zstd frame without a content size, like the ones Cloudflare
+// sends for HTTP responses, using the given window.
+QByteArray streamedZstdFrame(const QByteArray &input, int window_log) {
+  std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)> context(
+      ZSTD_createCCtx(), &ZSTD_freeCCtx);
+  if (!context ||
+      ZSTD_isError(ZSTD_CCtx_setParameter(context.get(), ZSTD_c_windowLog,
+                                          window_log)) ||
+      ZSTD_isError(ZSTD_CCtx_setParameter(context.get(),
+                                          ZSTD_c_contentSizeFlag, 0)))
+    return {};
+  QByteArray output(qsizetype(ZSTD_compressBound(std::size_t(input.size()))) +
+                        64,
+                    Qt::Uninitialized);
+  ZSTD_outBuffer out{output.data(), std::size_t(output.size()), 0};
+  ZSTD_inBuffer in{input.constData(), std::size_t(input.size()), 0};
+  // Feed the input before ending the frame, so the source size stays
+  // unknown and the encoder keeps the requested window.
+  if (ZSTD_isError(
+          ZSTD_compressStream2(context.get(), &out, &in, ZSTD_e_continue)))
+    return {};
+  for (;;) {
+    const auto remaining =
+        ZSTD_compressStream2(context.get(), &out, &in, ZSTD_e_end);
+    if (ZSTD_isError(remaining))
+      return {};
+    if (remaining == 0)
+      break;
+  }
+  output.resize(qsizetype(out.pos));
+  return output;
+}
+
+// The window log from a frame's Window_Descriptor (RFC 8878, 3.1.1.1.2);
+// -1 for single-segment frames, which have none.
+int frameWindowLog(const QByteArray &frame) {
+  if (frame.size() < 6)
+    return -1;
+  const auto descriptor = quint8(frame[4]);
+  if (descriptor & 0x20)
+    return -1;
+  return 10 + (quint8(frame[5]) >> 3);
+}
+
+} // namespace
+
+void MapHubWorkspaceTest::capsStreamingZstdWindow() {
+  // Responses re-encoded by Cloudflare carry no content size and a 2 MiB
+  // window; the decoder must accept up to RFC 9659's 8 MiB and refuse more,
+  // instead of allocating whatever a frame header asks for.
+  const auto source = QByteArray("{\"operation\":\"move\"}\n").repeated(2048);
+  for (auto const window_log : {21, 23}) {
+    const auto frame = streamedZstdFrame(source, window_log);
+    QVERIFY(!frame.isEmpty());
+    QCOMPARE(frameWindowLog(frame), window_log);
+    QCOMPARE(ZSTD_getFrameContentSize(frame.constData(),
+                                      std::size_t(frame.size())),
+             ZSTD_CONTENTSIZE_UNKNOWN);
+    QString error;
+    QCOMPARE(ZstdCodec::decompress(frame, source.size(), &error), source);
+  }
+
+  const auto oversized = streamedZstdFrame(source, 24);
+  QVERIFY(!oversized.isEmpty());
+  QCOMPARE(frameWindowLog(oversized), 24);
+  QString error;
+  QVERIFY(ZstdCodec::decompress(oversized, source.size(), &error).isEmpty());
   QVERIFY(!error.isEmpty());
 }
 
