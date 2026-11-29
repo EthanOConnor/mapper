@@ -73,7 +73,7 @@ F6
 
 Use this tool to move the map by clicking the map and dragging the mouse.
 
-*Note:* You may always move the map by dragging with the middle mouse button. The arrow keys move the map when no objects are selected. When objects are selected, the arrow keys nudge the complete selection by one screen pixel at the current zoom and rotation; hold Shift to nudge by ten screen pixels.
+*Note:* You may always move the map by dragging with the middle mouse button, or by using the arrow keys. With the [edit objects](#tool_edit_point) or [edit lines](#tool_edit_line) tool, the arrow keys move the selected objects instead; hold Ctrl (⌘ on macOS) to move the map.
 
 #### ![ ](../mapper-images/view-zoom-in.png) ![ ](../mapper-images/view-zoom-out.png) Zoom in / Zoom out {#zoom_in_out}
 F7, + / F8, -
@@ -117,6 +117,8 @@ To move the selected objects as a whole, click and drag the dashed box which enc
  - Holding **Ctrl** constrains the movement angle. For nodes and regularly shaped objects, these will be the parallel and perpendicular directions to the object.
  - Holding **Shift** makes the cursor snap to other existing objects.
 
+To **nudge** the selected objects, press the arrow keys. Each press moves the selection by one screen pixel at the current zoom and rotation; hold Shift to move it by ten pixels. Zoom in for finer steps. One key press is one undo step, even when the key is held down. The arrow keys move the map instead when nothing is selected, while you are dragging, while you are editing a text, with Ctrl (⌘ on macOS) or Alt held, and on read-only maps. Drawing tools never nudge: the object you have just drawn stays selected, but the arrow keys keep moving the map.
+
 
 #### ![ ](../mapper-images/tool-edit-line.png) Edit lines {#tool_edit_line}
 L
@@ -126,6 +128,8 @@ Using this tool, objects can be selected like with the [edit objects tool](#tool
 If only a few objects are selected, line segments of these objects can be edited by clicking them and dragging the mouse. For straight lines, the angle constraint will be active automatically. This makes it easy to edit e.g. rectangular houses while ensuring that they stay rectangular. To toggle the angle constraint, hold Ctrl.
 
 To switch a line segment between curved and straight, hold Ctrl while clicking the segment.
+
+The arrow keys nudge the selected objects as with the [edit objects tool](#tool_edit_point).
 
 
 #### ![ ](../mapper-images/draw-point.png) Set point objects {#tool_draw_point}

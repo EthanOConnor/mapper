@@ -21,6 +21,7 @@
 #ifndef OPENORIENTEERING_EDIT_TOOL_H
 #define OPENORIENTEERING_EDIT_TOOL_H
 
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -39,6 +40,7 @@
 #include "tools/tool_base.h"
 
 class QAction;
+class QKeyEvent;
 class QPointF;
 class QRectF;
 
@@ -107,6 +109,25 @@ protected:
 	 * Deletes all selected objects and updates the status text.
 	 */
 	void deleteSelectedObjects();
+
+	/**
+	 * Moves the selected objects in response to an arrow key.
+	 *
+	 * Nudging applies only to existing objects at rest: the map must be
+	 * editable, the selection non-empty, and no drag or other editing
+	 * operation may be in progress. An arrow key moves the selection by one
+	 * screen pixel at the current zoom and rotation, Shift+arrow by ten.
+	 * Arrow keys with Ctrl, Alt or Meta are left alone so that they still
+	 * move the map.
+	 *
+	 * One key press creates one undo step; keyboard auto-repeat extends
+	 * that step as long as the key, the selection and the undo history stay
+	 * unchanged.
+	 *
+	 * @return True if the key was consumed. False lets the map widget handle
+	 *         the key, which moves the map.
+	 */
+	bool nudgeSelection(const QKeyEvent* event);
 	
 	/**
 	 * Creates a replace object undo step for the given object.
@@ -148,6 +169,13 @@ protected:
 	 * An utility implementing object selection logic.
 	 */
 	QScopedPointer<ObjectSelector> object_selector;
+
+private:
+	// State for merging keyboard auto-repeat into the first nudge's undo step.
+	// The pointers are only compared, never dereferenced.
+	std::set<Object*> nudge_selection;
+	int nudge_key = 0;
+	int nudge_undo_steps = -1;
 
 public slots:
 	/**

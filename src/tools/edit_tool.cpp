@@ -24,11 +24,13 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <unordered_set>
 
 #include <QtGlobal>
 #include <QtMath>
 #include <QCursor>
+#include <QKeyEvent>
 #include <QPainterPath>
 #include <QPen>
 #include <QPixmap>
@@ -43,6 +45,7 @@
 #include "tools/object_selector.h"
 #include "tools/tool_helpers.h"
 #include "undo/object_undo.h"
+#include "undo/undo_manager.h"
 #include "util/util.h"
 
 
@@ -66,6 +69,96 @@ void EditTool::deleteSelectedObjects()
 {
 	map()->deleteSelectedObjects();
 	updateStatusText();
+}
+
+
+bool EditTool::nudgeSelection(const QKeyEvent* event)
+{
+	int direction_x = 0;
+	int direction_y = 0;
+	switch (event->key())
+	{
+	case Qt::Key_Left:
+		direction_x = -1;
+		break;
+	case Qt::Key_Right:
+		direction_x = 1;
+		break;
+	case Qt::Key_Up:
+		direction_y = -1;
+		break;
+	case Qt::Key_Down:
+		direction_y = 1;
+		break;
+	default:
+		return false;
+	}
+	
+	// Keypad arrows carry KeypadModifier; they behave like the main arrows.
+	const auto modifiers = event->modifiers() & ~Qt::KeyboardModifiers(Qt::KeypadModifier);
+	
+	// Only existing objects at rest are nudged. While a drag, a box selection
+	// or any other editing operation is in progress, the arrows keep moving
+	// the map, as they always have, so the operation can continue off-screen.
+	auto* widget = cur_map_widget ? cur_map_widget : editor->getMainWidget();
+	if ((modifiers & ~Qt::KeyboardModifiers(Qt::ShiftModifier)) != Qt::NoModifier
+	    || editor->isReadOnly()
+	    || editingInProgress()
+	    || isDragging()
+	    || !widget
+	    || map()->selectedObjects().empty())
+	{
+		nudge_key = 0;
+		return false;
+	}
+	
+	const auto pixels = modifiers.testFlag(Qt::ShiftModifier) ? 10 : 1;
+	const auto start = widget->viewportToMapF(QPointF{});
+	const auto end = widget->viewportToMapF(QPointF{qreal(direction_x * pixels), qreal(direction_y * pixels)});
+	const auto exact_dx = 1000.0 * (end.x() - start.x());
+	const auto exact_dy = 1000.0 * (end.y() - start.y());
+	auto dx = qRound64(exact_dx);
+	auto dy = qRound64(exact_dy);
+	
+	// At the highest zoom levels, one viewport pixel can be smaller than the
+	// 0.001 mm coordinate quantum. Pick the closest directional quantum so an
+	// arrow press never silently does nothing.
+	if (dx == 0 && dy == 0)
+	{
+		if (qAbs(exact_dx) >= qAbs(exact_dy))
+			dx = exact_dx < 0 ? -1 : 1;
+		else
+			dy = exact_dy < 0 ? -1 : 1;
+	}
+	
+	MapCoord offset;
+	try
+	{
+		offset = MapCoord::fromNative64(dx, dy);
+	}
+	catch (const std::range_error&)
+	{
+		nudge_key = 0;
+		return true;
+	}
+	
+	auto& undo_manager = map()->undoManager();
+	const auto continues_previous = event->isAutoRepeat()
+	                                && event->key() == nudge_key
+	                                && map()->selectedObjects() == nudge_selection
+	                                && undo_manager.undoStepCount() == nudge_undo_steps;
+	if (map()->moveSelectedObjects(offset, !continues_previous))
+	{
+		nudge_key = event->key();
+		nudge_selection = map()->selectedObjects();
+		nudge_undo_steps = undo_manager.undoStepCount();
+		objectSelectionChangedImpl();
+	}
+	else
+	{
+		nudge_key = 0;
+	}
+	return true;
 }
 
 

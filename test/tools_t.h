@@ -41,6 +41,10 @@ private slots:
 	void arrowKeysNudgeSelection();
 	void arrowKeyAutoRepeatIsSingleUndoStep();
 	void arrowKeysPanWithoutSelection();
+	void arrowKeysPanWithModifiers();
+	void arrowKeysPanInDrawingTools();
+	void arrowKeysPanWhileEditingInProgress();
+	void arrowKeysNeverEditReadOnlyMaps();
 	void panToolRecoversFromLostRelease();
 	void panDefersTemplateSceneIntegration();
 	void wheelDefersTemplateSceneIntegrationUntilIdle();

@@ -339,6 +339,12 @@ void EditLineTool::dragCanceled()
 
 bool EditLineTool::keyPress(QKeyEvent* event)
 {
+	if (nudgeSelection(event))
+	{
+		updateStatusText();
+		return true;
+	}
+	
 	switch(event->key())
 	{
 	case EditTool::DeleteObjectKey:

@@ -415,6 +415,12 @@ bool EditPointTool::keyPress(QKeyEvent* event)
 		return true;
 	}
 	
+	if (!text_editor && nudgeSelection(event))
+	{
+		updateStatusText();
+		return true;
+	}
+	
 	switch(event->key())
 	{
 	case EditTool::DeleteObjectKey:

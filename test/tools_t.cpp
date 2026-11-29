@@ -64,6 +64,7 @@
 #include "gui/map/map_widget.h"
 #include "gui/widgets/symbol_widget.h"
 #include "templates/template_image.h"
+#include "tools/draw_path_tool.h"
 #include "tools/edit_point_tool.h"
 #include "tools/edit_tool.h"
 #include "tools/pan_tool.h"
@@ -526,6 +527,7 @@ void ToolsTest::arrowKeyAutoRepeatIsSingleUndoStep()
 	TestMap map;
 	TestMapEditor editor(map.map);
 	map.map->addObjectToSelection(map.line_object, true);
+	editor.editor->setTool(new EditPointTool(editor.editor, nullptr));
 
 	const auto original_coord = map.line_object->getCoordinate(0);
 	const auto viewport_before = editor.map_widget->mapToViewport(original_coord);
@@ -549,6 +551,17 @@ void ToolsTest::arrowKeyAutoRepeatIsSingleUndoStep()
 	QVERIFY(map.map->undoManager().undo());
 	QCOMPARE(map.map->getCurrentPart()->getObject(0)->getRawCoordinateVector()[0], original_coord);
 	QVERIFY(map.map->undoManager().redo());
+
+	// An undo while the key is held ends the merged step: the next repeat
+	// starts a new one instead of extending a step that no longer exists.
+	QKeyEvent second_press(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+	QVERIFY(editor.map_widget->keyPressEventFilter(&second_press));
+	QCOMPARE(map.map->undoManager().undoStepCount(), undo_count + 2);
+	QVERIFY(map.map->undoManager().undo());
+	QKeyEvent repeat_after_undo(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier, QString{}, true, 1);
+	QVERIFY(editor.map_widget->keyPressEventFilter(&repeat_after_undo));
+	QCOMPARE(map.map->undoManager().undoStepCount(), undo_count + 2);
+	editor.editor->setTool(nullptr);
 }
 
 
@@ -566,6 +579,133 @@ void ToolsTest::arrowKeysPanWithoutSelection()
 	QCOMPARE(map.line_object->getCoordinate(0), object_coord);
 	QVERIFY(editor.map_widget->getMapView()->center() != center);
 }
+
+namespace {
+
+/// Presses an arrow key and reports whether the map moved and whether the
+/// line object moved, compared with the state before the press.
+struct ArrowOutcome
+{
+	bool map_moved;
+	bool object_moved;
+};
+
+ArrowOutcome pressArrow(TestMap& map, TestMapEditor& editor, Qt::KeyboardModifiers modifiers = Qt::NoModifier)
+{
+	const auto object_coord = map.line_object->getCoordinate(0);
+	const auto center = editor.map_widget->getMapView()->center();
+	QKeyEvent press(QEvent::KeyPress, Qt::Key_Right, modifiers);
+	editor.map_widget->keyPressEventFilter(&press);
+	QKeyEvent release(QEvent::KeyRelease, Qt::Key_Right, modifiers);
+	editor.map_widget->keyReleaseEventFilter(&release);
+	return { editor.map_widget->getMapView()->center() != center,
+	         map.line_object->getCoordinate(0) != object_coord };
+}
+
+}  // namespace
+
+
+void ToolsTest::arrowKeysPanWithModifiers()
+{
+	TestMap map;
+	TestMapEditor editor(map.map);
+	map.map->addObjectToSelection(map.line_object, true);
+	editor.editor->setTool(new EditPointTool(editor.editor, nullptr));
+
+	// Ctrl (Cmd on macOS) or Alt with an arrow moves the map even with a selection.
+	for (auto modifier : { Qt::ControlModifier, Qt::AltModifier })
+	{
+		const auto outcome = pressArrow(map, editor, modifier);
+		QVERIFY(outcome.map_moved);
+		QVERIFY(!outcome.object_moved);
+	}
+
+	// Keypad arrows nudge like the main arrow keys.
+	const auto keypad = pressArrow(map, editor, Qt::KeypadModifier);
+	QVERIFY(!keypad.map_moved);
+	QVERIFY(keypad.object_moved);
+	editor.editor->setTool(nullptr);
+}
+
+
+void ToolsTest::arrowKeysPanInDrawingTools()
+{
+	TestMap map;
+	TestMapEditor editor(map.map);
+	auto* symbol_widget = editor.window->findChild<SymbolWidget*>();
+	QVERIFY(symbol_widget);
+	symbol_widget->selectSingleSymbol(map.line_symbol);
+	editor.editor->setTool(new DrawPathTool(editor.editor, nullptr, false, true));
+	QCOMPARE(editor.editor->getTool()->toolType(), MapEditorTool::DrawPath);
+
+	// Drawing tools leave the object just drawn selected. Between strokes the
+	// arrows must keep moving the map, not that object.
+	map.map->addObjectToSelection(map.line_object, true);
+	auto outcome = pressArrow(map, editor);
+	QVERIFY(outcome.map_moved);
+	QVERIFY(!outcome.object_moved);
+
+	// While a path is being drawn, the arrows move the map so drawing can
+	// continue beyond the visible area. Neither the unfinished path nor the
+	// selected existing object moves.
+	editor.simulateClick(QPoint{20, 20});
+	QCOMPARE(editor.editor->getTool()->toolType(), MapEditorTool::DrawPath);
+	QVERIFY(editor.editor->getTool()->editingInProgress());
+	outcome = pressArrow(map, editor);
+	QVERIFY(outcome.map_moved);
+	QVERIFY(!outcome.object_moved);
+	editor.editor->setTool(nullptr);
+}
+
+
+void ToolsTest::arrowKeysPanWhileEditingInProgress()
+{
+	TestMap map;
+	TestMapEditor editor(map.map);
+	map.map->addObjectToSelection(map.line_object, true);
+	auto* tool = new EditPointTool(editor.editor, nullptr);
+	editor.editor->setTool(tool);
+
+	// Start dragging the selected line's first node and keep the button down.
+	const auto node = editor.map_widget->mapToViewport(map.line_object->getCoordinate(0)).toPoint();
+	QTest::mousePress(editor.map_widget, Qt::LeftButton, {}, node);
+	const auto moved = node + QPoint{30, 30};
+	QMouseEvent move(QEvent::MouseMove, moved, editor.map_widget->mapToGlobal(moved), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+	QApplication::sendEvent(editor.map_widget, &move);
+	QVERIFY(tool->editingInProgress());
+
+	const auto undo_count = map.map->undoManager().undoStepCount();
+	const auto center = editor.map_widget->getMapView()->center();
+	QKeyEvent arrow(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+	QVERIFY(editor.map_widget->keyPressEventFilter(&arrow));
+	QVERIFY(editor.map_widget->getMapView()->center() != center);
+	QCOMPARE(map.map->undoManager().undoStepCount(), undo_count);
+
+	QTest::mouseRelease(editor.map_widget, Qt::LeftButton, {}, moved);
+	editor.editor->setTool(nullptr);
+}
+
+
+void ToolsTest::arrowKeysNeverEditReadOnlyMaps()
+{
+	TestMap map;
+	TestMapEditor editor(map.map);
+	editor.editor->setTool(new EditPointTool(editor.editor, nullptr));
+	editor.editor->setReadOnly(true);
+
+	// Select All is allowed on a read-only map; the arrows must still only pan.
+	map.map->addObjectToSelection(map.line_object, true);
+	map.map->setHasUnsavedChanges(false);
+	const auto undo_count = map.map->undoManager().undoStepCount();
+	const auto outcome = pressArrow(map, editor);
+	QVERIFY(outcome.map_moved);
+	QVERIFY(!outcome.object_moved);
+	QCOMPARE(map.map->undoManager().undoStepCount(), undo_count);
+	QVERIFY(!map.map->hasUnsavedChanges());
+	editor.editor->setReadOnly(false);
+	editor.editor->setTool(nullptr);
+}
+
 
 void ToolsTest::panToolRecoversFromLostRelease()
 {
