@@ -18,7 +18,8 @@
 
 set -uo pipefail
 action=$1 dir=${2/#\~/$HOME}
-export PATH=$HOME/.local/bin:$HOME/.cargo/bin:$PATH
+# Non-interactive SSH sessions lack the usual tool paths (Homebrew on macOS).
+export PATH=$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:$PATH
 
 case "$action" in
 init)
