@@ -222,7 +222,6 @@ pub struct SceneBuilder {
     scenes: Vec<SubScene>,
     scene: Scene,
     load: LoadTally,
-    group_depth: usize,
     scale_hint: f64,
     revision: u64,
     command_count: u64,
@@ -526,7 +525,9 @@ impl SceneBuilder {
     /// top-level draws: an open clip or blend group must stay within one
     /// sub-scene.
     fn split_before_append(&mut self) {
-        if self.group_depth != 0 {
+        // Vello counts every open clip and blend layer (push_layer and
+        // push_clip_layer both encode a begin-clip).
+        if self.scene.encoding().n_open_clips != 0 {
             return;
         }
         let seal = u64::from(self.scene.encoding().n_path_segments) >= batch_segment_budget() || {
@@ -547,7 +548,6 @@ fn begin_scene(revision: u64, world_bounds: ffi::Rect, scale_hint: f64) -> Box<S
         scenes: Vec::new(),
         scene: Scene::new(),
         load: LoadTally::default(),
-        group_depth: 0,
         scale_hint: if scale_hint.is_finite() && scale_hint > 0.0 {
             scale_hint
         } else {
@@ -579,7 +579,6 @@ fn scene_pop_transform(scene: &mut SceneBuilder) {
 fn scene_push_clip(scene: &mut SceneBuilder, rule: u8, elements: &[ffi::PathElement]) {
     scene.command_count += 1;
     scene.split_before_append();
-    scene.group_depth += 1;
     if let Some(path) = path(elements) {
         let measure = measure_path(elements, scene.measure_scale());
         scene.load.add(LoadTally {
@@ -600,14 +599,12 @@ fn scene_push_clip(scene: &mut SceneBuilder, rule: u8, elements: &[ffi::PathElem
 
 fn scene_pop_clip(scene: &mut SceneBuilder) {
     scene.command_count += 1;
-    scene.group_depth = scene.group_depth.saturating_sub(1);
     scene.scene.pop_layer();
 }
 
 fn scene_push_layer(scene: &mut SceneBuilder, opacity: f64, blend: u8) {
     scene.command_count += 1;
     scene.split_before_append();
-    scene.group_depth += 1;
     scene.load.add(LoadTally {
         lines: 4.0,
         ..LoadTally::default()
@@ -624,7 +621,6 @@ fn scene_push_layer(scene: &mut SceneBuilder, opacity: f64, blend: u8) {
 
 fn scene_pop_layer(scene: &mut SceneBuilder) {
     scene.command_count += 1;
-    scene.group_depth = scene.group_depth.saturating_sub(1);
     scene.scene.pop_layer();
 }
 
