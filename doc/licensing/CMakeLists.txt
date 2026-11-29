@@ -78,6 +78,21 @@ if(TARGET kdsingleapplication)
 	)
 endif()
 
+if(WIN32 AND Mapper_WINDOWS_DXC_DIR)
+	mapper_add_dependency_notice(
+		directx-shader-compiler
+		"DirectX Shader Compiler (dxcompiler.dll)"
+		"${Mapper_WINDOWS_DXC_DIR}/LICENSE-LLVM.txt"
+		LICENSE-LLVM.txt
+	)
+	mapper_add_dependency_notice(
+		directx-shader-compiler
+		"DirectX Shader Compiler (dxil.dll)"
+		"${Mapper_WINDOWS_DXC_DIR}/LICENSE-MS.txt"
+		LICENSE-MS.txt
+	)
+endif()
+
 if(TARGET cove)
 	mapper_add_dependency_notice(
 		potrace

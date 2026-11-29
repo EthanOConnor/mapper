@@ -216,8 +216,22 @@ jobs:
         if: runner.os == 'Windows'
         run: .vcpkg\bootstrap-vcpkg.bat -disableMetrics
 
+      - name: Fetch pinned DirectX Shader Compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # One DXC release serves both the DX12 GPU tests and the package, so
+          # the shipped shader compiler is the one CI exercises.
+          $dxc = Join-Path $env:RUNNER_TEMP 'mapper-dxc'
+          New-Item -ItemType Directory -Force $dxc | Out-Null
+          curl.exe -L --retry 5 https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2609/dxc_2026_09_29.zip -o (Join-Path $dxc 'dxc.zip')
+          $actual = (Get-FileHash -Algorithm SHA256 (Join-Path $dxc 'dxc.zip')).Hash.ToLowerInvariant()
+          if ($actual -ne 'ad31b1fc8443175d204f77a611fdb3ef2ec42759bdc2f1167368de24a4a7e7f1') { throw "SHA-256 mismatch for DXC: $actual" }
+          Expand-Archive (Join-Path $dxc 'dxc.zip') -DestinationPath (Join-Path $dxc 'release')
+          "MAPPER_DXC_DIR=$((Join-Path $dxc 'release') -replace '\\','/')" | Out-File -Append $env:GITHUB_ENV
+
       - name: Configure
-        run: cmake --preset ${{ matrix.preset }}
+        run: cmake --preset ${{ matrix.preset }} ${{ runner.os == 'Windows' && format('-DMapper_WINDOWS_DXC_DIR={0}', env.MAPPER_DXC_DIR) || '' }}
 
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
@@ -244,9 +258,6 @@ jobs:
           Assert-Sha256 (Join-Path $runtime 'agility.zip') '0e9bcf32aac9a79343ede9b21e4864950ee54577e3d8e19bfcdf002bb4e9bfd6'
           tar.exe -xf (Join-Path $runtime 'agility.zip') -C $runtime build/native/bin/x64
 
-          curl.exe -L --retry 5 https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2607/dxc_2026_07_29.zip -o (Join-Path $runtime 'dxc.zip')
-          Assert-Sha256 (Join-Path $runtime 'dxc.zip') 'a1dfb116ba3eeae6a1582291b53a8e7bf65ad760676bd3194685c8f7367cd241'
-          Expand-Archive (Join-Path $runtime 'dxc.zip') -DestinationPath (Join-Path $runtime 'dxc')
 
           "WGPU_BACKEND=dx12" | Out-File -Append $env:GITHUB_ENV
           "WGPU_ADAPTER_NAME=Microsoft Basic Render Driver" | Out-File -Append $env:GITHUB_ENV
@@ -254,7 +265,7 @@ jobs:
           "WGPU_DX12_AGILITY_SDK_PATH=$(Join-Path $runtime 'build/native/bin/x64')" | Out-File -Append $env:GITHUB_ENV
           "WGPU_DX12_AGILITY_SDK_VERSION=619" | Out-File -Append $env:GITHUB_ENV
           "WGPU_DX12_AGILITY_SDK_REQUIRE=1" | Out-File -Append $env:GITHUB_ENV
-          Join-Path $runtime 'dxc/bin/x64' | Out-File -Append $env:GITHUB_PATH
+          Join-Path $env:MAPPER_DXC_DIR 'bin/x64' | Out-File -Append $env:GITHUB_PATH
 
       - name: Test
         if: runner.os != 'Linux'
@@ -440,6 +451,8 @@ jobs:
           foreach ($required in @(
             $exe,
             (Join-Path $packageRoot 'Qt6Core.dll'),
+            (Join-Path $packageRoot 'dxcompiler.dll'),
+            (Join-Path $packageRoot 'dxil.dll'),
             (Join-Path $packageRoot 'qt.conf'),
             (Join-Path $packageRoot 'plugins/platforms/qwindows.dll'),
             (Join-Path $packageRoot 'proj/proj.db'),

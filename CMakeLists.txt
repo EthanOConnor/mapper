@@ -65,6 +65,8 @@ option(Mapper_DEBUG_TRANSLATIONS "Debug missing translations" OFF)
 option(Mapper_USE_GDAL "Enable GDAL raster and vector format support" ON)
 option(Mapper_WITH_COVE "Build contour line vectorization" ON)
 option(Mapper_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+set(Mapper_WINDOWS_DXC_DIR "" CACHE PATH
+	"Windows packages: a DirectX Shader Compiler release directory (with bin/x64/dxcompiler.dll and dxil.dll) to ship instead of the build host's Windows SDK copy")
 
 if(ANDROID OR IOS)
 	set(Mapper_MOBILE ON)
