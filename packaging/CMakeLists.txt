@@ -19,15 +19,7 @@ if(ANDROID OR IOS)
 endif()
 
 if(APPLE)
-	set_target_properties(Mapper PROPERTIES
-		MACOSX_BUNDLE_BUNDLE_NAME "Mapper"
-		MACOSX_BUNDLE_BUNDLE_VERSION "${Mapper_VERSION}"
-		MACOSX_BUNDLE_COPYRIGHT "${Mapper_COPYRIGHT}"
-		MACOSX_BUNDLE_GUI_IDENTIFIER "org.openorienteering.mapper"
-		MACOSX_BUNDLE_ICON_FILE "Mapper.icns"
-		MACOSX_BUNDLE_INFO_STRING "OpenOrienteering Mapper ${Mapper_VERSION_DISPLAY}"
-		MACOSX_BUNDLE_SHORT_VERSION_STRING "${Mapper_VERSION}"
-	)
+	# Bundle properties live with the target in src/CMakeLists.txt.
 	install(
 		FILES "${PROJECT_SOURCE_DIR}/images/mapper-icon/Mapper.icns"
 		DESTINATION "${MAPPER_DATA_DESTINATION}"
@@ -76,9 +68,26 @@ if(UNIX AND NOT APPLE)
 	endforeach()
 endif()
 
+set(mapper_deploy_tool_options)
+if(WIN32 AND Mapper_WINDOWS_DXC_DIR)
+	# wgpu's DX12 backend compiles shaders with whichever dxcompiler.dll it can
+	# load, falling back to the unmaintained FXC. windeployqt would otherwise
+	# copy the build host's Windows SDK DXC, an unpinned and untested version.
+	# Ship the DXC release that CI tests instead.
+	set(mapper_dxc_bin "${Mapper_WINDOWS_DXC_DIR}/bin/x64")
+	foreach(mapper_dxc_file IN ITEMS dxcompiler.dll dxil.dll)
+		if(NOT EXISTS "${mapper_dxc_bin}/${mapper_dxc_file}")
+			message(FATAL_ERROR "Mapper_WINDOWS_DXC_DIR lacks bin/x64/${mapper_dxc_file}")
+		endif()
+		install(FILES "${mapper_dxc_bin}/${mapper_dxc_file}"
+			DESTINATION "${MAPPER_RUNTIME_DESTINATION}")
+	endforeach()
+	list(APPEND mapper_deploy_tool_options --no-system-dxc-compiler)
+endif()
 qt_generate_deploy_app_script(
 	TARGET Mapper
 	OUTPUT_SCRIPT mapper_deploy_script
+	DEPLOY_TOOL_OPTIONS ${mapper_deploy_tool_options}
 )
 install(SCRIPT "${mapper_deploy_script}")
 if(APPLE)

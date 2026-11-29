@@ -419,6 +419,14 @@ bool MapHubOperationStore::open(const QString &workspace_id, QString *error) {
       " stream_sequence INTEGER PRIMARY KEY,canonical_json BLOB NOT NULL,"
       " payload_sha256 TEXT NOT NULL,stream_hash TEXT NOT NULL,"
       " committed_at TEXT);"
+      // Serves projectedSuccessor() and the part-children check, which
+      // otherwise scan every entity per operation. Created on every open, so
+      // stores from earlier Mappers gain it in place. It deliberately leaves
+      // user_version at 2: open() refuses newer versions, and an index is
+      // invisible to older readers, so a bump would only lock earlier
+      // Mappers out of their pending edits.
+      "CREATE INDEX IF NOT EXISTS entities_live_order"
+      " ON entities(kind,parent_id,after_id) WHERE tombstone=0;"
       "PRAGMA user_version=2;";
   if (!exec(database.get(), schema, error)) {
     close();

@@ -36,9 +36,7 @@
 #include <QXmlStreamWriter>
 
 #include <geodesic.h>
-#ifndef ACCEPT_USE_OF_DEPRECATED_PROJ_API_H
 #  include <proj.h>
-#endif
 
 #ifdef MAPPER_TEST_GDAL
 #  include <gdal.h>
@@ -125,11 +123,9 @@ void GeoreferencingTest::initTestCase()
 {
 	XMLFileFormat::active_version = 6;
 	
-#ifndef ACCEPT_USE_OF_DEPRECATED_PROJ_API_H
 	auto info = proj_info();
 	QVERIFY(info.major == PROJ_VERSION_MAJOR);
 	QVERIFY(info.minor == PROJ_VERSION_MINOR);
-#endif
 	
 #ifdef MAPPER_TEST_GDAL
 	QVERIFY(GDALCheckVersion(GDAL_VERSION_MAJOR, GDAL_VERSION_MINOR, "GeoreferencingTest") == TRUE);
@@ -356,12 +352,7 @@ void GeoreferencingTest::testCRS()
 	QFETCH(QString, spec);
 	QFETCH(bool, is_geographic);
 	
-#ifdef ACCEPT_USE_OF_DEPRECATED_PROJ_API_H
-	if (qstrcmp(QTest::currentDataTag(), "WGS 84 (G730)") == 0)
-		QSKIP("WGS 84 (G730) requires up-to-date EPSG info");
-#endif
 	
-#ifndef ACCEPT_USE_OF_DEPRECATED_PROJ_API_H
 	// Test with IDs
 	{
 		auto t = ProjTransform::crs(id);
@@ -374,7 +365,6 @@ void GeoreferencingTest::testCRS()
 		QVERIFY2(success, error_text.constData());
 		QCOMPARE(georef.isGeographic(), is_geographic);
 	}
-#endif
 	
 	// Test with specs.
 	{
@@ -530,7 +520,6 @@ void GeoreferencingTest::testProjection()
 
 
 
-#ifndef ACCEPT_USE_OF_DEPRECATED_PROJ_API_H
 
 namespace {
 	bool finder_called;
@@ -556,9 +545,12 @@ void GeoreferencingTest::testProjContextSetFileFinder()
 	Georeferencing fake_georef;
 	fake_georef.setProjectedCRS(QStringLiteral("Fake CRS"), QStringLiteral("+init=fake_crs:123"));
 	QVERIFY(finder_called);
+	
+	// Restore the default lookup: the fake finder must not answer the grid
+	// and resource lookups of later tests on the shared default context.
+	proj_context_set_file_finder(nullptr, nullptr, nullptr);
 }
 
-#endif
 
 
 void GeoreferencingTest::testUTMZoneCalculation_data()
@@ -587,9 +579,6 @@ void GeoreferencingTest::testUTMZoneCalculation_data()
 
 void GeoreferencingTest::testGeographicFrame()
 {
-#ifdef ACCEPT_USE_OF_DEPRECATED_PROJ_API_H
-	QSKIP("Geographic frames are not supported with the deprecated PROJ API");
-#else
 	// NAD83(2011) / Washington North (meters), as produced by the EPSG CRS template.
 	auto const epsg_id = QStringLiteral("EPSG");
 	auto const wa_north_spec = QStringLiteral("+init=epsg:6596");
@@ -673,7 +662,6 @@ void GeoreferencingTest::testGeographicFrame()
 	auto const loaded_projected = loaded_georef.toProjectedCoords(test_point, &ok);
 	QVERIFY(ok);
 	QVERIFY(QLineF(loaded_projected, itrf_projected).length() < 0.001);
-#endif  // !ACCEPT_USE_OF_DEPRECATED_PROJ_API_H
 }
 
 void GeoreferencingTest::testUTMZoneCalculation()

@@ -26,6 +26,7 @@ private slots:
 	void selectionHandleGlyphsSurviveHighDpi();
 	void mapCorpusMatchesReference();
 	void nativeSurfaceLifecyclePresentsCurrentFrame();
+	void nativeSurfacePresentsConsecutiveFrames();
 	void gpuFaultsRecoverWithoutAborting();
 };
 

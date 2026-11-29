@@ -2,7 +2,7 @@
 name = "mapper-vello"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.95"
 publish = false
 license = "GPL-3.0-or-later"
 
@@ -14,4 +14,7 @@ cxx = "1.0.199"
 flume = { version = "0.12.0", default-features = false, features = ["select"] }
 pollster = "1.0.1"
 raw-window-handle = "0.6.2"
-vello = "0.9.0"
+# Only the backends Mapper selects per platform (Metal, DX12, Vulkan): vello's
+# default features would also build wgpu's GLES and WebGPU backends.
+vello = { version = "0.12.0", default-features = false, features = ["wgpu"] }
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "metal", "vulkan"] }

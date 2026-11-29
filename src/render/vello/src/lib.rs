@@ -189,6 +189,11 @@ mod ffi {
     }
 }
 
+/// Upper bound for one offscreen render's GPU work. wgpu 29's Metal backend
+/// never completed a wait on a faulted command buffer (wgpu#9328, fixed in
+/// 30), so an unbounded wait could hang; this limit is generous for exports.
+const OFFSCREEN_GPU_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 const SURFACE_UNAVAILABLE: u8 = 0;
 const SURFACE_EXPOSED: u8 = 2;
 
@@ -217,7 +222,6 @@ pub struct SceneBuilder {
     scenes: Vec<SubScene>,
     scene: Scene,
     load: LoadTally,
-    group_depth: usize,
     scale_hint: f64,
     revision: u64,
     command_count: u64,
@@ -358,13 +362,11 @@ fn stroke(value: ffi::Stroke) -> Option<Stroke> {
     Some(stroke)
 }
 
-/// The largest per-axis scale factor of an affine map, as an upper bound on
-/// how much it stretches lengths.
+/// Upper bound on how much an affine map stretches lengths: the spectral
+/// norm of its linear part (exact for shear and non-uniform scale, unlike
+/// the largest row norm).
 fn affine_scale(transform: Affine) -> f64 {
-    let [m11, m12, m21, m22, ..] = transform.as_coeffs();
-    let x = f64::hypot(m11, m12);
-    let y = f64::hypot(m21, m22);
-    let scale = x.max(y);
+    let scale = transform.spectral_norm();
     if scale.is_finite() && scale > 0.0 {
         scale
     } else {
@@ -523,7 +525,9 @@ impl SceneBuilder {
     /// top-level draws: an open clip or blend group must stay within one
     /// sub-scene.
     fn split_before_append(&mut self) {
-        if self.group_depth != 0 {
+        // Vello counts every open clip and blend layer (push_layer and
+        // push_clip_layer both encode a begin-clip).
+        if self.scene.encoding().n_open_clips != 0 {
             return;
         }
         let seal = u64::from(self.scene.encoding().n_path_segments) >= batch_segment_budget() || {
@@ -544,7 +548,6 @@ fn begin_scene(revision: u64, world_bounds: ffi::Rect, scale_hint: f64) -> Box<S
         scenes: Vec::new(),
         scene: Scene::new(),
         load: LoadTally::default(),
-        group_depth: 0,
         scale_hint: if scale_hint.is_finite() && scale_hint > 0.0 {
             scale_hint
         } else {
@@ -576,7 +579,6 @@ fn scene_pop_transform(scene: &mut SceneBuilder) {
 fn scene_push_clip(scene: &mut SceneBuilder, rule: u8, elements: &[ffi::PathElement]) {
     scene.command_count += 1;
     scene.split_before_append();
-    scene.group_depth += 1;
     if let Some(path) = path(elements) {
         let measure = measure_path(elements, scene.measure_scale());
         scene.load.add(LoadTally {
@@ -597,14 +599,12 @@ fn scene_push_clip(scene: &mut SceneBuilder, rule: u8, elements: &[ffi::PathElem
 
 fn scene_pop_clip(scene: &mut SceneBuilder) {
     scene.command_count += 1;
-    scene.group_depth = scene.group_depth.saturating_sub(1);
     scene.scene.pop_layer();
 }
 
 fn scene_push_layer(scene: &mut SceneBuilder, opacity: f64, blend: u8) {
     scene.command_count += 1;
     scene.split_before_append();
-    scene.group_depth += 1;
     scene.load.add(LoadTally {
         lines: 4.0,
         ..LoadTally::default()
@@ -621,7 +621,6 @@ fn scene_push_layer(scene: &mut SceneBuilder, opacity: f64, blend: u8) {
 
 fn scene_pop_layer(scene: &mut SceneBuilder) {
     scene.command_count += 1;
-    scene.group_depth = scene.group_depth.saturating_sub(1);
     scene.scene.pop_layer();
 }
 
@@ -1071,7 +1070,7 @@ fn configure_surface(
     config: &wgpu::SurfaceConfiguration,
 ) -> bool {
     if INJECTED_CONFIGURE_FAILURES
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
             count.checked_sub(1)
         })
         .is_ok()
@@ -1085,7 +1084,7 @@ fn configure_surface(
 
 fn take_injected_failure() -> bool {
     INJECTED_FRAME_FAILURES
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
             count.checked_sub(1)
         })
         .is_ok()
@@ -1490,6 +1489,7 @@ async fn request_adapter<'a>(
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
             compatible_surface,
+            apply_limit_buckets: false,
         })
         .await
 }
@@ -2152,7 +2152,7 @@ fn render_frame(target: &mut SurfaceTarget, frame: &FrameBuilder) -> Result<(), 
         height,
     };
     render_steps(&mut ctx, frame.header.background, &steps).map_err(|_| FRAME_ERROR)?;
-    output.present();
+    target.queue.present(output);
     Ok(())
 }
 
@@ -2279,15 +2279,21 @@ fn render_offscreen(target: &mut OffscreenTarget, frame: &FrameBuilder) -> Resul
     slice.map_async(wgpu::MapMode::Read, move |result| {
         let _ = mapped_tx.send(result);
     });
+    // Bounded: a faulted command buffer must not hang an export forever.
     target
         .device
-        .poll(wgpu::PollType::wait_indefinitely())
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(OFFSCREEN_GPU_TIMEOUT),
+        })
         .map_err(|error| format!("offscreen GPU wait failed: {error}"))?;
     mapped_rx
         .recv()
         .map_err(|_| "offscreen readback callback disconnected".to_owned())?
         .map_err(|error| format!("offscreen readback mapping failed: {error}"))?;
-    let mapped = slice.get_mapped_range();
+    let mapped = slice
+        .get_mapped_range()
+        .map_err(|error| format!("offscreen readback range failed: {error}"))?;
     let output_size = usize::try_from(resources.unpadded_bytes_per_row)
         .ok()
         .and_then(|row| row.checked_mul(height as usize))
@@ -2345,7 +2351,7 @@ fn apply_surface_state(
         return;
     };
     let injected_failure = INJECTED_TARGET_FAILURES
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
             count.checked_sub(1)
         })
         .is_ok();

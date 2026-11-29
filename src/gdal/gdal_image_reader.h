@@ -103,8 +103,6 @@ public:
 	 */
 	TemplateImage::GeoreferencingOption readGeoTransform();
 	
-	static QString toProjSpec(const QByteArray& gdal_spec);
-	
 	
 	// Translation
 	

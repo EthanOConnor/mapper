@@ -158,7 +158,7 @@
       "displayName": "macOS development with managed dependencies",
       "inherits": "dev-vcpkg",
       "cacheVariables": {
-        "VCPKG_TARGET_TRIPLET": "arm64-osx"
+        "VCPKG_TARGET_TRIPLET": "arm64-osx-release"
       }
     },
     {
@@ -297,6 +297,62 @@
       "configurePreset": "ci-windows",
       "configuration": "Release",
       "output": { "outputOnFailure": true }
+    }
+  ],
+  "workflowPresets": [
+    {
+      "name": "check-macos",
+      "displayName": "Local check: configure, build and test (dev-macos)",
+      "steps": [
+        { "type": "configure", "name": "dev-macos" },
+        { "type": "build", "name": "dev-macos" },
+        { "type": "test", "name": "dev-macos" }
+      ]
+    },
+    {
+      "name": "check-linux",
+      "displayName": "Local check: configure, build and test (dev-linux)",
+      "steps": [
+        { "type": "configure", "name": "dev-linux" },
+        { "type": "build", "name": "dev-linux" },
+        { "type": "test", "name": "dev-linux" }
+      ]
+    },
+    {
+      "name": "check-windows",
+      "displayName": "Local check: configure, build and test (dev-windows)",
+      "steps": [
+        { "type": "configure", "name": "dev-windows" },
+        { "type": "build", "name": "dev-windows" },
+        { "type": "test", "name": "dev-windows" }
+      ]
+    },
+    {
+      "name": "check-macos-vcpkg",
+      "displayName": "Local check: configure, build and test (dev-macos-vcpkg)",
+      "steps": [
+        { "type": "configure", "name": "dev-macos-vcpkg" },
+        { "type": "build", "name": "dev-macos-vcpkg" },
+        { "type": "test", "name": "dev-macos-vcpkg" }
+      ]
+    },
+    {
+      "name": "check-linux-vcpkg",
+      "displayName": "Local check: configure, build and test (dev-linux-vcpkg)",
+      "steps": [
+        { "type": "configure", "name": "dev-linux-vcpkg" },
+        { "type": "build", "name": "dev-linux-vcpkg" },
+        { "type": "test", "name": "dev-linux-vcpkg" }
+      ]
+    },
+    {
+      "name": "check-windows-vcpkg",
+      "displayName": "Local check: configure, build and test (dev-windows-vcpkg)",
+      "steps": [
+        { "type": "configure", "name": "dev-windows-vcpkg" },
+        { "type": "build", "name": "dev-windows-vcpkg" },
+        { "type": "test", "name": "dev-windows-vcpkg" }
+      ]
     }
   ]
 }

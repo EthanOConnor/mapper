@@ -350,7 +350,6 @@ private:
 		
 		const char* defaults[][2] = {
 		    { "CPL_DEBUG",               "OFF" },
-		    { "USE_PROJ_480_FEATURES",   "YES" },
 		    { "OSM_USE_CUSTOM_INDEXING", "NO"  },
 		    { "GPX_ELE_AS_25D",          "YES" },
 		};
@@ -538,11 +537,7 @@ void GdalManager::unsetParameter(const QString& key)
 
 void GdalManager::setProjSearchPaths(const char* const* search_paths)
 {
-#if GDAL_VERSION_NUM >= GDAL_COMPUTE_VERSION(3,0,0)
 	OSRSetPROJSearchPaths(search_paths);
-#else
-	Q_UNUSED(search_paths)
-#endif
 }
 
 

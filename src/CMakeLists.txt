@@ -43,11 +43,8 @@ get_filename_component(ABSOLUTE_ABOUT_DESTINATION "${MAPPER_ABOUT_DESTINATION}" 
 get_filename_component(ABSOLUTE_DATA_DESTINATION "${MAPPER_DATA_DESTINATION}" ABSOLUTE
   BASE_DIR "${CMAKE_INSTALL_PREFIX}"
 )
-configure_file(mapper_config.h.in "${CMAKE_CURRENT_BINARY_DIR}/mapper_config.h.tmp")
-execute_process(
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different mapper_config.h.tmp mapper_config.h
-  WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
-)
+# configure_file only rewrites the output when its content changes.
+configure_file(mapper_config.h.in "${CMAKE_CURRENT_BINARY_DIR}/mapper_config.h")
 add_library(mapper-config INTERFACE)
 target_include_directories(mapper-config  INTERFACE "${CMAKE_CURRENT_BINARY_DIR}")
 
@@ -482,6 +479,12 @@ if(WIN32)
 endif()
 
 qt_add_executable(Mapper WIN32 MACOSX_BUNDLE ${Mapper_SRCS})
+# Qt >= 6.11.1 embeds a generated application manifest (Windows 10/11
+# compatibility, long-path awareness) in Windows executables; without an
+# identifier it names the assembly com.yourcompany.<target>. Older Qt ignores
+# the property.
+set_target_properties(Mapper PROPERTIES
+	QT_WINDOWS_APP_PROJECT_IDENTIFIER "org.openorienteering.mapper")
 
 if(APPLE AND NOT IOS)
 	# CMake's default bundle plist has no privacy usage descriptions, and
@@ -489,10 +492,12 @@ if(APPLE AND NOT IOS)
 	# NSBluetoothAlwaysUsageDescription. iOS gets its own plist below.
 	set_target_properties(Mapper PROPERTIES
 		MACOSX_BUNDLE_INFO_PLIST "${PROJECT_SOURCE_DIR}/packaging/macos/Info.plist.in"
-		MACOSX_BUNDLE_BUNDLE_NAME "OpenOrienteering Mapper"
+		MACOSX_BUNDLE_BUNDLE_NAME "Mapper"
 		MACOSX_BUNDLE_BUNDLE_VERSION "${Mapper_VERSION}"
 		MACOSX_BUNDLE_COPYRIGHT "${Mapper_COPYRIGHT}"
 		MACOSX_BUNDLE_GUI_IDENTIFIER "org.openorienteering.mapper"
+		MACOSX_BUNDLE_ICON_FILE "Mapper.icns"
+		MACOSX_BUNDLE_INFO_STRING "OpenOrienteering Mapper ${Mapper_VERSION_DISPLAY}"
 		MACOSX_BUNDLE_SHORT_VERSION_STRING "${Mapper_VERSION}"
 	)
 endif()
@@ -715,7 +720,9 @@ if(NOT ANDROID AND NOT IOS)
 		QT_NO_CAST_TO_ASCII
 		QT_USE_QSTRINGBUILDER
 	)
-	set_target_properties(MapperMapRenderer PROPERTIES OUTPUT_NAME "mapper-map-render")
+	set_target_properties(MapperMapRenderer PROPERTIES
+		OUTPUT_NAME "mapper-map-render"
+		QT_WINDOWS_APP_PROJECT_IDENTIFIER "org.openorienteering.mapper.maprender")
 	install(TARGETS MapperMapRenderer RUNTIME DESTINATION "${MAPPER_RUNTIME_DESTINATION}")
 endif()
 

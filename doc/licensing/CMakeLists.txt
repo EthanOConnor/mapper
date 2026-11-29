@@ -57,7 +57,7 @@ list(APPEND third_party_copyright
 
 mapper_add_dependency_notice(
 	clipper2
-	"Clipper2 2.0.1"
+	"Clipper2 2.0.1 (with fixes through commit 4da1564f)"
 	"${CMAKE_CURRENT_SOURCE_DIR}/clipper2-2.0.1.txt"
 	LICENSE.txt
 )
@@ -75,6 +75,21 @@ if(TARGET kdsingleapplication)
 		"KDSingleApplication 1.2.1"
 		"${kdsingleapplication_SOURCE_DIR}/LICENSE.txt"
 		LICENSE.txt
+	)
+endif()
+
+if(WIN32 AND Mapper_WINDOWS_DXC_DIR)
+	mapper_add_dependency_notice(
+		directx-shader-compiler
+		"DirectX Shader Compiler (dxcompiler.dll)"
+		"${Mapper_WINDOWS_DXC_DIR}/LICENSE-LLVM.txt"
+		LICENSE-LLVM.txt
+	)
+	mapper_add_dependency_notice(
+		directx-shader-compiler
+		"DirectX Shader Compiler (dxil.dll)"
+		"${Mapper_WINDOWS_DXC_DIR}/LICENSE-MS.txt"
+		LICENSE-MS.txt
 	)
 endif()
 
@@ -117,7 +132,7 @@ if(mapper_cargo_about)
 	set(rust_notice_count 1)
 elseif(Mapper_PACKAGE_BUILD)
 	message(FATAL_ERROR
-		"Package builds require cargo-about 0.9.1 for locked Rust dependency notices")
+		"Package builds require cargo-about 0.9.3 for locked Rust dependency notices")
 endif()
 
 # Official Qt binary archives contain one SPDX document per installed module.

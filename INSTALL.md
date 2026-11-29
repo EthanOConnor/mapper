@@ -2,18 +2,19 @@
 
 Mapper uses one CMake build on Linux, macOS, Windows, Android, and iOS. Ninja
 drives the desktop and Android builds; iOS uses CMake's Xcode generator and the
-official Qt iOS toolchain. The project baseline is CMake 4.4.2, Ninja 1.13.2,
-a C++23 compiler, and Qt 6.10.3 for desktop and Android. The validated iOS
-baseline is the official Qt 6.11.1 kit. The same checked-in presets drive local
-and hosted builds.
+official Qt iOS toolchain. The project baseline is CMake 4.4.2 or newer (CI pins 4.4.5), Ninja 1.13.2,
+a C++23 compiler, and Qt 6.12.1 (LTS) for the desktop platforms. Android
+builds with Qt 6.10.3 and iOS with the official Qt 6.11.3 kit. The same
+checked-in presets drive local and hosted builds; CMake still accepts Qt 6.10.3
+or newer so that every platform shares one requirement.
 
-The Qt 6.10.3 desktop/Android baseline is deliberate: it is the newest stable
-release with a complete unauthenticated installer matrix in the public Qt
-online repository. Qt 6.11.1 is stable, but released `aqtinstall` cannot
-consume its split Windows metadata layout; the project does not add
-credentials or unreleased download machinery just to claim a newer version.
-iOS advances independently to the official Qt 6.11.1 kit because it is the
-validated current static device/simulator toolchain for this foundation. The
+Qt 6.12 is a long-term-support release, supported until 2031-09-30. Released
+`aqtinstall` (3.3.0) cannot read Qt's split Windows metadata for 6.11.2 and
+newer, so CI installs `aqtinstall` from a pinned git commit until a release
+contains that support. Android stays on Qt 6.10.3 until Qt 6.12.2 fixes QMenu
+on Android (QTBUG-152545); Qt 6.12 also moves Android to NDK r30 and AGP 9.2.
+iOS uses Qt 6.11.3, which keeps the single `ios` kit with device and simulator
+slices; Qt 6.12 splits those into separate kits. The
 native document picker, coordinated `UIDocument` writes, and persisted
 security-scoped bookmarks are implemented by Mapper with public UIKit and
 Foundation APIs. Update each CMake requirement, its CI environment, and this
@@ -22,8 +23,9 @@ guide together when changing either baseline.
 ## Dependencies
 
 The distributable-build dependency set is declared in `vcpkg.json` and pinned
-by its builtin baseline. It currently resolves PROJ 9.8.1, GDAL 3.13.2,
-SQLite 3.53.4, and ICU 78.3. Clipper2 2.0.1 and KDSingleApplication 1.2.1 are content-addressed CMake
+by its builtin baseline. It currently resolves PROJ 9.9.0, GDAL 3.13.3,
+SQLite 3.54.1, and ICU 79.1. Clipper2 (2.0.1 plus upstream fixes through
+commit 4da1564f) and KDSingleApplication 1.2.1 are content-addressed CMake
 dependencies. Qt is installed from the official Qt binary repository. The
 portable CMake and Ninja tools used by CI are pinned in
 `requirements-build.txt` and `cmake/install_ninja.cmake`. CMake comes from its
@@ -31,18 +33,21 @@ official PyPI distribution; Ninja comes from its official release archives,
 with a published SHA-256 selected for each host architecture. This avoids
 coupling the Ninja baseline to the independently maintained PyPI wrapper.
 
-The Rust 1.97.1 build toolchain is pinned in `rust-toolchain.toml`. Dependency
+The Rust 1.100.1 build toolchain is pinned in `rust-toolchain.toml`. Dependency
 intent is declared in `src/render/vello/Cargo.toml`, and
 the committed `src/render/vello/Cargo.lock` is the exact dependency-graph
-authority. It currently resolves Vello 0.9.0 with wgpu 29.0.4. Corrosion 0.6.1
+authority. It currently resolves Vello 0.12.0 with wgpu 30.0.2. Corrosion 0.6.1
 is hash-pinned by CMake and provides the ordinary Cargo/CMake integration.
 
-GDAL 3.13.2 temporarily uses `cmake/vcpkg/ports/gdal`; remove that overlay as
-soon as the pinned vcpkg baseline provides the same or a newer release.
+GDAL 3.13.3 temporarily uses `cmake/vcpkg/ports/gdal`, carrying two unreleased
+path-traversal fixes from GDAL's `release/3.13` branch; remove that overlay as
+soon as the pinned vcpkg baseline provides a GDAL release that contains them.
+`cmake/vcpkg/ports/sqlite3` adds an iOS required-reason-API patch to vcpkg's
+SQLite port and stays until vcpkg carries an equivalent.
 
 ## Reproducible desktop build
 
-Install Qt 6.10.3 with the Image Formats, Positioning, Sensors, and Serial Port
+Install Qt 6.12.1 with the Image Formats, Positioning, Sensors, and Serial Port
 modules. Clone and bootstrap the vcpkg baseline recorded in `vcpkg.json`,
 then expose its root to CMake:
 
@@ -79,16 +84,33 @@ cmake --build --preset dev-macos-vcpkg
 ctest --preset dev-macos-vcpkg
 ```
 
-CMake 4.4's generated `test_prep/<test-name>` targets are enabled by the base
-preset. They build the executable and explicit dependencies for one test
-without requiring a full build, for example:
+The same configure, build and test sequence is one command as a workflow
+preset: `check-macos-vcpkg`, `check-linux-vcpkg` and `check-windows-vcpkg`
+(managed dependencies), or `check-macos`, `check-linux` and `check-windows`
+(system dependencies, for example Homebrew via `CMAKE_PREFIX_PATH`):
+
+```sh
+cmake --workflow --preset check-macos-vcpkg
+```
+
+The managed macOS preset uses the release-only `arm64-osx-release` triplet,
+like CI: a Debug Mapper links fine against release-built dependencies, and
+vcpkg builds each dependency once instead of twice.
+
+With the Ninja generator (all macOS and Linux presets), CMake 4.4's generated
+`test_prep/<test-name>` targets are enabled by the base preset. They build the
+executable and explicit dependencies for one test without requiring a full
+build, for example:
 
 ```sh
 cmake --build --preset dev-macos-vcpkg --target test_prep/vello_renderer_t
 ctest --preset dev-macos-vcpkg -R '^vello_renderer_t$'
 ```
 
-The corresponding presets are `dev-linux-vcpkg` and `dev-windows-vcpkg`.
+The corresponding presets are `dev-linux-vcpkg` and `dev-windows-vcpkg`. The
+Windows presets use the Visual Studio generator, which does not generate
+`test_prep` targets; build the test target itself instead, for example
+`cmake --build --preset dev-windows-vcpkg --target vello_renderer_t`.
 Release/package configurations are the `ci-linux`, `ci-macos`, and `ci-windows`
 presets. For example:
 
@@ -161,12 +183,12 @@ the Vello/wgpu renderer. It is an ordinary Qt application, not a Mac Catalyst
 build.
 
 Install Xcode with the iOS SDK, CMake 4.4 or newer, Rust, Doxygen, and the
-official Qt 6.11.1 iOS kit with the Image Formats, Positioning, and Sensors
-modules. Install the matching Qt 6.11.1 macOS host tools as well. Release
-builds also require `cargo-about` 0.9.1 for dependency notices:
+official Qt 6.11.3 iOS kit with the Image Formats, Positioning, and Sensors
+modules. Install the matching Qt 6.11.3 macOS host tools as well. Release
+builds also require `cargo-about` 0.9.3 for dependency notices:
 
 ```sh
-cargo install cargo-about --version 0.9.1 --locked --features cli
+cargo install cargo-about --version 0.9.3 --locked --features cli
 ```
 
 The official Qt kit contains an arm64
@@ -184,8 +206,8 @@ then expose all three toolchain roots:
 
 ```sh
 export VCPKG_ROOT="$PWD/.vcpkg"
-export QT_ROOT_DIR="$HOME/Qt/6.11.1/ios"
-export QT_HOST_PATH="$HOME/Qt/6.11.1/macos"
+export QT_ROOT_DIR="$HOME/Qt/6.11.3/ios"
+export QT_HOST_PATH="$HOME/Qt/6.11.3/macos"
 ```
 
 The presets use the Qt toolchain as CMake's primary toolchain and ask Qt to

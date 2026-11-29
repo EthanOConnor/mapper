@@ -14,6 +14,7 @@ class MapHubProtocolFixtureTest : public QObject {
 
 private slots:
   void nativeBootstrapFixture();
+  void operationStoreGainsLiveOrderIndex();
   void rejectsMalformedEntityIndexes();
   void supportsAllAddressableEntityOperations();
   void journalsReplayAndRebasesCompactedPendingWork();

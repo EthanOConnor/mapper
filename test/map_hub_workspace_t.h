@@ -26,6 +26,7 @@ private slots:
   void rejectsValuesOutsideOperationJsonProfile();
   void boundsZstdTransportFrames();
   void workingFileStateDecodesBoundedZstd();
+  void capsStreamingZstdWindow();
   void pendingDraftRoundTripsAndCoalesces();
   void pendingDraftRejectsMovedOrMissingSnapshots();
   void relocatesStaleIosWorkspaceRoots();

@@ -1,11 +1,11 @@
 # Temporary latest-release overlay. Delete this port as soon as the pinned
-# vcpkg baseline contains GDAL 3.13.2 or newer.
+# vcpkg baseline contains GDAL 3.13.3 or newer.
 set(gdal_builtin_port_dir "${VCPKG_ROOT_DIR}/ports/gdal")
 
 vcpkg_download_distfile(gdal_archive
 	URLS "https://github.com/OSGeo/gdal/releases/download/v${VERSION}/gdal-${VERSION}.tar.gz"
 	FILENAME "gdal-${VERSION}.tar.gz"
-	SHA512 a66ccad9c11be77ef77f19865afab3d3cad61216a5cff50dc34a394ade656d34bc8e1f06d0853508b19462df06e1a2d5d23e5e6aff6d4f1d1746076f6a294daa
+	SHA512 59549611daa9ee60aed30232c19bc0d45f30fcb2e9b7794c692f5ce3a9dbf7eb29a8f2c12a17d2d073c1388a5ef8351c5256799fb12a9ec8ed1cc548c2b343a1
 )
 vcpkg_extract_source_archive(
 	SOURCE_PATH
@@ -15,12 +15,38 @@ vcpkg_extract_source_archive(
 		"${gdal_builtin_port_dir}/iconv.diff"
 		"${gdal_builtin_port_dir}/libarchive.diff"
 		"${gdal_builtin_port_dir}/libkml.patch"
-		"${CMAKE_CURRENT_LIST_DIR}/sqlite3-3.13.2.diff"
+		"${gdal_builtin_port_dir}/pkgconfig.diff"
+		"${CMAKE_CURRENT_LIST_DIR}/sqlite3-3.13.3.diff"
 		"${gdal_builtin_port_dir}/target-is-valid.patch"
+		# Unreleased security fixes from GDAL's release/3.13 branch; drop
+		# them when the overlay moves to a release that contains them.
+		"${CMAKE_CURRENT_LIST_DIR}/gdal-15379-vsicurl-header-file-traversal.patch"
+		"${CMAKE_CURRENT_LIST_DIR}/gdal-15386-cpl-path-traversal-detection.patch"
 )
 
 file(REMOVE "${SOURCE_PATH}/cmake/modules/packages/FindIconv.cmake")
 file(REMOVE "${SOURCE_PATH}/cmake/modules/packages/FindZSTD.cmake")
+# Devendoring, mirrored from the builtin port (microsoft/vcpkg#54776): its
+# cmake-project-include.cmake, which this overlay uses, now requires the
+# system fast-float and libdivide packages.
+file(GLOB third_party
+	"${SOURCE_PATH}/frmts/zlib/*"
+	"${SOURCE_PATH}/frmts/zlib/contrib/*"
+	"${SOURCE_PATH}/third_party/*"
+)
+list(REMOVE_ITEM third_party
+	"${SOURCE_PATH}/third_party/libertiff" # not in vcpkg
+	"${SOURCE_PATH}/frmts/zlib/contrib"
+	"${SOURCE_PATH}/frmts/zlib/contrib/infback9" # modified deflate
+)
+file(REMOVE_RECURSE
+	${third_party}
+	"${SOURCE_PATH}/frmts/gtiff/libgeotiff"
+	"${SOURCE_PATH}/frmts/png/libpng"
+	"${SOURCE_PATH}/ogr/ogrsf_frmts/geojson/libjson"
+)
+file(MAKE_DIRECTORY "${SOURCE_PATH}/third_party/libdivide")
+file(WRITE "${SOURCE_PATH}/third_party/libdivide/libdivide.h" "#pragma once\n#include <libdivide.h>\n")
 file(REMOVE_RECURSE "${SOURCE_PATH}/autotest")
 
 vcpkg_replace_string(
@@ -109,6 +135,6 @@ vcpkg_replace_string(
 
 file(INSTALL "${gdal_builtin_port_dir}/vcpkg-cmake-wrapper.cmake"
 	DESTINATION "${CURRENT_PACKAGES_DIR}/share/${PORT}")
-file(INSTALL "${gdal_builtin_port_dir}/usage"
-	DESTINATION "${CURRENT_PACKAGES_DIR}/share/${PORT}")
+# The builtin gdal port no longer ships a static usage file (absent at vcpkg
+# ba33ef1a, 2026-11-27), so this overlay installs none either.
 vcpkg_install_copyright(FILE_LIST "${SOURCE_PATH}/LICENSE.TXT")

@@ -1250,6 +1250,9 @@ void MapHubDialog::showError(const QString &title,
     detail = tr("Mapper could not reach Map Studio. Your work remains saved "
                 "on this device; try again when the connection is "
                 "available.");
+  else if (error.code == QLatin1String("timeout"))
+    detail = tr("Map Studio did not answer in time. Your work remains saved "
+                "on this device; try again in a moment.");
   if (detail.isEmpty())
     detail = tr("Map Studio could not complete that request. Nothing local "
                 "was discarded or overwritten.");

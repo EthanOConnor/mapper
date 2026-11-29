@@ -74,7 +74,6 @@ private slots:
 	
 	void testProjection_data();
 	
-#ifndef ACCEPT_USE_OF_DEPRECATED_PROJ_API_H
 	/**
 	 * Tests whether the `proj_context_set_file_finder()` function is working.
 	 * 
@@ -82,7 +81,6 @@ private slots:
 	 * This test covers this function in native builds.
 	 */
 	void testProjContextSetFileFinder();
-#endif
 	
 	/**
 	 * Tests geographic frame and coordinate epoch support (ITRF2014 vs. the
