@@ -1,0 +1,87 @@
+# Fast checks on our own machines
+
+GitHub CI takes 30–90 minutes per push, mostly to rebuild dependencies and
+wait for runners. The full test suite takes about a minute. These scripts
+build a commit incrementally on our own Mac, Linux and Windows machines in
+parallel and run the full suite, so a three-platform answer takes minutes.
+
+| When | What | Where |
+| --- | --- | --- |
+| Every edit | incremental build, full `ctest` | your own build directory |
+| Before a commit lands on `main` | `tools/check/check-all.sh <commit>` | all configured hosts, in parallel |
+| Nightly, if `main` changed | full clean matrix incl. Android and iOS | GitHub CI (schedule) |
+| Release | tag `v*`: clean matrix, packages, draft release | GitHub CI |
+
+## Running a check
+
+```sh
+tools/check/check-all.sh                      # HEAD, all hosts
+tools/check/check-all.sh --hosts linux,windows topic/foo
+tools/check/check-all.sh --post HEAD          # also post GitHub statuses local/<host>
+```
+
+Each host prints one PASS or FAIL line with the test summary and duration. The
+full logs are kept per commit and host. The commit is delivered over SSH, so
+hosts need no GitHub credentials and unpushed commits work. A host fails the
+check if the test suite modifies tracked files.
+
+## Hosts
+
+`~/.config/mapper-check/hosts.conf` (kept out of the repository), one host
+per line:
+
+```text
+# name    platform  ssh-target (alias or user@host:port)  remote-dir
+mac       macos     local                                  -
+mac-ci    macos     me@buildmac                            ~/oom-check
+linux     linux     me@linuxbox:2222                       ~/oom-check
+windows   windows   winbox-wsl                             /mnt/d/oom-check
+```
+
+- `local` builds the `dev-macos` preset (Homebrew Qt) in a dedicated detached
+  worktree.
+- Remote `linux` and `macos` hosts build the `ci-linux` / `ci-macos` presets:
+  Qt from the Qt installer plus vcpkg, as in CI.
+- `windows` builds `ci-windows` natively. It reaches the Windows side through
+  the WSL on that machine; `remote-dir` must be on a Windows drive.
+- Remote builds stay in `<remote-dir>/src/build/<preset>` and are incremental
+  after the first run. The first configure builds the vcpkg dependencies, which
+  takes from 20 minutes to well over an hour.
+- Builds run at lower priority with half the cores (`CHECK_JOBS` overrides
+  this), since our build machines also run other work.
+
+## Setting up a host
+
+Each setup script is idempotent. Feed it over SSH with the versions pinned in
+`.github/workflows/ci.yml` and `vcpkg.json`:
+
+```sh
+v="6.10.3 0.9.1 $(python3 -c 'import json;print(json.load(open("vcpkg.json"))["builtin-baseline"])')"
+ssh linuxbox 'bash -s -- '"$v" < tools/check/setup-linux-host.sh
+ssh buildmac 'bash -s -- '"$v" < tools/check/setup-macos-host.sh
+ssh winbox-wsl 'bash -s -- "D:\oom-check" '"$v"' 1.97.1' < tools/check/setup-windows-host.sh
+```
+
+Requirements:
+
+- **Linux:** Ubuntu 24.04 or newer with passwordless `sudo` for apt.
+- **macOS:** Xcode and Homebrew.
+- **Windows:** Visual Studio 2026 with the C++ workload (the owner accepts its
+  licence), and WSL with interop enabled.
+
+Traps found while setting these up:
+
+- **stdin:** programs started inside a script fed over SSH, including Windows
+  programs through interop, read the rest of the script from stdin. Every such
+  call needs `</dev/null`.
+- **vcpkg root:** `vcvars64.bat` sets `VCPKG_ROOT` to Visual Studio's bundled
+  vcpkg. `check-windows.ps1` re-applies ours afterwards, and starts the build
+  directory over if a configure cached another vcpkg root.
+- **Qt xcb libraries:** the CI Qt installer adds the X libraries itself
+  (`libxcb-icccm4`, `-keysyms1`, `-shape0`, …), so a plain host needs them
+  installed explicitly.
+
+## What this does not cover
+
+Packaging, Android and iOS builds, sanitizers, repeated stress runs and clean
+builds from scratch. Those belong to release preparation and GitHub CI.
