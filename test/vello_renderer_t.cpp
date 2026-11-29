@@ -741,6 +741,21 @@ void VelloRendererTest::gpuFaultsRecoverWithoutAborting()
 	QVERIFY(canvas.renderFailed());
 	render::VelloRenderer::injectSurfaceTargetFailuresForTesting(0);
 	render::VelloRenderer::injectFrameFailuresForTesting(0);
+
+	// A surface which refuses its configuration for a while, as on a locked
+	// desktop, is not a fault: frames wait, then present, and nobody is told.
+	auto const sixth = mapFrame(map, canvas.size());
+	canvas.setFrame(sixth);
+	QVERIFY2(waitForPresentedResult(canvas, sixth->id), canvas.lastError().c_str());
+	auto const reports_before = failure_reports;
+	render::VelloRenderer::injectSurfaceConfigureFailuresForTesting(5);
+	host.resize(host.width() + 16, host.height());  // forces a reconfiguration
+	auto const seventh = mapFrame(map, canvas.size());
+	canvas.setFrame(seventh);
+	QVERIFY2(waitForPresentedResult(canvas, seventh->id), canvas.lastError().c_str());
+	QCOMPARE(failure_reports, reports_before);
+	QVERIFY(!canvas.renderFailed());
+	render::VelloRenderer::injectSurfaceConfigureFailuresForTesting(0);
 }
 
 QTEST_MAIN(VelloRendererTest)
