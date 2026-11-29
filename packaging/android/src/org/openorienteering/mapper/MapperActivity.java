@@ -200,6 +200,23 @@ public class MapperActivity extends QtActivity
 		return surface != null && surface.isValid() ? surface : null;
 	}
 
+	/**
+	 * Remove the SurfaceView installed by nativeSurfaceForQtWindow().
+	 * When Qt destroys the child window, it only hides its view, and a
+	 * SurfaceView whose ancestor is hidden keeps its layer on screen (seen
+	 * on Android 11): the last map frame then covered the home screen.
+	 */
+	public static void releaseNativeSurfaceForQtWindow(Object qtWindow)
+	{
+		if (!(qtWindow instanceof ViewGroup))
+			return;
+		ViewGroup group = (ViewGroup)qtWindow;
+		WeakReference<SurfaceView> reference = nativeSurfaceViews.remove(group);
+		SurfaceView surfaceView = reference == null ? null : reference.get();
+		if (surfaceView != null)
+			group.removeView(surfaceView);
+	}
+
 	private static Surface findSurface(View view)
 	{
 		if (view instanceof SurfaceView)
