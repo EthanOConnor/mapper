@@ -8,8 +8,11 @@
 
 #include <QtTest>
 
+#include <sqlite3.h>
+
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QHash>
 #include <QJsonDocument>
 #include <QTemporaryDir>
@@ -34,6 +37,69 @@
 #include "undo/undo.h"
 
 using namespace OpenOrienteering;
+
+void MapHubProtocolFixtureTest::operationStoreGainsLiveOrderIndex() {
+  // A schema-2 store written by an earlier Mapper has no index; opening it
+  // must add the partial index in place without changing user_version.
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto prior_sync_root = qgetenv("MAPPER_MAP_HUB_SYNC_ROOT");
+  qputenv("MAPPER_MAP_HUB_SYNC_ROOT", directory.path().toUtf8());
+  const auto workspace_id =
+      QStringLiteral("60000000-0000-4000-8000-000000000091");
+  const auto path = QDir(directory.path())
+                        .filePath(workspace_id +
+                                  QStringLiteral("/operations.sqlite3"));
+  QVERIFY(QDir().mkpath(QFileInfo(path).absolutePath()));
+  {
+    sqlite3 *raw = nullptr;
+    QCOMPARE(sqlite3_open(path.toUtf8().constData(), &raw), SQLITE_OK);
+    QCOMPARE(sqlite3_exec(raw,
+                          "CREATE TABLE entities(id TEXT PRIMARY KEY,"
+                          " kind TEXT NOT NULL,version INTEGER NOT NULL,"
+                          " tombstone INTEGER NOT NULL DEFAULT 0,"
+                          " parent_id TEXT,after_id TEXT);"
+                          "PRAGMA user_version=2;",
+                          nullptr, nullptr, nullptr),
+             SQLITE_OK);
+    sqlite3_close(raw);
+  }
+  {
+    MapHubOperationStore store;
+    QString error;
+    QVERIFY2(store.open(workspace_id, &error), qPrintable(error));
+  }
+  qputenv("MAPPER_MAP_HUB_SYNC_ROOT", prior_sync_root);
+
+  sqlite3 *raw = nullptr;
+  QCOMPARE(sqlite3_open_v2(path.toUtf8().constData(), &raw,
+                           SQLITE_OPEN_READONLY, nullptr),
+           SQLITE_OK);
+  const auto text = [raw](const char *sql, int column) {
+    sqlite3_stmt *statement = nullptr;
+    QByteArray value;
+    if (sqlite3_prepare_v2(raw, sql, -1, &statement, nullptr) == SQLITE_OK &&
+        sqlite3_step(statement) == SQLITE_ROW)
+      value = reinterpret_cast<const char *>(
+          sqlite3_column_text(statement, column));
+    sqlite3_finalize(statement);
+    return value;
+  };
+  const auto index = text("SELECT name FROM sqlite_master WHERE type='index' "
+                          "AND name='entities_live_order'",
+                          0);
+  const auto version = text("PRAGMA user_version", 0);
+  // EXPLAIN QUERY PLAN rows are (id, parent, notused, detail).
+  const auto plan =
+      text("EXPLAIN QUERY PLAN SELECT id FROM entities WHERE kind='object' "
+           "AND tombstone=0 AND parent_id IS 'p' AND after_id IS NULL "
+           "AND id<>'x' LIMIT 2",
+           3);
+  sqlite3_close(raw);
+  QCOMPARE(index, QByteArray("entities_live_order"));
+  QCOMPARE(version, QByteArray("2"));
+  QVERIFY2(plan.contains("entities_live_order"), plan.constData());
+}
 
 void MapHubProtocolFixtureTest::rejectsMalformedEntityIndexes() {
   MapHubEntityIndex index;
