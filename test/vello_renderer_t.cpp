@@ -618,6 +618,8 @@ void VelloRendererTest::mapCorpusMatchesReference()
 
 void VelloRendererTest::nativeSurfaceLifecyclePresentsCurrentFrame()
 {
+	if (qEnvironmentVariableIsSet("MAPPER_TEST_SKIP_ONSCREEN"))
+		QSKIP("Needs a visible on-screen window (MAPPER_TEST_SKIP_ONSCREEN is set: the display is locked or absent)");
 	Map map;
 	QVERIFY(map.loadFrom(example(QStringLiteral("complete map.omap"))));
 	QWidget host;
@@ -666,6 +668,8 @@ void VelloRendererTest::nativeSurfaceLifecyclePresentsCurrentFrame()
 
 void VelloRendererTest::gpuFaultsRecoverWithoutAborting()
 {
+	if (qEnvironmentVariableIsSet("MAPPER_TEST_SKIP_ONSCREEN"))
+		QSKIP("Needs a visible on-screen window (MAPPER_TEST_SKIP_ONSCREEN is set: the display is locked or absent)");
 	Map map;
 	QVERIFY(map.loadFrom(example(QStringLiteral("complete map.omap"))));
 	QWidget host;

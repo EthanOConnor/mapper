@@ -81,6 +81,10 @@ Traps found while setting these up:
   `download.osgeo.org` returning 502 for GEOS). Copy the archive from another
   host's `vcpkg/downloads/` (same baseline; vcpkg verifies the SHA-512) and
   rerun.
+- **Locked macOS console:** a locked screen never presents windows, so the
+  three tests that need a visible window time out. On a locked macOS host,
+  `check-host.sh` sets `MAPPER_TEST_SKIP_ONSCREEN=1`, those tests skip, and the
+  PASS line says so. This Mac and GitHub CI still run them.
 - **Qt xcb libraries:** the CI Qt installer adds the X libraries itself
   (`libxcb-icccm4`, `-keysyms1`, `-shape0`, …), so a plain host needs them
   installed explicitly.

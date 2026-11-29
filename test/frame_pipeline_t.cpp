@@ -591,6 +591,8 @@ void FramePipelineTest::overlayPatternsAndImagesStayRetained()
 
 void FramePipelineTest::mapWidgetUsesTheFrameContract()
 {
+	if (qEnvironmentVariableIsSet("MAPPER_TEST_SKIP_ONSCREEN"))
+		QSKIP("Needs a visible on-screen window (MAPPER_TEST_SKIP_ONSCREEN is set: the display is locked or absent)");
 	auto fixture = makeFixture(example(QStringLiteral("complete map.omap")));
 	QVERIFY(fixture);
 	MapView view(nullptr, &fixture->map);

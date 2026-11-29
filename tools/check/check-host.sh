@@ -31,6 +31,12 @@ run)
     export CMAKE_BUILD_PARALLEL_LEVEL=${CHECK_JOBS:-$(( cores / 2 ))}
     run_tests=(ctest --preset "$preset" --output-on-failure --parallel "${CHECK_JOBS:-4}")
     [[ "$platform" == linux ]] && run_tests=(xvfb-run --auto-servernum "${run_tests[@]}")
+    if [[ "$platform" == macos ]] && ioreg -l -w0 2>/dev/null | grep -q '"CGSSessionScreenIsLocked"=Yes'; then
+      # macOS never presents windows on a locked console. Skip only the tests
+      # that need a visible window, and say so in the summary.
+      export MAPPER_TEST_SKIP_ONSCREEN=1
+      echo "check-host: on-screen tests skipped: the console screen is locked"
+    fi
     nice -n 10 cmake --preset "$preset" || exit 1
     nice -n 10 cmake --build --preset "$preset" || exit 1
     nice -n 10 "${run_tests[@]}" || exit 1

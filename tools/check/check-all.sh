@@ -129,6 +129,7 @@ for entry in "${entries[@]}"; do
     status=$?
     elapsed=$((SECONDS - start))
     summary=$(grep -E "tests passed|tests failed" "$log" | tail -1)
+    grep -q "on-screen tests skipped" "$log" && summary="$summary (on-screen tests skipped: screen locked)"
     if ((status == 0)); then
       printf 'PASS  %-10s %4ss  %s\n' "$name" "$elapsed" "$summary"
       post_status "$name" success "${summary:-passed} (${elapsed}s)"
