@@ -31,9 +31,9 @@ check if the test suite modifies tracked files.
 per line:
 
 ```text
-# name    platform  ssh-target (alias or user@host:port)  remote-dir
+# name    platform  ssh-target (alias or user@host:port)  remote-dir  [ssh options]
 mac       macos     local                                  -
-mac-ci    macos     me@buildmac                            ~/oom-check
+mac-ci    macos     me@buildmac                            ~/oom-check  -i ~/.ssh/id_buildmac
 linux     linux     me@linuxbox:2222                       ~/oom-check
 windows   windows   winbox-wsl                             /mnt/d/oom-check
 ```
@@ -77,6 +77,10 @@ Traps found while setting these up:
 - **vcpkg root:** `vcvars64.bat` sets `VCPKG_ROOT` to Visual Studio's bundled
   vcpkg. `check-windows.ps1` re-applies ours afterwards, and starts the build
   directory over if a configure cached another vcpkg root.
+- **Upstream download outages:** a vcpkg source mirror can be down (e.g.
+  `download.osgeo.org` returning 502 for GEOS). Copy the archive from another
+  host's `vcpkg/downloads/` (same baseline; vcpkg verifies the SHA-512) and
+  rerun.
 - **Qt xcb libraries:** the CI Qt installer adds the X libraries itself
   (`libxcb-icccm4`, `-keysyms1`, `-shape0`, …), so a plain host needs them
   installed explicitly.

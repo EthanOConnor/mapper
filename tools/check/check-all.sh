@@ -57,12 +57,12 @@ short=${sha:0:10}
 logdir=${MAPPER_CHECK_LOGS:-$default_logs}/$short
 mkdir -p "$logdir"
 
-# name platform target remote_dir
+# name platform target remote_dir [ssh options...]
 entries=()
 if [[ -f "$conf" ]]; then
-  while read -r name platform target remote_dir _; do
+  while read -r name platform target remote_dir ssh_opts; do
     [[ -z "${name:-}" || "$name" == \#* ]] && continue
-    entries+=("$name $platform $target ${remote_dir:--}")
+    entries+=("$name $platform $target ${remote_dir:--} ${ssh_opts:-}")
   done < "$conf"
 else
   entries+=("mac macos local -")
@@ -88,17 +88,20 @@ check_local_mac() {
 }
 
 check_remote() {
-  local platform=$1 target=$2 remote_dir=$3
+  local platform=$1 target=$2 remote_dir=$3 ssh_opts=$4
+  # shellcheck disable=SC2086  # options are words from the hosts file
+  ssh() { command ssh -o BatchMode=yes $ssh_opts "$@"; }
+  export GIT_SSH_COMMAND="ssh -o BatchMode=yes $ssh_opts"
   # Deliver the commit over SSH, so unpushed commits work and hosts need no
   # GitHub credentials. The relay is a bare repository created by check-host.sh.
-  ssh -o BatchMode=yes "ssh://$target" "bash -s -- init '$remote_dir'" < "$here/check-host.sh" || return 1
+  ssh "ssh://$target" "bash -s -- init '$remote_dir'" < "$here/check-host.sh" || return 1
   if [[ "$platform" == windows ]]; then
-    ssh -o BatchMode=yes "ssh://$target" "cat > '$remote_dir/check-windows.ps1'" < "$here/check-windows.ps1" || return 1
+    ssh "ssh://$target" "cat > '$remote_dir/check-windows.ps1'" < "$here/check-windows.ps1" || return 1
   fi
   local url="ssh://$target/$remote_dir/relay.git"
   [[ "$remote_dir" == /* ]] && url="ssh://$target$remote_dir/relay.git"
   git -C "$here" push --quiet --force "$url" "$sha:refs/check/head" || return 1
-  ssh -o BatchMode=yes "ssh://$target" "bash -s -- run '$remote_dir' '$platform' '$sha'" < "$here/check-host.sh"
+  ssh "ssh://$target" "bash -s -- run '$remote_dir' '$platform' '$sha'" < "$here/check-host.sh"
 }
 
 post_status() {
@@ -111,7 +114,7 @@ post_status() {
 
 pids=() names=()
 for entry in "${entries[@]}"; do
-  read -r name platform target remote_dir <<<"$entry"
+  read -r name platform target remote_dir ssh_opts <<<"$entry"
   if [[ -n "$hosts_filter" && ",$hosts_filter," != *",$name,"* ]]; then
     continue
   fi
@@ -121,7 +124,7 @@ for entry in "${entries[@]}"; do
     if [[ "$target" == local ]]; then
       check_local_mac "$log" >"$log" 2>&1
     else
-      check_remote "$platform" "$target" "$remote_dir" >"$log" 2>&1
+      check_remote "$platform" "$target" "$remote_dir" "${ssh_opts:-}" >"$log" 2>&1
     fi
     status=$?
     elapsed=$((SECONDS - start))

@@ -142,6 +142,11 @@ jobs:
         with:
           path: .vcpkg-cache
           key: mapper-${{ env.CACHE_SCHEMA }}-vcpkg-binary-${{ matrix.os }}-${{ runner.arch }}-${{ matrix.triplet }}-${{ steps.cache_identity.outputs.compiler }}-${{ steps.vcpkg_baseline.outputs.sha }}-${{ hashFiles('requirements-build.txt', 'vcpkg.json', 'cmake/vcpkg/**') }}
+          # vcpkg keys each package by its ABI hash, so an older cache is safe to
+          # restore: only matching packages are reused. Without this fallback, any
+          # baseline or manifest change rebuilt every dependency (20-46 min).
+          restore-keys: |
+            mapper-${{ env.CACHE_SCHEMA }}-vcpkg-binary-${{ matrix.os }}-${{ runner.arch }}-${{ matrix.triplet }}-${{ steps.cache_identity.outputs.compiler }}-
 
       - name: Restore Cargo sources
         id: cargo_sources
@@ -642,6 +647,11 @@ jobs:
         with:
           path: .vcpkg-cache
           key: mapper-${{ env.CACHE_SCHEMA }}-vcpkg-binary-ubuntu-24.04-${{ runner.arch }}-${{ env.VCPKG_TARGET_TRIPLET }}-ndk-27.2.12479018-api28-${{ steps.vcpkg_baseline.outputs.sha }}-${{ hashFiles('requirements-build.txt', 'vcpkg.json', 'cmake/vcpkg/**') }}
+          # vcpkg keys each package by its ABI hash, so an older cache is safe to
+          # restore: only matching packages are reused. Without this fallback, any
+          # baseline or manifest change rebuilt every dependency (20-46 min).
+          restore-keys: |
+            mapper-${{ env.CACHE_SCHEMA }}-vcpkg-binary-ubuntu-24.04-${{ runner.arch }}-${{ env.VCPKG_TARGET_TRIPLET }}-ndk-27.2.12479018-api28-
 
       - name: Restore Cargo sources
         id: cargo_sources
@@ -964,6 +974,11 @@ jobs:
         with:
           path: .vcpkg-cache
           key: mapper-${{ env.CACHE_SCHEMA }}-vcpkg-binary-${{ matrix.lane }}-${{ runner.arch }}-ios-${{ env.VCPKG_HOST_TRIPLET }}-${{ steps.cache_identity.outputs.xcode }}-${{ steps.vcpkg_baseline.outputs.sha }}-${{ hashFiles('requirements-build.txt', 'vcpkg.json', 'cmake/vcpkg/**') }}
+          # vcpkg keys each package by its ABI hash, so an older cache is safe to
+          # restore: only matching packages are reused. Without this fallback, any
+          # baseline or manifest change rebuilt every dependency (20-46 min).
+          restore-keys: |
+            mapper-${{ env.CACHE_SCHEMA }}-vcpkg-binary-${{ matrix.lane }}-${{ runner.arch }}-ios-${{ env.VCPKG_HOST_TRIPLET }}-${{ steps.cache_identity.outputs.xcode }}-
 
       - name: Restore Cargo sources
         id: cargo_sources
