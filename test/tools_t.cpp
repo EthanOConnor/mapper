@@ -628,6 +628,31 @@ void ToolsTest::arrowKeysPanWithModifiers()
 }
 
 
+void ToolsTest::arrowKeysNudgeOnlyWithMapFocus()
+{
+	TestMap map;
+	TestMapEditor editor(map.map);
+	map.map->addObjectToSelection(map.line_object, true);
+	editor.editor->setTool(new EditPointTool(editor.editor, nullptr));
+
+	// An arrow key which the symbol list leaves unhandled reaches the tool
+	// through the main window. It must not move the selected objects.
+	auto* symbol_widget = editor.window->findChild<SymbolWidget*>();
+	QVERIFY(symbol_widget);
+	symbol_widget->setFocus();
+	QCOMPARE(editor.window->focusWidget(), symbol_widget);
+	auto outcome = pressArrow(map, editor);
+	QVERIFY(outcome.map_moved);
+	QVERIFY(!outcome.object_moved);
+
+	editor.map_widget->setFocus();
+	outcome = pressArrow(map, editor);
+	QVERIFY(!outcome.map_moved);
+	QVERIFY(outcome.object_moved);
+	editor.editor->setTool(nullptr);
+}
+
+
 void ToolsTest::arrowKeysPanInDrawingTools()
 {
 	TestMap map;

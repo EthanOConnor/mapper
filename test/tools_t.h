@@ -42,6 +42,7 @@ private slots:
 	void arrowKeyAutoRepeatIsSingleUndoStep();
 	void arrowKeysPanWithoutSelection();
 	void arrowKeysPanWithModifiers();
+	void arrowKeysNudgeOnlyWithMapFocus();
 	void arrowKeysPanInDrawingTools();
 	void arrowKeysPanWhileEditingInProgress();
 	void arrowKeysNeverEditReadOnlyMaps();

@@ -34,6 +34,7 @@
 #include <QPainterPath>
 #include <QPen>
 #include <QPixmap>
+#include <QWidget>
 #include <QString>
 
 #include "core/map.h"
@@ -101,7 +102,15 @@ bool EditTool::nudgeSelection(const QKeyEvent* event)
 	// or any other editing operation is in progress, the arrows keep moving
 	// the map, as they always have, so the operation can continue off-screen.
 	auto* widget = cur_map_widget ? cur_map_widget : editor->getMainWidget();
+	
+	// Keys which other widgets leave unhandled, e.g. arrows in the symbol or
+	// template list, propagate to the main window, which forwards them to the
+	// active tool. Only keys typed into the map itself may move objects.
+	const auto* focus = widget ? widget->window()->focusWidget() : nullptr;
+	const auto focus_elsewhere = focus && focus != widget && !widget->isAncestorOf(focus);
+	
 	if ((modifiers & ~Qt::KeyboardModifiers(Qt::ShiftModifier)) != Qt::NoModifier
+	    || focus_elsewhere
 	    || editor->isReadOnly()
 	    || editingInProgress()
 	    || isDragging()
