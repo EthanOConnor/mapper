@@ -31,10 +31,10 @@ official PyPI distribution; Ninja comes from its official release archives,
 with a published SHA-256 selected for each host architecture. This avoids
 coupling the Ninja baseline to the independently maintained PyPI wrapper.
 
-The Rust 1.97.1 build toolchain is pinned in `rust-toolchain.toml`. Dependency
+The Rust 1.100.1 build toolchain is pinned in `rust-toolchain.toml`. Dependency
 intent is declared in `src/render/vello/Cargo.toml`, and
 the committed `src/render/vello/Cargo.lock` is the exact dependency-graph
-authority. It currently resolves Vello 0.9.0 with wgpu 29.0.4. Corrosion 0.6.1
+authority. It currently resolves Vello 0.12.0 with wgpu 30.0.2. Corrosion 0.6.1
 is hash-pinned by CMake and provides the ordinary Cargo/CMake integration.
 
 GDAL 3.13.2 temporarily uses `cmake/vcpkg/ports/gdal`; remove that overlay as
@@ -163,10 +163,10 @@ build.
 Install Xcode with the iOS SDK, CMake 4.4 or newer, Rust, Doxygen, and the
 official Qt 6.11.1 iOS kit with the Image Formats, Positioning, and Sensors
 modules. Install the matching Qt 6.11.1 macOS host tools as well. Release
-builds also require `cargo-about` 0.9.1 for dependency notices:
+builds also require `cargo-about` 0.9.3 for dependency notices:
 
 ```sh
-cargo install cargo-about --version 0.9.1 --locked --features cli
+cargo install cargo-about --version 0.9.3 --locked --features cli
 ```
 
 The official Qt kit contains an arm64

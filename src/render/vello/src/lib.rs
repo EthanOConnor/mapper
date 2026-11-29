@@ -1056,7 +1056,7 @@ fn inject_surface_target_failures(count: u32) {
 
 fn take_injected_failure() -> bool {
     INJECTED_FRAME_FAILURES
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
             count.checked_sub(1)
         })
         .is_ok()
@@ -2300,7 +2300,7 @@ fn apply_surface_state(
         return;
     };
     let injected_failure = INJECTED_TARGET_FAILURES
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
             count.checked_sub(1)
         })
         .is_ok();

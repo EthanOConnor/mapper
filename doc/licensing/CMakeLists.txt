@@ -132,7 +132,7 @@ if(mapper_cargo_about)
 	set(rust_notice_count 1)
 elseif(Mapper_PACKAGE_BUILD)
 	message(FATAL_ERROR
-		"Package builds require cargo-about 0.9.1 for locked Rust dependency notices")
+		"Package builds require cargo-about 0.9.3 for locked Rust dependency notices")
 endif()
 
 # Official Qt binary archives contain one SPDX document per installed module.

@@ -16,11 +16,11 @@ concurrency:
 
 env:
   CACHE_SCHEMA: v4
-  CARGO_ABOUT_VERSION: "0.9.1"
+  CARGO_ABOUT_VERSION: "0.9.3"
   CMAKE_BUILD_PARALLEL_LEVEL: 4
   # Newest stable Qt release supported by the complete public installer matrix.
   QT_VERSION: "6.10.3"
-  RUST_VERSION: "1.97.1"
+  RUST_VERSION: "1.100.1"
   VCPKG_MAX_CONCURRENCY: 4
   VCPKG_ROOT: ${{ github.workspace }}/.vcpkg
   VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-cache
