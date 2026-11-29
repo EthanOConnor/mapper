@@ -21,12 +21,14 @@
 package org.openorienteering.mapper;
 
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.location.LocationManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.PowerManager;
+import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.view.Display;
 import android.view.Surface;
@@ -106,6 +108,102 @@ public class MapperActivity extends QtActivity
 			return uri.toString();
 		}
 		return "";
+	}
+
+	private static final int OPEN_DOCUMENT_REQUEST = 0x4d4f;  // "MO"
+	private static final Object openDocumentLock = new Object();
+	private static boolean openDocumentPending;
+	private static String openDocumentResult;
+
+	/**
+	 * Show the system document picker, starting at initialUri when it is not
+	 * empty. Qt's own file dialog passes the initial location as a String
+	 * extra, which the picker ignores: it reads EXTRA_INITIAL_URI only as a
+	 * Uri. mimeTypeList is comma-separated. Poll takeOpenDocumentResult()
+	 * for the outcome.
+	 */
+	public static boolean openDocument(String mimeTypeList, String initialUri)
+	{
+		final MapperActivity activity = instance;
+		if (activity == null)
+			return false;
+		final String[] mimeTypes = mimeTypeList == null || mimeTypeList.isEmpty()
+			? new String[0] : mimeTypeList.split(",");
+		synchronized (openDocumentLock)
+		{
+			openDocumentPending = true;
+			openDocumentResult = null;
+		}
+		activity.runOnUiThread(() -> {
+			Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+			intent.addCategory(Intent.CATEGORY_OPENABLE);
+			intent.setType(mimeTypes.length == 1 ? mimeTypes[0] : "*/*");
+			if (mimeTypes.length > 0)
+				intent.putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes);
+			if (initialUri != null && !initialUri.isEmpty())
+				intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, Uri.parse(initialUri));
+			try
+			{
+				activity.startActivityForResult(intent, OPEN_DOCUMENT_REQUEST);
+			}
+			catch (ActivityNotFoundException e)
+			{
+				finishOpenDocument("");
+			}
+		});
+		return true;
+	}
+
+	/** The picked document URI, "" when cancelled, or null while the picker is open. */
+	public static String takeOpenDocumentResult()
+	{
+		synchronized (openDocumentLock)
+		{
+			if (openDocumentPending)
+				return null;
+			String result = openDocumentResult == null ? "" : openDocumentResult;
+			openDocumentResult = null;
+			return result;
+		}
+	}
+
+	private static void finishOpenDocument(String uri)
+	{
+		synchronized (openDocumentLock)
+		{
+			openDocumentResult = uri;
+			openDocumentPending = false;
+		}
+	}
+
+	@Override
+	protected void onActivityResult(int requestCode, int resultCode, Intent data)
+	{
+		if (requestCode != OPEN_DOCUMENT_REQUEST)
+		{
+			super.onActivityResult(requestCode, resultCode, data);
+			return;
+		}
+		String result = "";
+		Uri uri = data == null ? null : data.getData();
+		if (resultCode == RESULT_OK && uri != null)
+		{
+			int flags = data.getFlags()
+				& (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+			if (flags != 0)
+			{
+				try
+				{
+					getContentResolver().takePersistableUriPermission(uri, flags);
+				}
+				catch (SecurityException ignored)
+				{
+					// Some providers grant access without offering persistence.
+				}
+			}
+			result = uri.toString();
+		}
+		finishOpenDocument(result);
 	}
 
 	/** Offer the system battery-optimization exemption required by live tracking. */
