@@ -66,7 +66,9 @@
 
 #if defined(Q_OS_ANDROID)
 #  include <QCoreApplication>
+#  include <QEventLoop>
 #  include <QJniObject>
+#  include <QMimeDatabase>
 #  include <QScreen>
 #endif
 
@@ -118,6 +120,96 @@
 
 
 namespace OpenOrienteering {
+
+namespace {
+
+#if defined(Q_OS_ANDROID)
+
+/**
+ * Returns the document picker's start location for a map: a content URI as
+ * is, or the external storage provider's document URI for a file in shared
+ * storage. Returns an empty string for other paths.
+ */
+QString androidPickerLocation(const QString& path)
+{
+	if (DocumentPath::isContentUri(path))
+		return path;
+	static const QRegularExpression shared_storage(QStringLiteral("^(/sdcard|/storage/emulated/[0-9]+)/(.+)$"));
+	auto const match = shared_storage.match(QFileInfo(path).absoluteFilePath());
+	if (!match.hasMatch())
+		return {};
+	return QStringLiteral("content://com.android.externalstorage.documents/document/")
+	       + QString::fromLatin1(QUrl::toPercentEncoding(QLatin1String("primary:") + match.captured(2)));
+}
+
+/**
+ * Returns the MIME types for the name filters, as Qt's Android file dialog
+ * derives them.
+ */
+QStringList androidPickerMimeTypes(const QString& filters)
+{
+	static const QRegularExpression pattern(QStringLiteral("(\\*\\.[a-z0-9 .]+)"));
+	QMimeDatabase db;
+	QStringList mime_types;
+	for (const auto& filter : filters.split(QStringLiteral(";;"), Qt::SkipEmptyParts))
+	{
+		auto matches = pattern.globalMatch(filter);
+		while (matches.hasNext())
+		{
+			auto const extensions = matches.next().captured(1).trimmed();
+			if (extensions != QLatin1String("*"))
+				mime_types.append(db.mimeTypeForFile(extensions, QMimeDatabase::MatchExtension).name());
+		}
+	}
+	mime_types.removeDuplicates();
+	return mime_types;
+}
+
+/**
+ * Shows the system document picker and returns the picked document's URI,
+ * or an empty string when cancelled.
+ *
+ * This replaces QFileDialog, whose Android helper passes the initial
+ * location as a String extra, which the picker ignores. The picker starts
+ * in the folder of the given document URI, or in OOMapper.
+ */
+QString getAndroidOpenDocument(const QString& filters, QString initial_uri)
+{
+	if (initial_uri.isEmpty())
+		initial_uri = QStringLiteral("content://com.android.externalstorage.documents/document/primary%3AOOMapper");
+	auto const mime_types = QJniObject::fromString(androidPickerMimeTypes(filters).join(QLatin1Char(',')));
+	auto const initial = QJniObject::fromString(initial_uri);
+	if (!QJniObject::callStaticMethod<jboolean>(
+	        "org/openorienteering/mapper/MapperActivity", "openDocument",
+	        "(Ljava/lang/String;Ljava/lang/String;)Z",
+	        mime_types.object<jstring>(), initial.object<jstring>()))
+	{
+		return {};
+	}
+
+	// The result arrives on the Android UI thread. Qt may pause this event
+	// loop while the picker covers the app, so poll instead of waiting for
+	// a notification.
+	QString result;
+	QEventLoop loop;
+	QTimer poll;
+	QObject::connect(&poll, &QTimer::timeout, &loop, [&result, &loop]() {
+		auto const value = QJniObject::callStaticObjectMethod(
+		    "org/openorienteering/mapper/MapperActivity", "takeOpenDocumentResult",
+		    "()Ljava/lang/String;");
+		if (!value.isValid())
+			return;  // still picking
+		result = value.toString();
+		loop.quit();
+	});
+	poll.start(100);
+	loop.exec();
+	return result;
+}
+
+#endif  // Q_OS_ANDROID
+
+}  // namespace
 
 constexpr int MainWindow::max_recent_files;
 
@@ -710,6 +802,12 @@ void MainWindow::setMostRecentlyUsedFile(const QString& path)
 	{
 		Settings& settings = Settings::getInstance();
 		
+#if defined(Q_OS_ANDROID)
+		// The picker starts in the folder of the document passed to it.
+		const auto picker_location = androidPickerLocation(identity);
+		if (!picker_location.isEmpty())
+			QSettings().setValue(QString::fromLatin1("openDocumentUri"), picker_location);
+#endif
 		// Update least recently used directory
 		if (!DocumentPath::isContentUri(identity))
 		{
@@ -3788,6 +3886,9 @@ MainWindow::FileInfo MainWindow::getOpenFileName(QWidget* parent, const QString&
 		QMessageBox::warning(parent, tr("Document access"), picker_error);
 	if (!selected)
 		path.clear();
+#elif defined(Q_OS_ANDROID)
+	path = getAndroidOpenDocument(
+		filters, settings.value(QString::fromLatin1("openDocumentUri")).toString());
 #else
 	path = FileDialog::getOpenFileName(
 		parent, title, open_directory, filters, &filter);
