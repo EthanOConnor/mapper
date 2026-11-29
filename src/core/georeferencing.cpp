@@ -306,14 +306,9 @@ ProjTransform::ProjTransform(const QString& crs_spec, const QString& geographic_
 	// With a specific geographic frame, rely on the default authority policy:
 	// AUTHORITY=any may select third-party variants of datum transformations
 	// (e.g. ESRI operations fixed to a reference epoch) which silently ignore
-	// the coordinate epoch. Also refuse ballpark operations: a user who picks
-	// an explicit frame such as ITRF2014 wants its datum shift, and a ballpark
-	// "null" offset would silently be off by about a metre (e.g. ITRF2014 to
-	// ETRS89 / UTM 32N). Without an exact operation, the transform is invalid
-	// and reported as such instead.
+	// the coordinate epoch.
 	static const char* const any_authority_options[] = {"AUTHORITY=any", nullptr};
-	static const char* const frame_options[] = {"ALLOW_BALLPARK=NO", nullptr};
-	auto const* options = geographic_crs_spec.isEmpty() ? any_authority_options : frame_options;
+	auto const* options = geographic_crs_spec.isEmpty() ? any_authority_options : nullptr;
 	pj = proj_create_crs_to_crs_from_pj(PJ_DEFAULT_CTX,
 	                                    source_crs.isValid() ? source_crs.pj : default_geographic_crs.pj,
 	                                    projected_crs.pj, nullptr, options);

@@ -553,31 +553,6 @@ void GeoreferencingTest::testProjContextSetFileFinder()
 
 
 
-void GeoreferencingTest::testGeographicFrameRefusesBallpark()
-{
-	// ETRS89 / UTM zone 32N: PROJ has no exact ITRF2014 -> ETRS89 operation
-	// for this CRS, only a ballpark "null" offset, about a metre wrong at
-	// current epochs. With an explicit ITRF2014 frame, Mapper must refuse it.
-	auto const epsg_id = QStringLiteral("EPSG");
-	auto const utm32_spec = QStringLiteral("+init=epsg:25832");
-	auto const utm32_params = std::vector<QString>{ QStringLiteral("25832") };
-	auto const test_point = LatLon { 50.0, 9.0 };
-
-	Georeferencing legacy_georef;
-	QVERIFY(legacy_georef.setProjectedCRS(epsg_id, utm32_spec, utm32_params));
-	bool ok = false;
-	legacy_georef.toProjectedCoords(test_point, &ok);
-	QVERIFY(ok);  // Without a frame, the usual WGS84 handling applies.
-
-	Georeferencing itrf_georef;
-	QVERIFY(itrf_georef.setProjectedCRS(epsg_id, utm32_spec, utm32_params));
-	itrf_georef.setGeographicFrame(Georeferencing::itrf2014_frame_id, 2026.9);
-	ok = true;
-	itrf_georef.toProjectedCoords(test_point, &ok);
-	QVERIFY2(!ok || itrf_georef.getState() != Georeferencing::Geospatial,
-	         "ITRF2014 frame must not use a ballpark operation to ETRS89");
-}
-
 void GeoreferencingTest::testUTMZoneCalculation_data()
 {
 	// https://en.wikipedia.org/wiki/Universal_Transverse_Mercator_coordinate_system

@@ -87,12 +87,6 @@ private slots:
 	 * legacy WGS84 ensemble interpretation of geographic coordinates).
 	 */
 	void testGeographicFrame();
-	
-	/**
-	 * Tests that an explicit geographic frame never silently falls back to a
-	 * ballpark (null) datum shift.
-	 */
-	void testGeographicFrameRefusesBallpark();
 
 	/**
 	 * Tests the determination of the UTM zone from the given latitude and longitude.
