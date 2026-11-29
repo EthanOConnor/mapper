@@ -73,6 +73,8 @@ public:
 	static void injectFrameFailuresForTesting(unsigned count);
 	/** Test hook: fails the next \a count GPU device creations for the native surface. */
 	static void injectSurfaceTargetFailuresForTesting(unsigned count);
+	/** Test hook: refuses the next \a count surface configurations, as on a locked desktop. */
+	static void injectSurfaceConfigureFailuresForTesting(unsigned count);
 	std::size_t cachedSceneCount() const noexcept;
 	std::size_t encodedSceneCount() const noexcept;
 	std::size_t cachedImageCount() const noexcept;

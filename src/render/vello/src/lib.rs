@@ -185,6 +185,7 @@ mod ffi {
         fn renderer_last_error(renderer: &Renderer) -> String;
         fn inject_frame_failures(count: u32);
         fn inject_surface_target_failures(count: u32);
+        fn inject_surface_configure_failures(count: u32);
     }
 }
 
@@ -1057,6 +1058,34 @@ fn inject_surface_target_failures(count: u32) {
     INJECTED_TARGET_FAILURES.store(count, Ordering::SeqCst);
 }
 
+/// Test hook: the number of upcoming surface configurations to fail, as on a
+/// locked desktop.
+static INJECTED_CONFIGURE_FAILURES: AtomicU32 = AtomicU32::new(0);
+
+fn inject_surface_configure_failures(count: u32) {
+    INJECTED_CONFIGURE_FAILURES.store(count, Ordering::SeqCst);
+}
+
+/// Configures the surface, reporting a refused configuration instead of
+/// leaving it to the device's uncaptured-error handler.
+fn configure_surface(
+    surface: &wgpu::Surface<'static>,
+    device: &wgpu::Device,
+    config: &wgpu::SurfaceConfiguration,
+) -> bool {
+    if INJECTED_CONFIGURE_FAILURES
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+            count.checked_sub(1)
+        })
+        .is_ok()
+    {
+        return false;
+    }
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    surface.configure(device, config);
+    pollster::block_on(scope.pop()).is_none()
+}
+
 fn take_injected_failure() -> bool {
     INJECTED_FRAME_FAILURES
         .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
@@ -1076,6 +1105,10 @@ struct SurfaceTarget {
     blend_blitter: TextureBlitter,
     compositor: GroupCompositor,
     config: wgpu::SurfaceConfiguration,
+    /// Whether the last surface configuration succeeded. A window on a locked
+    /// desktop, or one being minimized, can refuse it for a while; such a
+    /// surface must not be asked for a texture (wgpu panics on that).
+    configured: bool,
     render_texture: Option<RenderTexture>,
     platform: u8,
     window: u64,
@@ -1544,7 +1577,7 @@ fn create_surface_target(
         .find(|mode| *mode == wgpu::CompositeAlphaMode::Opaque)
         .unwrap_or(wgpu::CompositeAlphaMode::Auto);
     config.desired_maximum_frame_latency = 2;
-    surface.configure(&device, &config);
+    let configured = configure_surface(&surface, &device, &config);
     let renderer = VelloRenderer::new(
         &device,
         RendererOptions {
@@ -1572,6 +1605,7 @@ fn create_surface_target(
         blend_blitter,
         compositor,
         config,
+        configured,
         render_texture: None,
         platform: state.platform,
         window: state.window,
@@ -1630,13 +1664,20 @@ impl SurfaceTarget {
     fn resize(&mut self, width: u32, height: u32) {
         let width = width.max(1);
         let height = height.max(1);
-        if self.config.width == width && self.config.height == height {
+        if self.configured && self.config.width == width && self.config.height == height {
             return;
+        }
+        if self.config.width != width || self.config.height != height {
+            self.render_texture = None;
         }
         self.config.width = width;
         self.config.height = height;
-        self.surface.configure(&self.device, &self.config);
-        self.render_texture = None;
+        self.configure();
+    }
+
+    fn configure(&mut self) -> bool {
+        self.configured = configure_surface(&self.surface, &self.device, &self.config);
+        self.configured
     }
 
     fn render_texture(&mut self, width: u32, height: u32) -> &wgpu::TextureView {
@@ -1916,10 +1957,17 @@ fn compose_steps(frame: &FrameBuilder) -> Result<Vec<RenderStep>, &'static str> 
 
 fn acquire_surface_texture(target: &mut SurfaceTarget) -> Result<wgpu::SurfaceTexture, u8> {
     use wgpu::CurrentSurfaceTexture as Current;
+    // An unconfigured surface is temporarily unavailable (e.g. a locked
+    // desktop), not a fault: retry later rather than recreating the device.
+    if !target.configured && !target.configure() {
+        return Err(FRAME_TARGET_UNAVAILABLE);
+    }
     match target.surface.get_current_texture() {
         Current::Success(texture) | Current::Suboptimal(texture) => Ok(texture),
         Current::Outdated => {
-            target.surface.configure(&target.device, &target.config);
+            if !target.configure() {
+                return Err(FRAME_TARGET_UNAVAILABLE);
+            }
             match target.surface.get_current_texture() {
                 Current::Success(texture) | Current::Suboptimal(texture) => Ok(texture),
                 Current::Lost | Current::Outdated | Current::Validation => Err(FRAME_SURFACE_LOST),

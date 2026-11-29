@@ -618,6 +618,8 @@ void VelloRendererTest::mapCorpusMatchesReference()
 
 void VelloRendererTest::nativeSurfaceLifecyclePresentsCurrentFrame()
 {
+	if (qEnvironmentVariableIsSet("MAPPER_TEST_SKIP_ONSCREEN"))
+		QSKIP("Needs a visible on-screen window (MAPPER_TEST_SKIP_ONSCREEN is set: the display is locked or absent)");
 	Map map;
 	QVERIFY(map.loadFrom(example(QStringLiteral("complete map.omap"))));
 	QWidget host;
@@ -666,6 +668,8 @@ void VelloRendererTest::nativeSurfaceLifecyclePresentsCurrentFrame()
 
 void VelloRendererTest::gpuFaultsRecoverWithoutAborting()
 {
+	if (qEnvironmentVariableIsSet("MAPPER_TEST_SKIP_ONSCREEN"))
+		QSKIP("Needs a visible on-screen window (MAPPER_TEST_SKIP_ONSCREEN is set: the display is locked or absent)");
 	Map map;
 	QVERIFY(map.loadFrom(example(QStringLiteral("complete map.omap"))));
 	QWidget host;
@@ -741,6 +745,21 @@ void VelloRendererTest::gpuFaultsRecoverWithoutAborting()
 	QVERIFY(canvas.renderFailed());
 	render::VelloRenderer::injectSurfaceTargetFailuresForTesting(0);
 	render::VelloRenderer::injectFrameFailuresForTesting(0);
+
+	// A surface which refuses its configuration for a while, as on a locked
+	// desktop, is not a fault: frames wait, then present, and nobody is told.
+	auto const sixth = mapFrame(map, canvas.size());
+	canvas.setFrame(sixth);
+	QVERIFY2(waitForPresentedResult(canvas, sixth->id), canvas.lastError().c_str());
+	auto const reports_before = failure_reports;
+	render::VelloRenderer::injectSurfaceConfigureFailuresForTesting(5);
+	host.resize(host.width() + 16, host.height());  // forces a reconfiguration
+	auto const seventh = mapFrame(map, canvas.size());
+	canvas.setFrame(seventh);
+	QVERIFY2(waitForPresentedResult(canvas, seventh->id), canvas.lastError().c_str());
+	QCOMPARE(failure_reports, reports_before);
+	QVERIFY(!canvas.renderFailed());
+	render::VelloRenderer::injectSurfaceConfigureFailuresForTesting(0);
 }
 
 void VelloRendererTest::nativeSurfacePresentsConsecutiveFrames()
@@ -749,6 +768,8 @@ void VelloRendererTest::nativeSurfacePresentsConsecutiveFrames()
 	// first one after the surface appears. This guards the swap-chain
 	// acquire/present path (wgpu 30 moved present() to Queue::present()),
 	// which offscreen rendering and single-frame checks never exercise.
+	if (qEnvironmentVariableIsSet("MAPPER_TEST_SKIP_ONSCREEN"))
+		QSKIP("Needs a visible on-screen window (MAPPER_TEST_SKIP_ONSCREEN is set: the display is locked or absent)");
 	Map map;
 	QVERIFY(map.loadFrom(example(QStringLiteral("complete map.omap"))));
 	auto const snapshot = map.publishRenderSnapshot();
