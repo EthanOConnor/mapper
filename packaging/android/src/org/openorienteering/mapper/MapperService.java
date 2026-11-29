@@ -20,6 +20,7 @@
 package org.openorienteering.mapper;
 
 import android.app.Notification;
+import org.openorienteering.mapper.qt612test.R;  // TEST ONLY: side-by-side package
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
