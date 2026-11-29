@@ -1457,6 +1457,7 @@ async fn request_adapter<'a>(
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
             compatible_surface,
+            apply_limit_buckets: false,
         })
         .await
 }
@@ -2104,7 +2105,7 @@ fn render_frame(target: &mut SurfaceTarget, frame: &FrameBuilder) -> Result<(), 
         height,
     };
     render_steps(&mut ctx, frame.header.background, &steps).map_err(|_| FRAME_ERROR)?;
-    output.present();
+    target.queue.present(output);
     Ok(())
 }
 
@@ -2239,7 +2240,9 @@ fn render_offscreen(target: &mut OffscreenTarget, frame: &FrameBuilder) -> Resul
         .recv()
         .map_err(|_| "offscreen readback callback disconnected".to_owned())?
         .map_err(|error| format!("offscreen readback mapping failed: {error}"))?;
-    let mapped = slice.get_mapped_range();
+    let mapped = slice
+        .get_mapped_range()
+        .map_err(|error| format!("offscreen readback range failed: {error}"))?;
     let output_size = usize::try_from(resources.unpadded_bytes_per_row)
         .ok()
         .and_then(|row| row.checked_mul(height as usize))

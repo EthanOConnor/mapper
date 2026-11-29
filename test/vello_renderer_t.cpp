@@ -743,4 +743,75 @@ void VelloRendererTest::gpuFaultsRecoverWithoutAborting()
 	render::VelloRenderer::injectFrameFailuresForTesting(0);
 }
 
+void VelloRendererTest::nativeSurfacePresentsConsecutiveFrames()
+{
+	// Every new frame must reach Presented on a native surface, not only the
+	// first one after the surface appears. This guards the swap-chain
+	// acquire/present path (wgpu 30 moved present() to Queue::present()),
+	// which offscreen rendering and single-frame checks never exercise.
+	Map map;
+	QVERIFY(map.loadFrom(example(QStringLiteral("complete map.omap"))));
+	auto const snapshot = map.publishRenderSnapshot();
+	QVERIFY(snapshot);
+	QWidget host;
+	host.setWindowFlag(Qt::WindowStaysOnTopHint);
+	auto* layout = new QVBoxLayout(&host);
+	layout->setContentsMargins(0, 0, 0, 0);
+	presentation::VelloCanvas canvas;
+	layout->addWidget(&canvas);
+	host.resize(640, 480);
+	host.show();
+	QVERIFY(QTest::qWaitForWindowExposed(&host, 15000));
+	host.raise();
+	host.activateWindow();
+	QTRY_COMPARE(canvas.surfaceState().phase, presentation::SurfacePhase::Exposed);
+	QTest::qWait(250);
+
+	auto const viewport = canvas.size();
+	auto const extent = map.calculateExtent(true).toAlignedRect().adjusted(-1, -1, 1, 1);
+	auto const fit = std::min(
+		(viewport.width() - 40.0) / extent.width(),
+		(viewport.height() - 40.0) / extent.height()
+	);
+	// One planner, so frame ids are distinct and increasing.
+	render::FramePlanner planner;
+	render::FrameId previous_id = 0;
+	for (auto const zoom : {1.0, 1.5, 2.0, 3.0, 4.5, 1.0})
+	{
+		auto const scale = fit * zoom;
+		QTransform transform;
+		transform.translate(viewport.width() / 2.0, viewport.height() / 2.0);
+		transform.scale(scale, scale);
+		transform.translate(-extent.center().x(), -extent.center().y());
+		auto const visible = QRectF(extent.center().x() - viewport.width() / (2 * scale),
+		                            extent.center().y() - viewport.height() / (2 * scale),
+		                            viewport.width() / scale, viewport.height() / scale);
+		auto const frame = planner.plan(*snapshot, {
+			{
+				std::uint32_t(viewport.width()),
+				std::uint32_t(viewport.height()),
+				1,
+				render::fromQTransform(transform),
+			},
+			{
+				render::fromQRectF(visible),
+				scale,
+				RenderConfig::Screen | RenderConfig::HelperSymbols,
+				1,
+			},
+			false,
+		});
+		QVERIFY(frame);
+		QVERIFY(frame->id > previous_id);
+		previous_id = frame->id;
+		canvas.setFrame(frame);
+		auto const result = waitForPresentedResult(canvas, frame->id);
+		QVERIFY2(result, qPrintable(QStringLiteral("frame %1 at zoom %2 was not presented: %3")
+		                            .arg(frame->id).arg(zoom)
+		                            .arg(QString::fromStdString(canvas.lastError()))));
+		QCOMPARE(result->completion.status, render::FrameStatus::Presented);
+		QCOMPARE(result->surface_sequence, canvas.surfaceState().sequence);
+	}
+}
+
 QTEST_MAIN(VelloRendererTest)
