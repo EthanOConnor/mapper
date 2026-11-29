@@ -545,6 +545,10 @@ void GeoreferencingTest::testProjContextSetFileFinder()
 	Georeferencing fake_georef;
 	fake_georef.setProjectedCRS(QStringLiteral("Fake CRS"), QStringLiteral("+init=fake_crs:123"));
 	QVERIFY(finder_called);
+	
+	// Restore the default lookup: the fake finder must not answer the grid
+	// and resource lookups of later tests on the shared default context.
+	proj_context_set_file_finder(nullptr, nullptr, nullptr);
 }
 
 
