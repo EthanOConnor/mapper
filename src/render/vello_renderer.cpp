@@ -786,6 +786,11 @@ void VelloRenderer::injectFrameFailuresForTesting(unsigned count)
 	ffi::inject_frame_failures(count);
 }
 
+void VelloRenderer::injectSurfaceTargetFailuresForTesting(unsigned count)
+{
+	ffi::inject_surface_target_failures(count);
+}
+
 std::size_t VelloRenderer::cachedSceneCount() const noexcept
 {
 	return impl_->cached_scene_count.load(std::memory_order_relaxed);

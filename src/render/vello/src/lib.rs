@@ -184,6 +184,7 @@ mod ffi {
         fn renderer_try_take_result(renderer: &Renderer) -> FrameResult;
         fn renderer_last_error(renderer: &Renderer) -> String;
         fn inject_frame_failures(count: u32);
+        fn inject_surface_target_failures(count: u32);
     }
 }
 
@@ -1043,6 +1044,14 @@ static INJECTED_FRAME_FAILURES: AtomicU32 = AtomicU32::new(0);
 
 fn inject_frame_failures(count: u32) {
     INJECTED_FRAME_FAILURES.store(count, Ordering::SeqCst);
+}
+
+/// Test hook: the number of upcoming surface target creations to fail, as if
+/// no GPU device could be created after a fault.
+static INJECTED_TARGET_FAILURES: AtomicU32 = AtomicU32::new(0);
+
+fn inject_surface_target_failures(count: u32) {
+    INJECTED_TARGET_FAILURES.store(count, Ordering::SeqCst);
 }
 
 fn take_injected_failure() -> bool {
@@ -2287,7 +2296,17 @@ fn apply_surface_state(
         }
         return;
     };
-    match prepared.and_then(|prepared| create_surface_target(state, prepared)) {
+    let injected_failure = INJECTED_TARGET_FAILURES
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+            count.checked_sub(1)
+        })
+        .is_ok();
+    let created = if injected_failure {
+        Err("injected GPU device creation failure".to_owned())
+    } else {
+        prepared.and_then(|prepared| create_surface_target(state, prepared))
+    };
+    match created {
         Ok(created) => {
             *target = Some(created);
             set_error(last_error, "");

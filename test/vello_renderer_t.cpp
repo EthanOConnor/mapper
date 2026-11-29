@@ -724,6 +724,22 @@ void VelloRendererTest::gpuFaultsRecoverWithoutAborting()
 	canvas.setFrame(fourth);
 	QVERIFY2(waitForPresentedResult(canvas, fourth->id), canvas.lastError().c_str());
 	QVERIFY(!canvas.renderFailed());
+
+	// A fault after which no new GPU device can be created must also end in
+	// one report, not in an endless retry loop.
+	render::VelloRenderer::injectFrameFailuresForTesting(1);
+	render::VelloRenderer::injectSurfaceTargetFailuresForTesting(1000);
+	auto const fifth = mapFrame(map, canvas.size());
+	canvas.setFrame(fifth);
+	elapsed.restart();
+	while (failure_reports == 1 && elapsed.elapsed() < 10000)
+	{
+		canvas.takeResult();
+		QTest::qWait(10);
+	}
+	QCOMPARE(failure_reports, 2);
+	QVERIFY(canvas.renderFailed());
+	render::VelloRenderer::injectSurfaceTargetFailuresForTesting(0);
 	render::VelloRenderer::injectFrameFailuresForTesting(0);
 }
 

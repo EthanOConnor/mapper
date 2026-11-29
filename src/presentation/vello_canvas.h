@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -65,8 +66,9 @@ public:
 	 * A failed frame (e.g. after a GPU driver reset, sleep/resume or a GPU
 	 * switch) discards the GPU device, and the canvas recreates it a few times
 	 * with increasing delays. If that does not help, the handler is told the
-	 * renderer's error. Rendering resumes by itself if a later frame succeeds,
-	 * e.g. after a resize or re-exposure.
+	 * renderer's error. Afterwards, each new frame (e.g. after an edit, a pan
+	 * or a resize) makes one more attempt, and rendering resumes by itself
+	 * when one succeeds.
 	 */
 	void setRenderFailureHandler(std::function<void(const QString&)> handler);
 	/** Number of recovery attempts before the failure handler is called. */
@@ -94,6 +96,8 @@ private:
 	QTimer recovery_timer_;
 	std::function<void(const QString&)> render_failure_handler_;
 	int consecutive_failures_ = 0;
+	std::uint64_t frame_generation_ = 0;  ///< Counts setFrame() and setCameraFrame() calls
+	std::uint64_t last_recovery_generation_ = 0;
 	bool render_failed_ = false;
 	std::deque<render::VelloFrameResult> results_;
 	std::optional<render::VelloFrameResult> last_result_;

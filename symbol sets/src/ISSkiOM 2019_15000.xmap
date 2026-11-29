@@ -264,7 +264,7 @@
     </colors>
     <barrier version="6" required="0.6.0">
         <symbols count="36" id="ISSkiOM 2019">
-            <symbol type="16" id="0" code="301.1" name="Crossable body of water, with bank line">
+            <symbol type="16" uuid="c9298301-f140-4cff-a516-bce2759521f3" id="0" code="301.1" name="Crossable body of water, with bank line">
                 <description>When a body of water is allowed to be crossed, the colour shall be 50% blue. The bank line of the crossable waterbody is presented in ski orienteering map like in ISOM Shallow body of water (302).</description>
                 <combined_symbol parts="2">
                     <part symbol="5"/>
@@ -272,7 +272,7 @@
                 </combined_symbol>
 <icon src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABYAAAAWCAYAAADEtGw7AAAACXBIWXMAAA7EAAAOxAGVKw4bAAAATklEQVQ4jWMU/PL/3Pf/DOoMVATcDAw3GTk+//+6nZOBi5oGe3xj+MFETQORwajBowaPGjxq8KjBowaTBxiFv/w/9+UfgyY1DeVhZLgGAAAKEb4RXJ9FAAAAAElFTkSuQmCC"/>
             </symbol>
-            <symbol type="16" id="1" code="301.2" name="Body of water that shall not be crossed, with bank line">
+            <symbol type="16" uuid="faf79f15-1767-4c33-b9b8-61ac1a49eb2d" id="1" code="301.2" name="Body of water that shall not be crossed, with bank line">
                 <description>When a body of water is not covered with ice or shall not be crossed, the colour of the area shall be 100% blue. A black bank line indicates that the feature shall not be crossed.</description>
                 <combined_symbol parts="2">
                     <part symbol="2"/>
@@ -280,35 +280,35 @@
                 </combined_symbol>
 <icon src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABYAAAAWCAYAAADEtGw7AAAACXBIWXMAAA7EAAAOxAGVKw4bAAAAUUlEQVQ4jWNgYGbexMDA8J+qmJl5EyOUw8AQHM5AFbB2JQMDAwMDC9zQ+SuoYzDUcCbqmYYKRg0eNXjU4FGDRw0eHAZDahBodUIVADeLRpUpAOkUM9bNALKgAAAAAElFTkSuQmCC"/>
             </symbol>
-            <symbol type="4" id="2" code="301.3" name="Body of water that shall not be crossed">
+            <symbol type="4" uuid="0aa0018f-2384-42c4-b202-29d2588f6b24" id="2" code="301.3" name="Body of water that shall not be crossed">
                 <description>When a body of water is not covered with ice or shall not be crossed, the colour of the area shall be 100% blue. A black bank line indicates that the feature shall not be crossed.</description>
                 <area_symbol inner_color="16" min_area="1000" patterns="0"/>
 <icon src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABYAAAAWCAIAAABL1vtsAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAAH0lEQVQ4jWNk+PSfgTLARKH+USNGjRg1YtSIUSPIAgCt1AIdbYPnGQAAAABJRU5ErkJggg=="/>
             </symbol>
-            <symbol type="2" id="3" code="301.4" name="Body of water that shall not be crossed, bank line">
+            <symbol type="2" uuid="24af06b4-6a99-45e6-92cb-684f242e5b3f" id="3" code="301.4" name="Body of water that shall not be crossed, bank line">
                 <description>A black bank line indicates that the feature shall not be crossed.</description>
                 <line_symbol color="3" line_width="180" minimum_length="0" join_style="0" cap_style="0" start_offset="0" end_offset="0" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4000" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
             </symbol>
-            <symbol type="4" id="4" code="302.1" name="Crossable body of water">
+            <symbol type="4" uuid="b4236200-6343-46fa-afb8-1c8183b10e2b" id="4" code="302.1" name="Crossable body of water">
                 <description>When a body of water is allowed to be crossed, the colour shall be 50% blue. The bank line of the crossable waterbody is presented in ski orienteering map like in ISOM Shallow body of water (302).</description>
                 <area_symbol inner_color="18" min_area="500" patterns="0"/>
 <icon src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABYAAAAWCAIAAABL1vtsAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAAH0lEQVQ4jWPc/+c/A2WAiUL9o0aMGjFqxKgRo0aQBQAyngLmdBowpwAAAABJRU5ErkJggg=="/>
             </symbol>
-            <symbol type="2" id="5" code="302.2" name="Crossable body of water, bank line">
+            <symbol type="2" uuid="e7979b61-b421-43e6-a253-44ad19c7c3c5" id="5" code="302.2" name="Crossable body of water, bank line">
                 <description>The bank line of the crossable waterbody is presented in ski orienteering map like in ISOM Shallow body of water (302).</description>
                 <line_symbol color="6" line_width="100" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="1250" break_length="250" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
             </symbol>
-            <symbol type="4" id="6" code="310.1" name="Marsh (in ski orienteering map)">
+            <symbol type="4" uuid="31d5e62d-6860-4a01-b916-dbea2094bec6" id="6" code="310.1" name="Marsh (in ski orienteering map)">
                 <description>The marshes shall be shown with the same symbol as Indistinct marsh (310) in the orienteering map specification, so that the track symbols drawn can be read more clearly.</description>
                 <area_symbol inner_color="-1" min_area="1400" patterns="2">
                     <pattern type="2" angle="0" line_spacing="600" line_offset="0" offset_along_line="0" point_distance="1150">
-                        <symbol type="1" code="" name="Pattern fill 1">
+                        <symbol type="1" uuid="b99350a3-5193-4666-adaa-987bfe5285d4" code="" name="Pattern fill 1">
                             <point_symbol rotatable="true" inner_radius="1000" inner_color="-1" outer_width="0" outer_color="-1" elements="1">
                                 <element>
-                                    <symbol type="2" code="">
+                                    <symbol type="2" uuid="1e646c69-282c-4ef6-872c-35cb19898558" code="">
                                         <line_symbol color="16" line_width="100" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4000" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
                                     </symbol>
-                                    <object type="1">
+                                    <object type="1" uuid="55b4a225-829e-437e-ab45-52b38222ff84">
                                         <coords count="2">
                                             <coord x="-450" y="0"/>
                                             <coord x="450" y="0"/>
@@ -322,13 +322,13 @@
                         </symbol>
                     </pattern>
                     <pattern type="2" angle="0" line_spacing="600" line_offset="300" offset_along_line="575" point_distance="1150">
-                        <symbol type="1" code="" name="Pattern fill 2">
+                        <symbol type="1" uuid="0ee9c2a2-33ac-4713-ae4f-be2d0a4a72d3" code="" name="Pattern fill 2">
                             <point_symbol rotatable="true" inner_radius="1000" inner_color="-1" outer_width="0" outer_color="-1" elements="1">
                                 <element>
-                                    <symbol type="2" code="">
+                                    <symbol type="2" uuid="88e1ff16-1d42-488d-94fe-99cf2432c80c" code="">
                                         <line_symbol color="16" line_width="100" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4000" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
                                     </symbol>
-                                    <object type="1">
+                                    <object type="1" uuid="9305ee22-3790-4a76-b255-f3f1523d55d4">
                                         <coords count="2">
                                             <coord x="-450" y="0"/>
                                             <coord x="450" y="0"/>
@@ -343,18 +343,18 @@
                     </pattern>
                 </area_symbol>
             </symbol>
-            <symbol type="2" id="7" code="406.4" name="Vegetation: slow running, minimum width">
+            <symbol type="2" uuid="7573125a-2d3d-4ed7-aaf1-0f981c692411" id="7" code="406.4" name="Vegetation: slow running, minimum width">
                 <description>An area with dense vegetation (low visibility) which reduces running speed.</description>
                 <line_symbol color="29" line_width="400" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4000" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
             </symbol>
-            <symbol type="1" id="8" code="701" name="Start">
+            <symbol type="1" uuid="b7943875-089b-4eeb-8dcc-13137667e5c1" id="8" code="701" name="Start">
                 <description>The place where the orienteering starts. The centre of the triangle shows the precise position where the orienteering course starts. The start must be on a clearly identifiable point on the map. The triangle points in the direction of the first control.</description>
                 <point_symbol rotatable="true" inner_radius="1000" inner_color="-1" outer_width="0" outer_color="-1" elements="1">
                     <element>
-                        <symbol type="2" code="">
+                        <symbol type="2" uuid="547166cc-5f17-4ec4-8d60-02ac0959245c" code="">
                             <line_symbol color="8" line_width="500" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4001" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4001" break_length="1000" dashes_in_group="1" in_group_break_length="501" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="a55d5317-a9eb-4dfe-b96e-f51035b6e277">
                             <coords count="4">
                                 <coord x="-3147" y="1817"/>
                                 <coord x="0" y="-3633"/>
@@ -368,14 +368,14 @@
                     </element>
                 </point_symbol>
             </symbol>
-            <symbol type="1" id="9" code="702" name="Map issue point">
+            <symbol type="1" uuid="5157c561-4f4f-4919-a493-fa743355012d" id="9" code="702" name="Map issue point">
                 <description>If there is a marked route to the start point, the map issue point is marked using this symbol.</description>
                 <point_symbol rotatable="true" inner_radius="1000" inner_color="-1" outer_width="0" outer_color="-1" elements="1">
                     <element>
-                        <symbol type="2" code="">
+                        <symbol type="2" uuid="5643b1c8-568d-47a2-93f2-c2efe7c01c87" code="">
                             <line_symbol color="0" line_width="600" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4000" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="5a3e5600-ff58-4c20-8cd0-653103d6ae2a">
                             <coords count="2">
                                 <coord x="-1250" y="0"/>
                                 <coord x="1250" y="0"/>
@@ -387,14 +387,14 @@
                     </element>
                 </point_symbol>
             </symbol>
-            <symbol type="1" id="10" code="703" name="Control point and focus point">
+            <symbol type="1" uuid="e71892d4-e453-41ed-859d-18dc30098821" id="10" code="703" name="Control point and focus point">
                 <description>The focus point (i.e. the point in the centre of a control circle) shall be used to clarify the exact position of a control.</description>
                 <point_symbol inner_radius="2625" inner_color="-1" outer_width="500" outer_color="8" elements="1">
                     <element>
-                        <symbol type="1" code="">
+                        <symbol type="1" uuid="2dd2f543-81ad-4151-8ac9-19c550f4ce3d" code="">
                             <point_symbol inner_radius="325" inner_color="0" outer_width="0" outer_color="-1" elements="0"/>
                         </symbol>
-                        <object type="0">
+                        <object type="0" uuid="1a9799f4-c69c-4945-953d-d1015361b9ae">
                             <coords count="1">
                                 <coord x="0" y="0"/>
                             </coords>
@@ -402,7 +402,7 @@
                     </element>
                 </point_symbol>
             </symbol>
-            <symbol type="8" id="11" code="704" name="Control number">
+            <symbol type="8" uuid="ddf341b4-297b-45e8-bd56-0061bdeb8874" id="11" code="704" name="Control number">
                 <description>The number of the control is placed close to the control point circle in such a way that it does not obscure important detail.
 The numbers are orientated to north.</description>
                 <text_symbol icon_text="5">
@@ -410,18 +410,18 @@ The numbers are orientated to north.</description>
                     <text color="0" line_spacing="1" paragraph_spacing="0" character_spacing="0" kerning="true"/>
                 </text_symbol>
             </symbol>
-            <symbol type="2" id="12" code="705" name="Course line">
+            <symbol type="2" uuid="b5aa312c-6d51-493d-8eab-3e28b973037b" id="12" code="705" name="Course line">
                 <description>Where controls are to be visited in order, the sequence is shown using straight lines from the start to the first control and then from each control to the next one. Sections of lines should be omitted to leave important detail showing. The line should be drawn via mandatory crossing points. There should be gaps between the line and the control circle in order to increase the readability of the underlying detail close to the control.</description>
                 <line_symbol color="8" line_width="500" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4000" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
             </symbol>
-            <symbol type="1" id="13" code="706" name="Finish">
+            <symbol type="1" uuid="0e0eb730-4b66-4fd9-910d-b76824075a7b" id="13" code="706" name="Finish">
                 <description>The end of the course.</description>
                 <point_symbol inner_radius="2250" inner_color="-1" outer_width="500" outer_color="8" elements="1">
                     <element>
-                        <symbol type="1" code="">
+                        <symbol type="1" uuid="236197b3-1bd5-4a00-b54a-bf978b859874" code="">
                             <point_symbol inner_radius="3250" inner_color="-1" outer_width="500" outer_color="8" elements="0"/>
                         </symbol>
-                        <object type="0">
+                        <object type="0" uuid="9c4d1724-43e8-4285-aa1c-b8a12622f61f">
                             <coords count="1">
                                 <coord x="0" y="0"/>
                             </coords>
@@ -429,12 +429,12 @@ The numbers are orientated to north.</description>
                     </element>
                 </point_symbol>
             </symbol>
-            <symbol type="2" id="14" code="707" name="Marked route">
+            <symbol type="2" uuid="c5c60e14-7ae5-492e-a156-6d6d4dac1b4a" id="14" code="707" name="Marked route">
                 <description>A marked route that is a part of the course. It is mandatory to follow the marked route.
 Minimum length: 2 dashes (4.5 mm – footprint: 67.5 m).</description>
                 <line_symbol color="0" line_width="500" minimum_length="4500" join_style="1" cap_style="0" start_offset="0" end_offset="0" dashed="true" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="2000" break_length="500" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0" scale_dash_symbol="false"/>
             </symbol>
-            <symbol type="4" id="15" code="709" name="Out-of-bounds area">
+            <symbol type="4" uuid="ac127850-9670-4797-a7ce-d7c1b3906aeb" id="15" code="709" name="Out-of-bounds area">
                 <description>An out-of-bounds area. A bounding line may be drawn if there is no natural boundary, as follows:
 – a solid line indicates that the boundary is marked continuously (tapes, etc.) in the terrain,
 – a dashed line indicates intermittent marking in the terrain,
@@ -446,22 +446,22 @@ Minimum area: 2 mm x 2 mm (footprint 30 m x 30 m).</description>
                     <pattern type="1" angle="5.49779" line_spacing="800" line_offset="0" offset_along_line="0" color="0" line_width="250"/>
                 </area_symbol>
             </symbol>
-            <symbol type="2" id="16" code="709.1" name="Out-of-bounds area, solid boundary">
+            <symbol type="2" uuid="0b0643db-b2b0-49e7-a898-5fa3c9d2ead8" id="16" code="709.1" name="Out-of-bounds area, solid boundary">
                 <description>A solid line indicates that the boundary is marked continuously (tapes, etc.) on the ground.</description>
                 <line_symbol color="0" line_width="250" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4000" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
             </symbol>
-            <symbol type="2" id="17" code="709.2" name="Out-of-bounds area, dashed boundary">
+            <symbol type="2" uuid="fed00160-313a-4518-9cee-0fa3c31f18b1" id="17" code="709.2" name="Out-of-bounds area, dashed boundary">
                 <description>A dashed line indicates intermittent marking on the ground.</description>
                 <line_symbol color="0" line_width="250" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" dashed="true" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="3000" break_length="500" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
             </symbol>
-            <symbol type="1" id="18" code="715" name="Equipment deposit">
+            <symbol type="1" uuid="b95fafa6-3d14-46e7-9d59-1c37b187f41e" id="18" code="715" name="Equipment deposit">
                 <description>A deposit for spare equipment in the terrain.</description>
                 <point_symbol inner_radius="1000" inner_color="-1" outer_width="0" outer_color="-1" elements="2">
                     <element>
-                        <symbol type="2" code="">
+                        <symbol type="2" uuid="f6f5784a-e59b-442c-a8df-f634fc8c3192" code="">
                             <line_symbol color="0" line_width="500" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4000" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="c74e6d42-1ff0-4186-bd1c-1dca9e0616b0">
                             <coords count="2">
                                 <coord x="1840" y="-3650"/>
                                 <coord x="-3060" y="4850"/>
@@ -472,10 +472,10 @@ Minimum area: 2 mm x 2 mm (footprint 30 m x 30 m).</description>
                         </object>
                     </element>
                     <element>
-                        <symbol type="2" code="">
+                        <symbol type="2" uuid="cf13a2d4-f7da-43d2-8abb-ca9d0d51fa76" code="">
                             <line_symbol color="0" line_width="500" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4000" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="6078ce3c-61ed-44b8-844c-a0b6618de645">
                             <coords count="4">
                                 <coord x="-460" y="-4850" flags="1"/>
                                 <coord x="-4140" y="1530"/>
@@ -489,19 +489,19 @@ Minimum area: 2 mm x 2 mm (footprint 30 m x 30 m).</description>
                     </element>
                 </point_symbol>
             </symbol>
-            <symbol type="2" id="19" code="799" name="Simple SkiO Course">
+            <symbol type="2" uuid="cdcee140-2001-4ee9-81ba-dae692385230" id="19" code="799" name="Simple SkiO Course">
                 <description>This symbol provides a simple and quick way to make training courses.
 
 The purple line will extend a bit into the finish symbol. This is a shortcoming of this simple approach.</description>
                 <line_symbol color="-1" line_width="0" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="1342" end_length="5000" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="1167" break_length="1692" dashes_in_group="1" in_group_break_length="1867" mid_symbols_per_spot="1" mid_symbol_distance="0" suppress_dash_symbol_at_ends="true">
                     <start_symbol>
-                        <symbol type="1" code="" name="Start symbol">
+                        <symbol type="1" uuid="45580c5e-de57-41df-9f97-c9c6203892b3" code="" name="Start symbol">
                             <point_symbol rotatable="true" inner_radius="1167" inner_color="-1" outer_width="0" outer_color="-1" elements="2">
                                 <element>
-                                    <symbol type="2" code="">
+                                    <symbol type="2" uuid="b1ace978-e9c6-4cbe-beda-203854012b5a" code="">
                                         <line_symbol color="8" line_width="500" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4667" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4667" break_length="1167" dashes_in_group="1" in_group_break_length="583" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
                                     </symbol>
-                                    <object type="1">
+                                    <object type="1" uuid="06eb405b-616e-454b-8901-6fd0ab3831f4">
                                         <coords count="2">
                                             <coord x="3500" y="0"/>
                                             <coord x="4500" y="0"/>
@@ -512,10 +512,10 @@ The purple line will extend a bit into the finish symbol. This is a shortcoming 
                                     </object>
                                 </element>
                                 <element>
-                                    <symbol type="2" code="">
+                                    <symbol type="2" uuid="279ecce7-fbf6-4150-b6a6-1a4a0f5346b8" code="">
                                         <line_symbol color="8" line_width="500" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4667" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4667" break_length="1167" dashes_in_group="1" in_group_break_length="583" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
                                     </symbol>
-                                    <object type="1">
+                                    <object type="1" uuid="7679bd14-b2d8-4d27-8184-539e317e1637">
                                         <coords count="4">
                                             <coord x="-1817" y="3147"/>
                                             <coord x="3633" y="0"/>
@@ -531,13 +531,13 @@ The purple line will extend a bit into the finish symbol. This is a shortcoming 
                         </symbol>
                     </start_symbol>
                     <mid_symbol>
-                        <symbol type="1" code="" name="Mid symbol">
+                        <symbol type="1" uuid="ca213f83-c758-4d90-8b71-73d725025421" code="" name="Mid symbol">
                             <point_symbol rotatable="true" inner_radius="1167" inner_color="-1" outer_width="0" outer_color="-1" elements="1">
                                 <element>
-                                    <symbol type="2" code="">
+                                    <symbol type="2" uuid="926edb59-9e64-41f5-941d-394cbd6c93a0" code="">
                                         <line_symbol color="8" line_width="500" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4667" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4667" break_length="1167" dashes_in_group="1" in_group_break_length="583" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
                                     </symbol>
-                                    <object type="1">
+                                    <object type="1" uuid="3eacb8e5-75f1-4762-984b-84c3a3628a16">
                                         <coords count="2">
                                             <coord x="-700" y="0"/>
                                             <coord x="700" y="0"/>
@@ -551,13 +551,13 @@ The purple line will extend a bit into the finish symbol. This is a shortcoming 
                         </symbol>
                     </mid_symbol>
                     <end_symbol>
-                        <symbol type="1" code="" name="End symbol">
+                        <symbol type="1" uuid="5a345e9e-5008-4bcb-982d-3c0b8c807f87" code="" name="End symbol">
                             <point_symbol rotatable="true" inner_radius="3250" inner_color="-1" outer_width="500" outer_color="8" elements="1">
                                 <element>
-                                    <symbol type="1" code="">
+                                    <symbol type="1" uuid="19a79036-90c6-414e-b102-0c7a776cbdf9" code="">
                                         <point_symbol inner_radius="2250" inner_color="-1" outer_width="500" outer_color="8" elements="0"/>
                                     </symbol>
-                                    <object type="0">
+                                    <object type="0" uuid="95bd0257-a96d-44fa-a2eb-af01c50e7725">
                                         <coords count="1">
                                             <coord x="0" y="0"/>
                                         </coords>
@@ -567,13 +567,13 @@ The purple line will extend a bit into the finish symbol. This is a shortcoming 
                         </symbol>
                     </end_symbol>
                     <dash_symbol>
-                        <symbol type="1" code="" name="Dash symbol">
+                        <symbol type="1" uuid="f55dcd23-776f-4fe5-9729-47c27f1fb37d" code="" name="Dash symbol">
                             <point_symbol rotatable="true" inner_radius="2625" inner_color="-1" outer_width="500" outer_color="8" elements="1">
                                 <element>
-                                    <symbol type="1" code="">
+                                    <symbol type="1" uuid="5ff7bad3-8a3f-4096-b1bd-b77d470b01b7" code="">
                                         <point_symbol inner_radius="325" inner_color="0" outer_width="0" outer_color="-1" elements="0"/>
                                     </symbol>
-                                    <object type="0">
+                                    <object type="0" uuid="d3f20156-6392-4ef4-9398-e718fc24627e">
                                         <coords count="1">
                                             <coord x="0" y="0"/>
                                         </coords>
@@ -584,31 +584,31 @@ The purple line will extend a bit into the finish symbol. This is a shortcoming 
                     </dash_symbol>
                 </line_symbol>
             </symbol>
-            <symbol type="2" id="20" code="801" name="Very wide track &gt; 3.0 m">
+            <symbol type="2" uuid="1c9935c5-0592-4a14-8277-a4dfd32564b2" id="20" code="801" name="Very wide track &gt; 3.0 m">
                 <description>Very fast, wide ski tracks in ski centres, made with a ski trail groomer or a track leveller.</description>
                 <line_symbol color="2" line_width="850" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4000" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
             </symbol>
-            <symbol type="2" id="21" code="802" name="Wide track 1.5 - 3.0 m">
+            <symbol type="2" uuid="1f6378c4-2742-4b07-b887-477494c60f2d" id="21" code="802" name="Wide track 1.5 - 3.0 m">
                 <description>A fast, skateable track made by a snow mobile, width usually 1.5 - 3.0 m. Skateable tracks rougher and softer than the wide skateable tracks in the area.</description>
                 <line_symbol color="2" line_width="599" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4000" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
             </symbol>
-            <symbol type="2" id="22" code="803" name="Track 1.0 - 1.5 m">
+            <symbol type="2" uuid="82430d0e-d9c0-4c0f-ab9e-5144155d89b9" id="22" code="803" name="Track 1.0 - 1.5 m">
                 <description>A good track made by a snow mobile, usually 1.0 - 1.5 m wide. In steep slopes, tracks may be made wider to reduce widening during competition.</description>
                 <line_symbol color="2" line_width="499" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" dashed="true" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="3000" break_length="500" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
             </symbol>
-            <symbol type="2" id="23" code="804" name="Track, slow 0.8 - 1.0 m">
+            <symbol type="2" uuid="4732a968-49f1-450e-b408-89da8087d30d" id="23" code="804" name="Track, slow 0.8 - 1.0 m">
                 <description>A rough, slow track with little snow or some brushwood. This symbol is not used in steep slopes, if the width of the track allows using herringbone steps for uphill, or snow plowing technique for slowing and stopping.
 
 In order to clarify a junction, the beginning of a slow track is drawn with a short line.</description>
                 <line_symbol color="-1" line_width="0" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="1300" end_length="2000" show_at_least_one_symbol="true" minimum_mid_symbol_count="2" minimum_mid_symbol_count_when_closed="0" dash_length="3000" break_length="0" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0">
                     <start_symbol>
-                        <symbol type="1" code="" name="Start symbol">
+                        <symbol type="1" uuid="c80e7af8-408c-4aa3-9e57-5ec33a8541c9" code="" name="Start symbol">
                             <point_symbol rotatable="true" inner_radius="425" inner_color="-1" outer_width="0" outer_color="-1" elements="1">
                                 <element>
-                                    <symbol type="2" code="">
+                                    <symbol type="2" uuid="b79d6d66-f43a-43e1-b174-98259d4261f4" code="">
                                         <line_symbol color="2" line_width="500" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4000" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
                                     </symbol>
-                                    <object type="1">
+                                    <object type="1" uuid="cbcaae68-1181-4967-ac9b-f9ec58535c29">
                                         <coords count="2">
                                             <coord x="0" y="0"/>
                                             <coord x="1000" y="0"/>
@@ -622,18 +622,18 @@ In order to clarify a junction, the beginning of a slow track is drawn with a sh
                         </symbol>
                     </start_symbol>
                     <mid_symbol>
-                        <symbol type="1" code="" name="Mid symbol">
+                        <symbol type="1" uuid="01712ea6-7e13-41e6-8965-3fb1cec962a1" code="" name="Mid symbol">
                             <point_symbol inner_radius="350" inner_color="2" outer_width="0" outer_color="-1" elements="0"/>
                         </symbol>
                     </mid_symbol>
                     <end_symbol>
-                        <symbol type="1" code="" name="End symbol">
+                        <symbol type="1" uuid="b82a33f5-7774-4eed-a8a0-b751d7532d46" code="" name="End symbol">
                             <point_symbol rotatable="true" inner_radius="1000" inner_color="-1" outer_width="0" outer_color="-1" elements="1">
                                 <element>
-                                    <symbol type="2" code="">
+                                    <symbol type="2" uuid="801289a9-b1d6-4664-b362-71964ee49779" code="">
                                         <line_symbol color="2" line_width="500" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4000" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
                                     </symbol>
-                                    <object type="1">
+                                    <object type="1" uuid="e59cd6c3-1a88-4f11-8a5e-c9811d50496d">
                                         <coords count="2">
                                             <coord x="-1000" y="0"/>
                                             <coord x="0" y="0"/>
@@ -649,21 +649,21 @@ In order to clarify a junction, the beginning of a slow track is drawn with a sh
                 </line_symbol>
 <icon src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAACXBIWXMAAA7EAAAOxAGVKw4bAAABHElEQVRYhe2TsUoDQRRFz5uwKAgWQtxCO200YmMVf0BIYSP6E6m38AsstvYnFBuLhfyAqWyE1cZSi2XBQhBclvgsskQyO2OpReaU7965983AQCAQCAQWHQHY0P3Nmsm5gT7woXBTsHyJ3NeuQ2u6vRqxlABHzWhUU6Vv8vzubNGDKOZzKHACrHzBOKJz8SoPL7Kue1uCjoGutVtWsHOMXE8c5XdAz6rJa6rD1hJ62ol5ugUdWP5Skb4RNG2XA+gg5vHMnjY3t8sBeo02xzSjVQ7QFTQ1/DxjewW35vW7NE/GzG9+Ef8EA4x8org1r9+leTJmfqNIApSO+qxg98qe1lQpkDvC8kabY5ohmcNfKpL8+zd0+gOBQCCwUHwDg9drcoBHbJ0AAAAASUVORK5CYII="/>
             </symbol>
-            <symbol type="2" id="24" code="805" name="Road covered with snow">
+            <symbol type="2" uuid="9c07ebce-e13e-492f-9927-df7dd6df727e" id="24" code="805" name="Road covered with snow">
                 <description>Snowploughed, skiable roads are drawn with a normal road symbol but wider.</description>
                 <line_symbol color="3" line_width="700" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4000" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
             </symbol>
-            <symbol type="2" id="25" code="806" name="Sanded or snowless road, line symbol">
+            <symbol type="2" uuid="dc05db92-b79d-4d2a-9669-08e6b6f92207" id="25" code="806" name="Sanded or snowless road, line symbol">
                 <description>A road on the map which is sanded or snowless during the competition. A chain of V-marks across the road symbol show that the road is not skiable. Snowless roads and heavily sanded roads should normally be marked as forbidden routes.</description>
                 <line_symbol color="-1" line_width="0" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="10000" end_length="4000" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4000" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0">
                     <mid_symbol>
-                        <symbol type="1" code="" name="Mid symbol">
+                        <symbol type="1" uuid="f606ba0d-82d5-4764-8b38-7147c233d09b" code="" name="Mid symbol">
                             <point_symbol rotatable="true" inner_radius="1000" inner_color="-1" outer_width="0" outer_color="-1" elements="1">
                                 <element>
-                                    <symbol type="2" code="">
+                                    <symbol type="2" uuid="16a3a89b-7d82-4441-994a-e653bfd73644" code="">
                                         <line_symbol color="0" line_width="480" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4000" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
                                     </symbol>
-                                    <object type="1">
+                                    <object type="1" uuid="781ae89d-90a2-45c3-bb3b-332f04529726">
                                         <coords count="3">
                                             <coord x="-1000" y="-1400"/>
                                             <coord x="0" y="900"/>
@@ -679,14 +679,14 @@ In order to clarify a junction, the beginning of a slow track is drawn with a sh
                     </mid_symbol>
                 </line_symbol>
             </symbol>
-            <symbol type="1" id="26" code="806.1" name="Sanded or snowless road, single symbol">
+            <symbol type="1" uuid="8bc67452-2bf9-4bd3-ae07-d013d20f7c4b" id="26" code="806.1" name="Sanded or snowless road, single symbol">
                 <description>A road on the map which is sanded or snowless during the competition. A chain of V-marks across the road symbol show that the road is not skiable. Snowless roads and heavily sanded roads should normally be marked as forbidden routes.</description>
                 <point_symbol rotatable="true" inner_radius="900" inner_color="-1" outer_width="0" outer_color="-1" elements="1">
                     <element>
-                        <symbol type="2" code="">
+                        <symbol type="2" uuid="cd4c9706-e99a-4f72-aef7-f7289260dea9" code="">
                             <line_symbol color="0" line_width="480" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4000" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="f0689506-81d4-4663-a56f-a83e51ff3fa9">
                             <coords count="3">
                                 <coord x="1400" y="-1000"/>
                                 <coord x="-900" y="0"/>
@@ -699,7 +699,7 @@ In order to clarify a junction, the beginning of a slow track is drawn with a sh
                     </element>
                 </point_symbol>
             </symbol>
-            <symbol type="2" id="27" code="807" name="Unploughed road">
+            <symbol type="2" uuid="3beaacfc-dcf6-4635-8035-fd846e7b14db" id="27" code="807" name="Unploughed road">
                 <description>A road which is not opened for traffic, no skiable track.</description>
                 <line_symbol color="-1" line_width="140" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" dashed="true" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="3000" break_length="500" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0">
                     <borders>
@@ -707,7 +707,7 @@ In order to clarify a junction, the beginning of a slow track is drawn with a sh
                     </borders>
                 </line_symbol>
             </symbol>
-            <symbol type="16" id="28" code="808" name="Prepared area">
+            <symbol type="16" uuid="9a1d7222-e05b-48a6-a803-fc4707e021dc" id="28" code="808" name="Prepared area">
                 <description>Slalom slopes (alpine skiing slopes) and other areas which are wide, skiable and hard.
 The boundaries of prepared areas are shown with a narrow green line (0.13 mm) so every edge can be read clearly.</description>
                 <combined_symbol parts="2">
@@ -715,7 +715,7 @@ The boundaries of prepared areas are shown with a narrow green line (0.13 mm) so
                     <part symbol="30"/>
                 </combined_symbol>
             </symbol>
-            <symbol type="4" id="29" code="808.1" name="Prepared area, fill pattern">
+            <symbol type="4" uuid="a2a2f3ec-387b-4fad-a766-09a00807a4b4" id="29" code="808.1" name="Prepared area, fill pattern">
                 <description>Slalom slopes (alpine skiing slopes) and other areas which are wide, skiable and hard.
 The boundaries of prepared areas are shown with a narrow green line (0.13 mm) so every edge can be read clearly.</description>
                 <area_symbol inner_color="-1" min_area="0" patterns="2">
@@ -723,23 +723,23 @@ The boundaries of prepared areas are shown with a narrow green line (0.13 mm) so
                     <pattern type="1" angle="5.49779" line_spacing="800" line_offset="0" offset_along_line="0" color="2" line_width="200"/>
                 </area_symbol>
             </symbol>
-            <symbol type="2" id="30" code="808.2" name="Prepared area, boundary">
+            <symbol type="2" uuid="c3b00185-320c-491a-8b1c-2b28edb0e40f" id="30" code="808.2" name="Prepared area, boundary">
                 <description>The boundaries of prepared areas are shown with a narrow green line (0.13 mm) so every edge can be read clearly.</description>
                 <line_symbol color="2" line_width="130" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4000" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
             </symbol>
-            <symbol type="2" id="31" code="809" name="Forbidden route, crossable, line symbol">
+            <symbol type="2" uuid="bad916fb-618d-41e5-a68b-ba1419f30f96" id="31" code="809" name="Forbidden route, crossable, line symbol">
                 <description>Linear features marked with the forbidden route symbol can be crossed but not followed.
 At least two symbols must be used to mark a forbidden route.
 The symbol Forbidden route (711) is drawn in a larger size in a ski orienteering map so that it is more clearly visible in the track network.</description>
                 <line_symbol color="-1" line_width="0" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="10000" end_length="4000" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4000" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0">
                     <mid_symbol>
-                        <symbol type="1" code="" name="Mid symbol">
+                        <symbol type="1" uuid="ad307e37-deaf-4ab2-a026-50b2f92b65a9" code="" name="Mid symbol">
                             <point_symbol rotatable="true" inner_radius="1000" inner_color="-1" outer_width="0" outer_color="-1" elements="2">
                                 <element>
-                                    <symbol type="2" code="">
+                                    <symbol type="2" uuid="a0d76772-ab72-481f-a93c-cf66db2ae33b" code="">
                                         <line_symbol color="0" line_width="350" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4000" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
                                     </symbol>
-                                    <object type="1">
+                                    <object type="1" uuid="16396f3c-8a00-4432-a5f7-cc9a158417e3">
                                         <coords count="2">
                                             <coord x="-1240" y="-1240"/>
                                             <coord x="1240" y="1240" flags="16"/>
@@ -750,10 +750,10 @@ The symbol Forbidden route (711) is drawn in a larger size in a ski orienteering
                                     </object>
                                 </element>
                                 <element>
-                                    <symbol type="2" code="">
+                                    <symbol type="2" uuid="46882781-2a99-4781-9920-2a7a70cedcc2" code="">
                                         <line_symbol color="0" line_width="350" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4000" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
                                     </symbol>
-                                    <object type="1">
+                                    <object type="1" uuid="876a2989-6f6f-498f-8729-2d707ecae8c6">
                                         <coords count="2">
                                             <coord x="1240" y="-1240"/>
                                             <coord x="-1240" y="1240"/>
@@ -768,16 +768,16 @@ The symbol Forbidden route (711) is drawn in a larger size in a ski orienteering
                     </mid_symbol>
                 </line_symbol>
             </symbol>
-            <symbol type="1" id="32" code="809.1" name="Forbidden route, crossable, single symbol">
+            <symbol type="1" uuid="d862a6a4-883a-4220-b73b-516104f35d26" id="32" code="809.1" name="Forbidden route, crossable, single symbol">
                 <description>Linear features marked with the forbidden route symbol can be crossed but not followed.
 At least two symbols must be used to mark a forbidden route.
 The symbol Forbidden route (711) is drawn in a larger size in a ski orienteering map so that it is more clearly visible in the track network.</description>
                 <point_symbol rotatable="true" inner_radius="900" inner_color="-1" outer_width="0" outer_color="-1" elements="2">
                     <element>
-                        <symbol type="2" code="">
+                        <symbol type="2" uuid="a3dc1725-5766-4790-be88-ba6081ada3db" code="">
                             <line_symbol color="0" line_width="350" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4000" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="ad2adf3e-2457-4640-b1f1-cb3f383e3b63">
                             <coords count="2">
                                 <coord x="-1240" y="-1240"/>
                                 <coord x="1240" y="1240"/>
@@ -788,10 +788,10 @@ The symbol Forbidden route (711) is drawn in a larger size in a ski orienteering
                         </object>
                     </element>
                     <element>
-                        <symbol type="2" code="">
+                        <symbol type="2" uuid="0c64023f-ba47-4f72-822a-fc4eeab0e35d" code="">
                             <line_symbol color="0" line_width="350" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4000" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="db396e32-9b8a-4ca2-9657-4f330ff441aa">
                             <coords count="2">
                                 <coord x="-1240" y="1240"/>
                                 <coord x="1240" y="-1240"/>
@@ -803,16 +803,16 @@ The symbol Forbidden route (711) is drawn in a larger size in a ski orienteering
                     </element>
                 </point_symbol>
             </symbol>
-            <symbol type="16" id="33" code="813" name="Public snow mobile route">
+            <symbol type="16" uuid="abe67788-ac1a-4f32-812e-6c856b58f5df" id="33" code="813" name="Public snow mobile route">
                 <description>A public and marked route for snow mobiles that may be in use during the ski orienteering competition. These routes are often uneven and of varying width and quality. The organizers must inform competitors in the competition instructions about the quality of such routes (e.g. with photographs) and ensure the safety of the competitors by temporarily closing the route, manning the route or by other means informing any snow mobile drivers about the possibility of encountering ski orienteers on the route. If the safety of the competitors can not be guaranteed, the route must be marked as forbidden and safe passages must be ensured.</description>
                 <combined_symbol parts="2">
                     <part private="true">
-                        <symbol type="2" code="813.1" name="Public snow mobile route, main line">
+                        <symbol type="2" uuid="f6c4eba1-f0a1-4d31-b57a-41723377045a" code="813.1" name="Public snow mobile route, main line">
                             <line_symbol color="2" line_width="640" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" dashed="true" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="1500" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
                         </symbol>
                     </part>
                     <part private="true">
-                        <symbol type="2" code="813.2" name="Public snow mobile route, border lines">
+                        <symbol type="2" uuid="9e9cade2-6ed8-4118-a7a9-bb4bfd3fc04d" code="813.2" name="Public snow mobile route, border lines">
                             <line_symbol color="-1" line_width="570" minimum_length="0" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4000" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0">
                                 <borders>
                                     <border color="2" width="140" shift="70"/>
@@ -822,19 +822,19 @@ The symbol Forbidden route (711) is drawn in a larger size in a ski orienteering
                     </part>
                 </combined_symbol>
             </symbol>
-            <symbol type="2" id="34" code="814" name="Forbidden route, forbidden to cross">
+            <symbol type="2" uuid="46f4b9d3-b204-4239-9762-2a164aa22d6b" id="34" code="814" name="Forbidden route, forbidden to cross">
                 <description>Linear features marked with the forbidden route symbol can not be followed, and can not be crossed except at specially marked crossing points. Do not enter road regardless of whether the road is badly plowed, ice-covered, no traffic etc.
 A route which is out-of-bounds and forbidden to cross is shown with a zigzag. The zigzag line should be as continuous as possible. If there is a crossing point over the forbidden route, it shall be presented like a gate by two perpendicular lines over the forbidden route. Also a longer crossing section shall be presented clearly on the map by using the perpendicular lines at the end of the zigzag lines.</description>
                 <line_symbol color="0" line_width="499" minimum_length="2800" join_style="1" cap_style="0" start_offset="0" end_offset="0" segment_length="4000" end_length="0" show_at_least_one_symbol="true" minimum_mid_symbol_count="0" minimum_mid_symbol_count_when_closed="0" dash_length="4000" break_length="1000" dashes_in_group="1" in_group_break_length="500" mid_symbols_per_spot="1" mid_symbol_distance="0"/>
             </symbol>
-            <symbol type="1" id="35" code="999" name="OpenOrienteering Logo">
+            <symbol type="1" uuid="9ad55649-9ccd-4507-9eef-e3dcdd35ec59" id="35" code="999" name="OpenOrienteering Logo">
                 <description>The OpenOrienteering Logo.</description>
                 <point_symbol inner_radius="250" inner_color="-1" outer_width="0" outer_color="-1" elements="30">
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="dcef3ae2-96ea-473a-b6f9-dff130a1e390" code="">
                             <area_symbol inner_color="25" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="5e251704-c02a-4b2d-9563-beaf643012a7">
                             <coords count="10">
                                 <coord x="-12797" y="-557" flags="1"/>
                                 <coord x="-12755" y="-447"/>
@@ -853,10 +853,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="54f677d7-7ae8-499a-871d-1abc977d2ed1" code="">
                             <area_symbol inner_color="25" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="56ecf26e-af84-4898-b132-7a18665a181b">
                             <coords count="14">
                                 <coord x="-933" y="2063" flags="1"/>
                                 <coord x="-933" y="1925"/>
@@ -879,10 +879,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="056f67a8-dd6c-4748-9950-cbe657ee596b" code="">
                             <area_symbol inner_color="3" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="473e1c63-7098-4300-be8b-ebbfc50abc60">
                             <coords count="26">
                                 <coord x="-8875" y="-3860" flags="1"/>
                                 <coord x="-8922" y="-3920"/>
@@ -917,10 +917,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="98eebd8e-f0c1-4fb7-a39f-de0416fcbd4e" code="">
                             <area_symbol inner_color="18" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="1c7eb6df-0e08-4280-b031-c2971eac5afc">
                             <coords count="37">
                                 <coord x="-4230" y="-3923" flags="1"/>
                                 <coord x="-4183" y="-3737"/>
@@ -966,10 +966,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="75e306d8-2eed-4580-b740-4040e472a6b8" code="">
                             <area_symbol inner_color="19" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="49e333da-6ef5-4a8e-9575-97a8aed47405">
                             <coords count="35">
                                 <coord x="-13524" y="1118" flags="1"/>
                                 <coord x="-13605" y="1126"/>
@@ -1013,10 +1013,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="9a66bce0-b53f-4d80-88a6-e78cbc42de9f" code="">
                             <area_symbol inner_color="19" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="0b9611d1-a560-4171-8436-d2e550f579d4">
                             <coords count="25">
                                 <coord x="-11093" y="-200" flags="1"/>
                                 <coord x="-11204" y="-101"/>
@@ -1050,10 +1050,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="75cd1086-d18c-43ac-b881-c9e075adc3c7" code="">
                             <area_symbol inner_color="19" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="9db31631-0c95-4b68-80da-df823696c310">
                             <coords count="5">
                                 <coord x="-11009" y="3722"/>
                                 <coord x="-11963" y="3722"/>
@@ -1067,10 +1067,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="f93c91da-b7be-4d5b-a57b-6cd2d664f469" code="">
                             <area_symbol inner_color="3" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="14b5203f-6d54-4307-857c-8a02fea9c426">
                             <coords count="26">
                                 <coord x="-8649" y="1053" flags="1"/>
                                 <coord x="-8755" y="1053"/>
@@ -1105,10 +1105,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="813b47ab-3835-4b6c-b6e6-86ec2959e5e6" code="">
                             <area_symbol inner_color="19" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="e0058a0d-b0ab-492b-a8ae-e1ffa3323ac6">
                             <coords count="37">
                                 <coord x="-5220" y="1105" flags="1"/>
                                 <coord x="-5297" y="1110"/>
@@ -1154,10 +1154,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="0afd859b-6cf8-4191-b056-3739170cee80" code="">
                             <area_symbol inner_color="19" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="7eaa303b-9a10-4197-8413-e46d224198f8">
                             <coords count="39">
                                 <coord x="-2636" y="2346"/>
                                 <coord x="-2636" y="-481"/>
@@ -1205,10 +1205,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="8268d455-6efe-4795-9d0a-4f798637b557" code="">
                             <area_symbol inner_color="3" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="69afdea8-1b52-42e7-a7a1-cf694ac01dfa">
                             <coords count="26">
                                 <coord x="2142" y="1464" flags="1"/>
                                 <coord x="2121" y="1387"/>
@@ -1243,10 +1243,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="34c78201-8c9a-4eee-915e-496bd07d9364" code="">
                             <area_symbol inner_color="3" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="0d91f0f3-91f5-4eb3-b138-b3d6ee68929a">
                             <coords count="26">
                                 <coord x="5923" y="1700" flags="1"/>
                                 <coord x="5919" y="1618"/>
@@ -1281,10 +1281,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="cf959bbb-fecb-4ba8-b0ad-8e443d862564" code="">
                             <area_symbol inner_color="19" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="05553ae2-7669-4d48-84e9-3a0476b08810">
                             <coords count="35">
                                 <coord x="8718" y="1118" flags="1"/>
                                 <coord x="8637" y="1126"/>
@@ -1328,10 +1328,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="cf96a13e-965d-4925-86ff-0317f7427326" code="">
                             <area_symbol inner_color="19" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="615da67d-ee48-4796-91d9-c357856d1165">
                             <coords count="25">
                                 <coord x="10350" y="-200" flags="1"/>
                                 <coord x="10238" y="-303"/>
@@ -1365,10 +1365,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="aaf4493b-4f72-4427-852d-d1e297637831" code="">
                             <area_symbol inner_color="19" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="a0df08c1-3380-482e-8bd4-9fdab95be111">
                             <coords count="5">
                                 <coord x="11233" y="3722"/>
                                 <coord x="10279" y="3722"/>
@@ -1382,10 +1382,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="abfa54fe-6cfb-4fda-9e7b-b5442f75d105" code="">
                             <area_symbol inner_color="19" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="c5aedcca-657a-4cca-b94f-30e9770f47f8">
                             <coords count="37">
                                 <coord x="14726" y="709" flags="1"/>
                                 <coord x="14836" y="845"/>
@@ -1431,10 +1431,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="7fccd7b5-0440-4aef-81c3-455f886ac45e" code="">
                             <area_symbol inner_color="18" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="35ae47f0-3f11-4795-8a99-0d7dd3f1a3a5">
                             <coords count="74">
                                 <coord x="-17051" y="-1307" flags="1"/>
                                 <coord x="-17299" y="-1307"/>
@@ -1517,10 +1517,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="a52891c5-e628-408f-b274-d334e52b1382" code="">
                             <area_symbol inner_color="18" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="6973f809-748b-4f0c-aa26-14330b17c8a0">
                             <coords count="69">
                                 <coord x="-14662" y="-213"/>
                                 <coord x="-14662" y="-4646" flags="1"/>
@@ -1598,10 +1598,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="5ff02dc8-b5e4-4a47-8313-624d38e17880" code="">
                             <area_symbol inner_color="18" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="75474c61-da5c-4313-83e9-5e8ce56e33d9">
                             <coords count="89">
                                 <coord x="-9182" y="-1307" flags="1"/>
                                 <coord x="-9485" y="-1307"/>
@@ -1699,10 +1699,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="5b68c4b8-bf14-435d-9284-dd16bb36d247" code="">
                             <area_symbol inner_color="3" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="0d281470-1e6f-4316-a0ac-19cc4dd03c9e">
                             <coords count="38">
                                 <coord x="-17051" y="-2126" flags="1"/>
                                 <coord x="-17269" y="-2126"/>
@@ -1749,10 +1749,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="4a15991d-fd65-4d65-98f0-5db05f59b08d" code="">
                             <area_symbol inner_color="19" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="d3211202-6369-497b-8d85-c555973e7088">
                             <coords count="89">
                                 <coord x="-8496" y="3810" flags="1"/>
                                 <coord x="-8798" y="3810"/>
@@ -1850,10 +1850,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="444d0cf5-71d5-460a-b067-6685329c9d2c" code="">
                             <area_symbol inner_color="19" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="e6705a30-2498-4577-912d-4e68b2b5c52a">
                             <coords count="89">
                                 <coord x="1726" y="3810" flags="1"/>
                                 <coord x="1422" y="3810"/>
@@ -1951,10 +1951,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="9d9a6b50-ef1a-48bb-a3f3-ecc00523d69a" code="">
                             <area_symbol inner_color="19" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="8c05ed7f-9d73-4ef6-94ff-556411f5e2e5">
                             <coords count="89">
                                 <coord x="5463" y="3810" flags="1"/>
                                 <coord x="5160" y="3810"/>
@@ -2052,10 +2052,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="f7467185-1cc0-4488-ac43-d6a46ca99fa5" code="">
                             <area_symbol inner_color="19" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="4e75d951-17eb-4e88-95a2-b89df6eda6c6">
                             <coords count="87">
                                 <coord x="17092" y="4924" flags="1"/>
                                 <coord x="16887" y="4924"/>
@@ -2151,10 +2151,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="ab1bf0bc-2da9-4df5-bdc3-3d31318ac568" code="">
                             <area_symbol inner_color="3" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="d01c794d-95a9-4768-a54e-4fce8452ddb0">
                             <coords count="38">
                                 <coord x="-17051" y="2993" flags="1"/>
                                 <coord x="-17269" y="2993"/>
@@ -2201,10 +2201,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="5df4eeb7-738b-4653-a747-255a3621140c" code="">
                             <area_symbol inner_color="19" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="f7748bea-c5a5-4c35-98cb-1057b24da6ad">
                             <coords count="74">
                                 <coord x="-17051" y="3810" flags="1"/>
                                 <coord x="-17299" y="3810"/>
@@ -2287,10 +2287,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="dbbf095f-76ff-468d-9bda-4b2d32f0c3bb" code="">
                             <area_symbol inner_color="3" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="619acf1f-4672-427a-8a0f-33708e2e3063">
                             <coords count="1794">
                                 <coord x="17090" y="5390" flags="1"/>
                                 <coord x="16864" y="5390"/>
@@ -4093,10 +4093,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="d7d135bb-3436-4d55-b502-a1be3aa581d4" code="">
                             <area_symbol inner_color="25" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="383500db-3530-4d0e-890b-992d0cdfd53f">
                             <coords count="572">
                                 <coord x="16428" y="5964" flags="1"/>
                                 <coord x="15493" y="5816"/>
@@ -4677,10 +4677,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="73993910-3e58-4a0f-8fe0-93bfea83c271" code="">
                             <area_symbol inner_color="3" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="e3f9d309-065c-459b-8739-00674e097379">
                             <coords count="31">
                                 <coord x="-13184" y="-2139" flags="1"/>
                                 <coord x="-13282" y="-2139"/>
@@ -4720,10 +4720,10 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
                         </object>
                     </element>
                     <element>
-                        <symbol type="4" code="">
+                        <symbol type="4" uuid="9ae36d9e-d928-469a-8588-80055c67e0f2" code="">
                             <area_symbol inner_color="3" min_area="0" patterns="0"/>
                         </symbol>
-                        <object type="1">
+                        <object type="1" uuid="60c91df6-dc0a-4d23-95bb-669298a9d07f">
                             <coords count="31">
                                 <coord x="17360" y="2730" flags="1"/>
                                 <coord x="16930" y="2730"/>
@@ -4766,7 +4766,7 @@ A route which is out-of-bounds and forbidden to cross is shown with a zigzag. Th
             </symbol>
         </symbols>
         <parts count="1" current="0">
-            <part name="default layer">
+            <part name="default layer" uuid="f60c321d-6c3f-4ae0-bb79-8104946e2e75">
                 <objects count="0"/>
             </part>
         </parts>

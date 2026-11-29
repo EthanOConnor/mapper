@@ -156,8 +156,8 @@ MapWidget::MapWidget(bool show_help, QWidget* parent)
 	vello_canvas->setRenderFailureHandler([this](const QString& error) {
 		// Not modal: this runs from the canvas' result polling.
 		auto* box = new QMessageBox(QMessageBox::Warning, tr("Map display problem"),
-		                            tr("The graphics card stopped drawing the map, and Mapper could not restart it. "
-		                               "Your map is not affected: save it now, then restart Mapper. "
+		                            tr("Mapper can no longer draw the map, and restarting the map display did not help. "
+		                               "Your map data is not affected: save it now, then restart Mapper. "
 		                               "If this happens again, updating the graphics driver may help."),
 		                            QMessageBox::Ok, window());
 		box->setDetailedText(error);

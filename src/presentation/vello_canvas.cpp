@@ -103,6 +103,7 @@ void VelloCanvas::handleFrameFailure()
 	if (render_failed_)
 		return;
 	render_failed_ = true;
+	last_recovery_generation_ = frame_generation_;
 	qWarning("VelloCanvas: GPU rendering failed %d times in a row: %s",
 	         consecutive_failures_, error.c_str());
 	if (render_failure_handler_)
@@ -121,6 +122,7 @@ VelloCanvas::~VelloCanvas()
 
 void VelloCanvas::setFrame(render::FramePacketPtr frame, render::Color background)
 {
+	++frame_generation_;
 	frame_ = std::move(frame);
 	content_frame_ = frame_;
 	background_ = background;
@@ -132,6 +134,7 @@ void VelloCanvas::setFrame(render::FramePacketPtr frame, render::Color backgroun
 
 void VelloCanvas::setCameraFrame(render::FramePacketPtr frame)
 {
+	++frame_generation_;
 	frame_ = std::move(frame);
 	if (!frame_ || surface_state_.phase != SurfacePhase::Exposed)
 		return;
@@ -433,6 +436,24 @@ void VelloCanvas::pollResults()
 			return;
 		case render::FrameStatus::TargetUnavailable:
 			completion_timer_.stop();
+			if (render_failed_)
+			{
+				// After giving up, each new frame (an edit, a pan, a resize)
+				// gets one attempt to recreate the GPU device.
+				if (frame_generation_ != last_recovery_generation_)
+				{
+					last_recovery_generation_ = frame_generation_;
+					retry_timer_.start();
+				}
+				return;
+			}
+			if (consecutive_failures_ > 0)
+			{
+				// Recreating the GPU device after a failure did not work: count
+				// it toward the bounded recovery instead of retrying forever.
+				handleFrameFailure();
+				return;
+			}
 			if (surface_state_.phase == SurfacePhase::Exposed)
 				retry_timer_.start();
 			return;
