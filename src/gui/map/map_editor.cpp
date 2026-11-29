@@ -2234,6 +2234,7 @@ void MapEditorController::createMobileGUI()
 
 void MapEditorController::detach()
 {
+	qWarning("DIAG MapEditorController::detach map_widget %p", static_cast<void*>(map_widget));
 	// Terminate all editing
 	setTool(nullptr);
 	setOverrideTool(nullptr);

@@ -668,7 +668,7 @@ if(ANDROID)
 		COPYONLY)
 
 	set_target_properties(Mapper PROPERTIES
-		QT_ANDROID_APP_NAME "OpenOrienteering Mapper"
+		QT_ANDROID_APP_NAME "M 6.10 diag"
 		QT_ANDROID_APP_ICON "@drawable/icon"
 		QT_ANDROID_COMPILE_SDK_VERSION 36
 		QT_ANDROID_MIN_SDK_VERSION 28

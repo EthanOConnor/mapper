@@ -112,6 +112,7 @@ void VelloCanvas::handleFrameFailure()
 
 VelloCanvas::~VelloCanvas()
 {
+	qWarning("DIAG ~VelloCanvas %p", static_cast<void*>(this));
 	completion_timer_.stop();
 	retry_timer_.stop();
 	recovery_timer_.stop();

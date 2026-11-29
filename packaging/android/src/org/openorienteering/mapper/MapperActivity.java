@@ -290,6 +290,7 @@ public class MapperActivity extends QtActivity
 			surfaceView.setClickable(false);
 			surfaceView.setFocusable(false);
 			nativeSurfaceViews.put(group, new WeakReference<>(surfaceView));
+			android.util.Log.w("MapperDiag", "installed SurfaceView in " + group);
 			group.addView(surfaceView, 0, new ViewGroup.LayoutParams(
 				ViewGroup.LayoutParams.MATCH_PARENT,
 				ViewGroup.LayoutParams.MATCH_PARENT));
@@ -306,6 +307,7 @@ public class MapperActivity extends QtActivity
 	 */
 	public static void releaseNativeSurfaceForQtWindow(Object qtWindow)
 	{
+		android.util.Log.w("MapperDiag", "release " + qtWindow + " tracked " + nativeSurfaceViews.size());
 		if (!(qtWindow instanceof ViewGroup))
 			return;
 		ViewGroup group = (ViewGroup)qtWindow;

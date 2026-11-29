@@ -149,6 +149,7 @@ NativeSurfaceWindow::NativeSurfaceWindow(QWindow* parent)
 
 NativeSurfaceWindow::~NativeSurfaceWindow()
 {
+	qWarning("DIAG ~NativeSurfaceWindow %p handle %p visible %d", static_cast<void*>(this), static_cast<void*>(handle()), int(isVisible()));
 	if (platform_surface_available_)
 	{
 		platform_surface_available_ = false;
@@ -163,6 +164,7 @@ NativeSurfaceWindow::~NativeSurfaceWindow()
 		// the SurfaceView installed for it. Don't wait: the renderer has
 		// already let go of this surface.
 		auto const qt_window = QJniObject(reinterpret_cast<jobject>(winId()));
+		qWarning("DIAG ~NativeSurfaceWindow posting release, qt_window valid %d", int(qt_window.isValid()));
 		if (qt_window.isValid())
 		{
 			QNativeInterface::QAndroidApplication::runOnAndroidMainThread([qt_window]() {
@@ -290,6 +292,7 @@ void NativeSurfaceWindow::showEvent(QShowEvent* event)
 
 void NativeSurfaceWindow::hideEvent(QHideEvent* event)
 {
+	qWarning("DIAG NativeSurfaceWindow::hideEvent %p", static_cast<void*>(this));
 	QWindow::hideEvent(event);
 	publishState();
 }

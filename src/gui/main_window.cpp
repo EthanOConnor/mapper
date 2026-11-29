@@ -318,6 +318,7 @@ MainWindow::MainWindow(bool as_main_window, QWidget* parent, Qt::WindowFlags fla
 
 MainWindow::~MainWindow()
 {
+	qWarning("DIAG ~MainWindow %p", static_cast<void*>(this));
 #if defined(Q_OS_IOS)
 	if (presents_document)
 	{
@@ -908,6 +909,7 @@ void MainWindow::setShortcutsBlocked(bool blocked)
 
 bool MainWindow::closeFile()
 {
+	qWarning("DIAG MainWindow::closeFile %p has_file %d open_files %d", static_cast<void*>(this), int(has_opened_file), num_open_files);
 #if defined(Q_OS_IOS)
 	if (provider_document_transaction_active || close_in_progress)
 		return false;

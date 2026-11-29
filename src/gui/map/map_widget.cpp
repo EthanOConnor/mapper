@@ -191,6 +191,7 @@ MapWidget::MapWidget(bool show_help, QWidget* parent)
 
 MapWidget::~MapWidget()
 {
+	qWarning("DIAG ~MapWidget %p", static_cast<void*>(this));
 	if (camera_interaction_registered)
 		RasterResourceManager::instance().endInteraction();
 }
