@@ -781,6 +781,11 @@ std::string VelloRenderer::lastError() const
 	return { error.data(), error.size() };
 }
 
+void VelloRenderer::injectFrameFailuresForTesting(unsigned count)
+{
+	ffi::inject_frame_failures(count);
+}
+
 std::size_t VelloRenderer::cachedSceneCount() const noexcept
 {
 	return impl_->cached_scene_count.load(std::memory_order_relaxed);

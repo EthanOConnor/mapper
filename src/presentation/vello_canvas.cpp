@@ -53,6 +53,10 @@ VelloCanvas::VelloCanvas(QWidget* parent)
 	// settling. Re-publish the lifecycle state so the renderer prepares that
 	// native target again; merely resubmitting the frame cannot recover it.
 	connect(&retry_timer_, &QTimer::timeout, surface_, &NativeSurfaceWindow::refreshState);
+	// After a failed frame the renderer has discarded its GPU device;
+	// re-publishing the lifecycle state prepares a new one.
+	recovery_timer_.setSingleShot(true);
+	connect(&recovery_timer_, &QTimer::timeout, surface_, &NativeSurfaceWindow::refreshState);
 
 	surface_->setStateHandler([this](auto const& state) {
 		const auto geometry_changed =
@@ -77,10 +81,39 @@ void VelloCanvas::setSurfaceGeometryChangedHandler(std::function<void()> handler
 	surface_geometry_changed_handler_ = std::move(handler);
 }
 
+void VelloCanvas::setRenderFailureHandler(std::function<void(const QString&)> handler)
+{
+	render_failure_handler_ = std::move(handler);
+}
+
+void VelloCanvas::handleFrameFailure()
+{
+	completion_timer_.stop();
+	retry_timer_.stop();
+	++consecutive_failures_;
+	auto const error = renderer_->lastError();
+	if (consecutive_failures_ <= max_recovery_attempts)
+	{
+		qWarning("VelloCanvas: frame failed, recreating the GPU renderer (attempt %d of %d): %s",
+		         consecutive_failures_, max_recovery_attempts, error.c_str());
+		recovery_timer_.start(100 * (1 << (consecutive_failures_ - 1)));
+		return;
+	}
+	recovery_timer_.stop();
+	if (render_failed_)
+		return;
+	render_failed_ = true;
+	qWarning("VelloCanvas: GPU rendering failed %d times in a row: %s",
+	         consecutive_failures_, error.c_str());
+	if (render_failure_handler_)
+		render_failure_handler_(QString::fromStdString(error));
+}
+
 VelloCanvas::~VelloCanvas()
 {
 	completion_timer_.stop();
 	retry_timer_.stop();
+	recovery_timer_.stop();
 	surface_->setStateHandler({});
 	surface_->setInputHandler({});
 	renderer_.reset();
@@ -382,10 +415,12 @@ void VelloCanvas::pollResults()
 		if (results_.size() == 64)
 			results_.pop_front();
 		results_.push_back(*result);
-		if (result->completion.status == render::FrameStatus::Failed)
-			qFatal("Vello frame failed: %s", renderer_->lastError().c_str());
 		if (result->completion.status == render::FrameStatus::Presented)
+		{
 			last_presented_revision_ = std::max(last_presented_revision_, result->revision);
+			consecutive_failures_ = 0;
+			render_failed_ = false;
+		}
 		if (!frame_ || result->completion.frame_id < frame_->id)
 			continue;
 		switch (result->completion.status)
@@ -406,8 +441,10 @@ void VelloCanvas::pollResults()
 			retry_timer_.stop();
 			surface_->refreshState();
 			return;
-		case render::FrameStatus::DroppedStale:
 		case render::FrameStatus::Failed:
+			handleFrameFailure();
+			return;
+		case render::FrameStatus::DroppedStale:
 			break;
 		}
 	}

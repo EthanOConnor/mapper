@@ -153,6 +153,17 @@ MapWidget::MapWidget(bool show_help, QWidget* parent)
 	vello_canvas->setSurfaceGeometryChangedHandler([this]() {
 		scheduleFrameUpdate();
 	});
+	vello_canvas->setRenderFailureHandler([this](const QString& error) {
+		// Not modal: this runs from the canvas' result polling.
+		auto* box = new QMessageBox(QMessageBox::Warning, tr("Map display problem"),
+		                            tr("The graphics card stopped drawing the map, and Mapper could not restart it. "
+		                               "Your map is not affected: save it now, then restart Mapper. "
+		                               "If this happens again, updating the graphics driver may help."),
+		                            QMessageBox::Ok, window());
+		box->setDetailedText(error);
+		box->setAttribute(Qt::WA_DeleteOnClose);
+		box->open();
+	});
 	zoom_limit_feedback_timer.setSingleShot(true);
 	zoom_limit_feedback_timer.setInterval(450);
 	connect(&zoom_limit_feedback_timer, &QTimer::timeout, this, [this]() {

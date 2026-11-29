@@ -69,6 +69,8 @@ public:
 	);
 	std::optional<VelloFrameResult> takeResult();
 	std::string lastError() const;
+	/** Test hook: fails the next \a count on-screen frames as if the GPU had faulted. */
+	static void injectFrameFailuresForTesting(unsigned count);
 	std::size_t cachedSceneCount() const noexcept;
 	std::size_t encodedSceneCount() const noexcept;
 	std::size_t cachedImageCount() const noexcept;

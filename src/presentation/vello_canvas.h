@@ -19,6 +19,7 @@
 #include <QEvent>
 #include <QPointF>
 #include <QWidget>
+#include <QString>
 #include <QTimer>
 
 #include "presentation/native_surface.h"
@@ -58,12 +59,27 @@ public:
 	static QEvent::Type touchGestureHandoffEventType() noexcept;
 	/** Re-plan after the asynchronous native surface resize catches up. */
 	void setSurfaceGeometryChangedHandler(std::function<void()> handler);
+	/**
+	 * Called once when the GPU renderer keeps failing after recovery attempts.
+	 *
+	 * A failed frame (e.g. after a GPU driver reset, sleep/resume or a GPU
+	 * switch) discards the GPU device, and the canvas recreates it a few times
+	 * with increasing delays. If that does not help, the handler is told the
+	 * renderer's error. Rendering resumes by itself if a later frame succeeds,
+	 * e.g. after a resize or re-exposure.
+	 */
+	void setRenderFailureHandler(std::function<void(const QString&)> handler);
+	/** Number of recovery attempts before the failure handler is called. */
+	static constexpr int max_recovery_attempts = 3;
+	/** Whether the renderer gave up after repeated failures. */
+	bool renderFailed() const noexcept { return render_failed_; }
 
 private:
 	bool forwardInputEvent(QEvent* event);
 	void submitCurrentFrame();
 	void pollResults();
 	void checkContentStaleness();
+	void handleFrameFailure();
 
 	NativeSurfaceWindow* surface_ = nullptr;
 	QWidget* container_ = nullptr;
@@ -75,6 +91,10 @@ private:
 	std::function<void()> surface_geometry_changed_handler_;
 	QTimer completion_timer_;
 	QTimer retry_timer_;
+	QTimer recovery_timer_;
+	std::function<void(const QString&)> render_failure_handler_;
+	int consecutive_failures_ = 0;
+	bool render_failed_ = false;
 	std::deque<render::VelloFrameResult> results_;
 	std::optional<render::VelloFrameResult> last_result_;
 	render::Revision awaited_revision_ = 0;

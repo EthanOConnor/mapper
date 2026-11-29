@@ -664,4 +664,67 @@ void VelloRendererTest::nativeSurfaceLifecyclePresentsCurrentFrame()
 	QCOMPARE(resumed->surface_sequence, canvas.surfaceState().sequence);
 }
 
+void VelloRendererTest::gpuFaultsRecoverWithoutAborting()
+{
+	Map map;
+	QVERIFY(map.loadFrom(example(QStringLiteral("complete map.omap"))));
+	QWidget host;
+	host.setWindowFlag(Qt::WindowStaysOnTopHint);
+	auto* layout = new QVBoxLayout(&host);
+	layout->setContentsMargins(0, 0, 0, 0);
+	presentation::VelloCanvas canvas;
+	int failure_reports = 0;
+	QString reported_error;
+	canvas.setRenderFailureHandler([&](const QString& error) {
+		++failure_reports;
+		reported_error = error;
+	});
+	layout->addWidget(&canvas);
+	host.resize(640, 480);
+	host.show();
+	QVERIFY(QTest::qWaitForWindowExposed(&host, 15000));
+	QTRY_COMPARE(canvas.surfaceState().phase, presentation::SurfacePhase::Exposed);
+	QTest::qWait(250);
+
+	auto const first = mapFrame(map, canvas.size());
+	QVERIFY(first);
+	canvas.setFrame(first);
+	QVERIFY2(waitForPresentedResult(canvas, first->id), canvas.lastError().c_str());
+
+	// A single fault, e.g. a GPU driver reset: the canvas discards the device,
+	// recreates it, and presents the same frame without bothering the user.
+	render::VelloRenderer::injectFrameFailuresForTesting(1);
+	auto const second = mapFrame(map, canvas.size());
+	canvas.setFrame(second);
+	QVERIFY2(waitForPresentedResult(canvas, second->id), canvas.lastError().c_str());
+	QCOMPARE(failure_reports, 0);
+	QVERIFY(!canvas.renderFailed());
+
+	// Persistent faults: after the bounded recovery attempts, the user is told
+	// once, and the application keeps running.
+	render::VelloRenderer::injectFrameFailuresForTesting(presentation::VelloCanvas::max_recovery_attempts + 1);
+	auto const third = mapFrame(map, canvas.size());
+	canvas.setFrame(third);
+	QElapsedTimer elapsed;
+	elapsed.start();
+	while (failure_reports == 0 && elapsed.elapsed() < 10000)
+	{
+		canvas.takeResult();
+		QTest::qWait(10);
+	}
+	QCOMPARE(failure_reports, 1);
+	QVERIFY(canvas.renderFailed());
+	QVERIFY(reported_error.contains(QLatin1String("injected")));
+	QTest::qWait(1000);
+	while (canvas.takeResult()) {}
+	QCOMPARE(failure_reports, 1);
+
+	// Once the GPU works again, the next frame presents and clears the state.
+	auto const fourth = mapFrame(map, canvas.size());
+	canvas.setFrame(fourth);
+	QVERIFY2(waitForPresentedResult(canvas, fourth->id), canvas.lastError().c_str());
+	QVERIFY(!canvas.renderFailed());
+	render::VelloRenderer::injectFrameFailuresForTesting(0);
+}
+
 QTEST_MAIN(VelloRendererTest)

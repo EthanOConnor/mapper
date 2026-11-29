@@ -1,4 +1,6 @@
 use std::num::{NonZeroIsize, NonZeroU32};
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -181,6 +183,7 @@ mod ffi {
         fn renderer_render_offscreen(renderer: &Renderer, frame: Box<FrameBuilder>) -> Vec<u8>;
         fn renderer_try_take_result(renderer: &Renderer) -> FrameResult;
         fn renderer_last_error(renderer: &Renderer) -> String;
+        fn inject_frame_failures(count: u32);
     }
 }
 
@@ -987,10 +990,74 @@ struct RenderTexture {
     height: u32,
 }
 
+/// GPU faults which wgpu reports out of band: errors outside an error scope
+/// (validation, out of memory) and device loss, e.g. after a Windows driver
+/// reset (TDR), sleep/resume or a GPU switch. Without a handler, wgpu panics
+/// on such errors. A recorded fault makes the render thread discard the
+/// device so that the next frame recreates it.
+#[derive(Default)]
+struct GpuFault {
+    failed: AtomicBool,
+    message: Mutex<String>,
+}
+
+impl GpuFault {
+    fn record(&self, message: String) {
+        if let Ok(mut current) = self.message.lock()
+            && current.is_empty()
+        {
+            *current = message;
+        }
+        self.failed.store(true, Ordering::SeqCst);
+    }
+
+    fn take(&self) -> Option<String> {
+        if !self.failed.swap(false, Ordering::SeqCst) {
+            return None;
+        }
+        Some(
+            self.message
+                .lock()
+                .map(|mut message| std::mem::take(&mut *message))
+                .unwrap_or_default(),
+        )
+    }
+}
+
+fn install_fault_handlers(device: &wgpu::Device) -> Arc<GpuFault> {
+    let fault = Arc::new(GpuFault::default());
+    let on_error = Arc::clone(&fault);
+    device.on_uncaptured_error(Arc::new(move |error| {
+        on_error.record(format!("wgpu error: {error}"));
+    }));
+    let on_lost = Arc::clone(&fault);
+    device.set_device_lost_callback(move |reason, message| {
+        on_lost.record(format!("wgpu device lost ({reason:?}): {message}"));
+    });
+    fault
+}
+
+/// Test hook: the number of upcoming on-screen frames to fail as if the GPU
+/// had faulted. Cf. inject_frame_failures().
+static INJECTED_FRAME_FAILURES: AtomicU32 = AtomicU32::new(0);
+
+fn inject_frame_failures(count: u32) {
+    INJECTED_FRAME_FAILURES.store(count, Ordering::SeqCst);
+}
+
+fn take_injected_failure() -> bool {
+    INJECTED_FRAME_FAILURES
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+            count.checked_sub(1)
+        })
+        .is_ok()
+}
+
 struct SurfaceTarget {
     _instance: wgpu::Instance,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
+    fault: Arc<GpuFault>,
     queue: wgpu::Queue,
     renderer: VelloRenderer,
     blitter: TextureBlitter,
@@ -1006,6 +1073,7 @@ struct SurfaceTarget {
 struct OffscreenTarget {
     _instance: wgpu::Instance,
     device: wgpu::Device,
+    fault: Arc<GpuFault>,
     queue: wgpu::Queue,
     renderer: VelloRenderer,
     blitter: TextureBlitter,
@@ -1441,6 +1509,7 @@ fn create_surface_target(
                 adapter_info.name, adapter_info.backend, adapter_info.device_type
             )
         })?;
+    let fault = install_fault_handlers(&device);
     let capabilities = surface.get_capabilities(&adapter);
     let format = presentation_format(&capabilities.formats)
         .ok_or("wgpu surface has no supported non-sRGB 8-bit presentation format")?;
@@ -1483,6 +1552,7 @@ fn create_surface_target(
         _instance: instance,
         surface,
         device,
+        fault,
         queue,
         renderer,
         blitter,
@@ -1508,6 +1578,7 @@ fn create_offscreen_target() -> Result<OffscreenTarget, String> {
                 adapter_info.name, adapter_info.backend, adapter_info.device_type
             )
         })?;
+    let fault = install_fault_handlers(&device);
     let renderer = VelloRenderer::new(
         &device,
         RendererOptions {
@@ -1526,6 +1597,7 @@ fn create_offscreen_target() -> Result<OffscreenTarget, String> {
     Ok(OffscreenTarget {
         _instance: instance,
         device,
+        fault,
         queue,
         renderer,
         blitter,
@@ -2279,20 +2351,39 @@ fn process_frame(
     }
 
     let target_ref = target.as_mut().expect("surface target was created");
-    let status = match render_frame(target_ref, &frame) {
-        Ok(()) => FRAME_PRESENTED,
-        Err(status) => {
-            if status == FRAME_SURFACE_LOST {
-                *target = None;
-                if let Ok(mut descriptor) = prepared_descriptor.lock() {
-                    *descriptor = None;
-                }
+    let mut error = None;
+    let mut status = if take_injected_failure() {
+        error = Some("injected GPU fault".to_owned());
+        FRAME_ERROR
+    } else {
+        // A panic in wgpu or vello must not end the render thread: the frame
+        // fails, and the device is recreated for the next one.
+        match panic::catch_unwind(AssertUnwindSafe(|| render_frame(target_ref, &frame))) {
+            Ok(Ok(())) => FRAME_PRESENTED,
+            Ok(Err(status)) => status,
+            Err(_) => {
+                error = Some("Vello panicked while rendering the frame".to_owned());
+                FRAME_ERROR
             }
-            status
         }
     };
+    if let Some(fault) = target_ref.fault.take() {
+        error = Some(fault);
+        status = FRAME_ERROR;
+    }
+    if status == FRAME_ERROR || status == FRAME_SURFACE_LOST {
+        // After an error, the device may be lost or out of memory. Discard it
+        // with all GPU resources; the next prepared surface recreates them.
+        *target = None;
+        if let Ok(mut descriptor) = prepared_descriptor.lock() {
+            *descriptor = None;
+        }
+    }
     if status == FRAME_ERROR {
-        set_error(last_error, "Vello failed to render the submitted frame");
+        set_error(
+            last_error,
+            error.unwrap_or_else(|| "Vello failed to render the submitted frame".to_owned()),
+        );
     }
     publish_result(result_tx, result_replace_rx, frame_result(&frame, status));
 }
@@ -2384,15 +2475,26 @@ fn render_thread(
                 &prepared_descriptor,
             ),
             RenderEvent::Offscreen(Ok(request)) => {
-                let result = (|| {
+                let mut result = (|| {
                     if offscreen_target.is_none() {
                         offscreen_target = Some(create_offscreen_target()?);
                     }
-                    render_offscreen(
-                        offscreen_target.as_mut().expect("offscreen target exists"),
-                        &request.frame,
-                    )
+                    let target = offscreen_target.as_mut().expect("offscreen target exists");
+                    panic::catch_unwind(AssertUnwindSafe(|| {
+                        render_offscreen(target, &request.frame)
+                    }))
+                    .unwrap_or_else(|_| Err("Vello panicked while rendering offscreen".to_owned()))
                 })();
+                if let Some(fault) = offscreen_target
+                    .as_ref()
+                    .and_then(|target| target.fault.take())
+                {
+                    result = Err(fault);
+                }
+                if result.is_err() {
+                    // Recreate the headless device on the next request.
+                    offscreen_target = None;
+                }
                 let _ = request.response.send(result);
             }
         }
@@ -2563,6 +2665,37 @@ impl Drop for Renderer {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn uncaptured_gpu_errors_are_recorded_instead_of_panicking() {
+        let Ok(target) = create_offscreen_target() else {
+            eprintln!("no headless GPU adapter; skipping");
+            return;
+        };
+        // MAP_READ together with MAP_WRITE is invalid: without the handler,
+        // wgpu panics on this error.
+        let _buffer = target.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 4,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::MAP_WRITE,
+            mapped_at_creation: false,
+        });
+        let fault = target
+            .fault
+            .take()
+            .expect("the validation error is recorded");
+        assert!(fault.contains("wgpu error"), "{fault}");
+        assert!(target.fault.take().is_none());
+    }
+
+    #[test]
+    fn injected_frame_failures_are_counted_down() {
+        inject_frame_failures(2);
+        assert!(take_injected_failure());
+        assert!(take_injected_failure());
+        assert!(!take_injected_failure());
+    }
+
     use super::*;
 
     fn frame(id: u64) -> Box<FrameBuilder> {
