@@ -22,8 +22,9 @@ guide together when changing either baseline.
 ## Dependencies
 
 The distributable-build dependency set is declared in `vcpkg.json` and pinned
-by its builtin baseline. It currently resolves PROJ 9.8.1, GDAL 3.13.2,
-SQLite 3.53.4, and ICU 78.3. Clipper2 2.0.1 and KDSingleApplication 1.2.1 are content-addressed CMake
+by its builtin baseline. It currently resolves PROJ 9.9.0, GDAL 3.13.3,
+SQLite 3.54.1, and ICU 79.1. Clipper2 (2.0.1 plus upstream fixes through
+commit 4da1564f) and KDSingleApplication 1.2.1 are content-addressed CMake
 dependencies. Qt is installed from the official Qt binary repository. The
 portable CMake and Ninja tools used by CI are pinned in
 `requirements-build.txt` and `cmake/install_ninja.cmake`. CMake comes from its
@@ -37,8 +38,11 @@ the committed `src/render/vello/Cargo.lock` is the exact dependency-graph
 authority. It currently resolves Vello 0.12.0 with wgpu 30.0.2. Corrosion 0.6.1
 is hash-pinned by CMake and provides the ordinary Cargo/CMake integration.
 
-GDAL 3.13.2 temporarily uses `cmake/vcpkg/ports/gdal`; remove that overlay as
-soon as the pinned vcpkg baseline provides the same or a newer release.
+GDAL 3.13.3 temporarily uses `cmake/vcpkg/ports/gdal`, carrying two unreleased
+path-traversal fixes from GDAL's `release/3.13` branch; remove that overlay as
+soon as the pinned vcpkg baseline provides a GDAL release that contains them.
+`cmake/vcpkg/ports/sqlite3` adds an iOS required-reason-API patch to vcpkg's
+SQLite port and stays until vcpkg carries an equivalent.
 
 ## Reproducible desktop build
 

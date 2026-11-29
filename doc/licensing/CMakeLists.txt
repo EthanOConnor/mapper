@@ -57,7 +57,7 @@ list(APPEND third_party_copyright
 
 mapper_add_dependency_notice(
 	clipper2
-	"Clipper2 2.0.1"
+	"Clipper2 2.0.1 (with fixes through commit 4da1564f)"
 	"${CMAKE_CURRENT_SOURCE_DIR}/clipper2-2.0.1.txt"
 	LICENSE.txt
 )

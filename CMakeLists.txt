@@ -156,9 +156,12 @@ set(CLIPPER2_UTILS OFF CACHE BOOL "" FORCE)
 set(CLIPPER2_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(CLIPPER2_TESTS OFF CACHE BOOL "" FORCE)
 set(CLIPPER2_USINGZ OFF CACHE STRING "" FORCE)
+# Clipper2 2.0.1 plus upstream fixes through 4da1564f (2026-02-22), notably
+# ClipperBase::FixSelfIntersects (#1067), which no release contains yet.
+# Return to a release archive once one includes that fix.
 FetchContent_Declare(clipper2
-	URL https://github.com/AngusJohnson/Clipper2/releases/download/Clipper2_2.0.1/Clipper2_2.0.1.zip
-	URL_HASH SHA256=63e893fc40c3453c9d14cbe98bc7647f16a9d5846ae25b513d8a1ed5b8421144
+	URL https://github.com/AngusJohnson/Clipper2/archive/4da1564fb1ae69ad14b334a677c0e34a88aa8e7a.tar.gz
+	URL_HASH SHA256=d594bee4b9205d32c5ed2f9f4ce4d6d3b41079aa45ad463b56186703e54c2e56
 	SOURCE_SUBDIR CPP
 	DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 	EXCLUDE_FROM_ALL
@@ -167,7 +170,7 @@ FetchContent_MakeAvailable(clipper2)
 if(NOT TARGET Clipper2::Clipper2)
 	add_library(Clipper2::Clipper2 ALIAS Clipper2)
 endif()
-add_feature_info(Clipper2 ON "2.0.1")
+add_feature_info(Clipper2 ON "2.0.1+4da1564f")
 
 find_package(PROJ 9.8.1 CONFIG REQUIRED)
 find_package(ICU 78.3 REQUIRED COMPONENTS uc data)
