@@ -1106,11 +1106,9 @@ bool MapHubDialog::firstUseConnection(QString &server,
     return false;
   }
   workspace_root = QDir(workspace_root).absolutePath();
-  if (!QDir().mkpath(workspace_root) ||
-      !QFileInfo(workspace_root).isWritable()) {
-    QMessageBox::warning(
-        this, tr("Map Studio"),
-        tr("Mapper could not create or write to the local workspace folder."));
+  auto const problem = prepareMapHubWorkspaceRoot(workspace_root);
+  if (!problem.isEmpty()) {
+    QMessageBox::warning(this, tr("Map Studio"), problem);
     return false;
   }
   return true;

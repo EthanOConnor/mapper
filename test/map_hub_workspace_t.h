@@ -29,6 +29,8 @@ private slots:
   void pendingDraftRoundTripsAndCoalesces();
   void pendingDraftRejectsMovedOrMissingSnapshots();
   void relocatesStaleIosWorkspaceRoots();
+  void relocatesNeverCreatedLegacyWorkspaceRoot();
+  void explainsUnusableWorkspaceFolders();
   void preservesPublishedTileMatrixLimits();
   void preservesNativeAndWebMercatorMatrixSemantics();
   void rejectsManifestLayersWithoutMatrixMetadata();

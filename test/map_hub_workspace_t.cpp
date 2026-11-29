@@ -7,6 +7,7 @@
 #include "map_hub_workspace_t.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <limits>
 #include <utility>
 
@@ -699,6 +700,68 @@ void MapHubWorkspaceTest::relocatesStaleIosWorkspaceRoots() {
                QStringLiteral("/Users/mapper/Documents/Mapper Workspaces"),
                current_documents),
            QStringLiteral("/Users/mapper/Documents/Mapper Workspaces"));
+}
+
+void MapHubWorkspaceTest::relocatesNeverCreatedLegacyWorkspaceRoot() {
+  QTemporaryDir temp;
+  QVERIFY(temp.isValid());
+  auto const legacy = temp.filePath(QStringLiteral("Documents/Mapper Workspaces"));
+  auto const fresh = temp.filePath(QStringLiteral("Mapper Workspaces"));
+  // The dialog saved the old default it showed, but it was never created.
+  QCOMPARE(relocatedLegacyMapHubWorkspaceRoot(legacy, legacy, fresh), fresh);
+  QCOMPARE(relocatedLegacyMapHubWorkspaceRoot(legacy + QStringLiteral("/"),
+                                              legacy, fresh),
+           fresh);
+  // A folder someone chose, or the old default once it holds workspaces,
+  // stays where it is.
+  auto const chosen = temp.filePath(QStringLiteral("Elsewhere"));
+  QCOMPARE(relocatedLegacyMapHubWorkspaceRoot(chosen, legacy, fresh), chosen);
+  QVERIFY(QDir().mkpath(legacy));
+  QCOMPARE(relocatedLegacyMapHubWorkspaceRoot(legacy, legacy, fresh), legacy);
+}
+
+void MapHubWorkspaceTest::explainsUnusableWorkspaceFolders() {
+  QTemporaryDir temp;
+  QVERIFY(temp.isValid());
+
+  auto const good = temp.filePath(QStringLiteral("a/b/Mapper Workspaces"));
+  QCOMPARE(prepareMapHubWorkspaceRoot(good), QString{});
+  QVERIFY(QFileInfo(good).isDir());
+  QCOMPARE(QDir(good).entryList(QDir::AllEntries | QDir::Hidden |
+                                QDir::NoDotAndDotDot),
+           QStringList{});  // the write probe leaves nothing behind
+
+  QFile blocker(temp.filePath(QStringLiteral("blocker")));
+  QVERIFY(blocker.open(QIODevice::WriteOnly));
+  blocker.close();
+  for (auto const &bad : QStringList{blocker.fileName(),
+                                      blocker.fileName() + QStringLiteral("/inside")}) {
+    auto const message = prepareMapHubWorkspaceRoot(bad);
+    QVERIFY2(message.contains(QDir::toNativeSeparators(bad)), qPrintable(message));
+    // The folder line is followed by a reason.
+    auto const lines = message.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    QVERIFY2(lines.size() >= 3 && !lines.at(2).trimmed().isEmpty(),
+             qPrintable(message));
+  }
+
+#ifndef Q_OS_WIN
+  auto const locked = temp.filePath(QStringLiteral("locked"));
+  QVERIFY(QDir().mkpath(locked));
+  QVERIFY(QFile::setPermissions(locked, QFileDevice::ReadOwner |
+                                            QFileDevice::ExeOwner));
+  if (QFile probe(QDir(locked).filePath(QStringLiteral("p")));
+      probe.open(QIODevice::WriteOnly)) {
+    probe.remove();
+    QSKIP("Running with privileges that ignore folder permissions");
+  }
+  for (auto const &bad : QStringList{locked, locked + QStringLiteral("/sub")}) {
+    auto const message = prepareMapHubWorkspaceRoot(bad);
+    QVERIFY2(message.contains(bad), qPrintable(message));
+    QVERIFY2(message.contains(qt_error_string(EACCES)), qPrintable(message));
+  }
+  QFile::setPermissions(locked, QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                    QFileDevice::ExeOwner);
+#endif
 }
 
 void MapHubWorkspaceTest::preservesPublishedTileMatrixLimits() {

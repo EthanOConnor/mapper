@@ -154,6 +154,13 @@ void MapHubSettingsPage::apply() {
            "the document provider."));
     return;
   }
+  workspace_root = QDir(workspace_root).absolutePath();
+  if (auto const problem = prepareMapHubWorkspaceRoot(workspace_root);
+      !problem.isEmpty()) {
+    emit applyFailed();
+    QMessageBox::warning(this, tr("Map Studio"), problem);
+    return;
+  }
   if (!token_edit->text().trimmed().isEmpty()) {
     auto result =
         MapHubCredentials::writeToken(server, token_edit->text().trimmed());
