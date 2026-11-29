@@ -44,9 +44,18 @@ windows   windows   winbox-wsl                             /mnt/d/oom-check
   Qt from the Qt installer plus vcpkg, as in CI.
 - `windows` builds `ci-windows` natively. It reaches the Windows side through
   the WSL on that machine; `remote-dir` must be on a Windows drive.
-- Remote builds stay in `<remote-dir>/src/build/<preset>` and are incremental
-  after the first run. The first configure builds the vcpkg dependencies, which
-  takes from 20 minutes to well over an hour.
+- The commit under test sets its own pins: the Qt version and modules
+  (`ci.yml`), the vcpkg baseline (`vcpkg.json`) and the Rust toolchain
+  (`rust-toolchain.toml`). The host installs a missing Qt version, moves vcpkg
+  to that baseline, and builds in `src/build/<preset>-<pin key>`. Branches
+  with different pins therefore each keep a warm, consistent tree; CMake and
+  Corrosion would otherwise keep a cached Qt or Rust. Each host keeps the three
+  most recent trees per preset. The local Mac keys its tree by the Rust
+  toolchain.
+- Builds are incremental after the first run in a tree. The first configure
+  at a new vcpkg baseline builds the changed dependencies, which can take from
+  20 minutes to well over an hour; the vcpkg binary cache keeps everything
+  already built.
 - Builds run at lower priority with half the cores (`CHECK_JOBS` overrides
   this), since our build machines also run other work.
 

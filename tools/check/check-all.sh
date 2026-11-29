@@ -75,10 +75,15 @@ check_local_mac() {
     git -C "$here" worktree add --detach "$wt" "$sha" || return 1
   fi
   git -C "$wt" checkout --quiet --detach "$sha" || return 1
-  (cd "$wt" && "$cmake_bin" --preset dev-macos \
+  # Corrosion caches the Rust toolchain at configure time: keep one build tree
+  # per rust-toolchain.toml, so a toolchain bump never builds with the old one.
+  local key build_dir
+  key=$(cksum < "$wt/rust-toolchain.toml" | cut -d' ' -f1)
+  build_dir=$wt/build/dev-macos-$key
+  (cd "$wt" && "$cmake_bin" --preset dev-macos -B "$build_dir" \
     -DCMAKE_PREFIX_PATH="/opt/homebrew/opt/qt;/opt/homebrew/opt/icu4c;/opt/homebrew") || return 1
-  "$cmake_bin" --build "$wt/build/dev-macos" || return 1
-  (cd "$wt/build/dev-macos" && "$ctest_bin" --output-on-failure -j"$(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || echo 6)") || return 1
+  "$cmake_bin" --build "$build_dir" || return 1
+  "$ctest_bin" --test-dir "$build_dir" --output-on-failure -j"$(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || echo 6)" || return 1
   # The suite must not modify tracked files (cf. symbol_set_t).
   if [[ -n "$(git -C "$wt" status --porcelain --untracked-files=no)" ]]; then
     echo "check-all: the test suite modified tracked files:"; git -C "$wt" status --short

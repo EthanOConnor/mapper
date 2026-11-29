@@ -1,63 +1,125 @@
 #!/usr/bin/env bash
 # Runs on a build host, fed over SSH by check-all.sh:
 #   check-host.sh init <dir>
-#   check-host.sh run  <dir> <linux|windows> <sha>
+#   check-host.sh run  <dir> <linux|macos|windows> <sha>
 #
-# <dir> holds relay.git (bare, receives commits), src/ (checkout) and the
-# persistent build directory src/build/<preset>. One-time toolchain setup is
-# described in tools/check/README.md. Windows builds run natively through WSL interop
-# (powershell.exe) from a checkout on the Windows side.
+# <dir> holds relay.git (bare, receives commits), src/ (checkout), the
+# toolchain from the setup-*-host.sh scripts, and the build directories.
+#
+# The commit under test decides its own pins: the Qt version and modules
+# (ci.yml), the vcpkg baseline (vcpkg.json) and the Rust toolchain
+# (rust-toolchain.toml). This script installs a missing Qt version, moves
+# vcpkg to the baseline, and builds in a directory keyed by those pins, so
+# branches with different pins each keep a warm, consistent build tree
+# (CMake and Corrosion cache Qt and Rust paths at configure time).
+#
+# Windows builds run natively through WSL interop (check-windows.ps1); <dir>
+# must then be on a Windows drive.
 
 set -uo pipefail
 action=$1 dir=${2/#\~/$HOME}
+export PATH=$HOME/.local/bin:$HOME/.cargo/bin:$PATH
 
 case "$action" in
 init)
   mkdir -p "$dir"
   [[ -d "$dir/relay.git" ]] || git init --quiet --bare "$dir/relay.git"
+  exit 0
   ;;
-run)
-  platform=$3 sha=$4
-  if [[ "$platform" == linux || "$platform" == macos ]]; then
-    # Toolchain paths from setup-linux-host.sh / setup-macos-host.sh.
-    [[ -f "$dir/env.sh" ]] && source "$dir/env.sh"
-    [[ -d "$dir/src/.git" ]] || git clone --quiet "$dir/relay.git" "$dir/src" || exit 1
-    cd "$dir/src" || exit 1
-    git fetch --quiet origin refs/check/head || exit 1
-    git checkout --quiet --detach "$sha" || exit 1
-    preset=ci-$platform
-    cores=$(nproc 2>/dev/null || sysctl -n hw.ncpu)
-    # Lower priority: these machines also run rating-pool, GPU and household jobs.
-    export CMAKE_BUILD_PARALLEL_LEVEL=${CHECK_JOBS:-$(( cores / 2 ))}
-    run_tests=(ctest --preset "$preset" --output-on-failure --parallel "${CHECK_JOBS:-4}")
-    # Qt print support asks CUPS for the default printer; on a host whose CUPS
-    # client config points at an unreachable server, that blocks for minutes in
-    # connect(). The tests need no printer: fail fast, as on CI runners.
-    [[ "$platform" == linux ]] && export CUPS_SERVER=/nonexistent/mapper-check-cups.sock
-    [[ "$platform" == linux ]] && run_tests=(xvfb-run --auto-servernum "${run_tests[@]}")
-    # (Not "ioreg | grep -q": with pipefail, grep's early exit fails the pipeline.)
-    if [[ "$platform" == macos && "$(ioreg -l -w0 2>/dev/null)" == *'"CGSSessionScreenIsLocked"=Yes'* ]]; then
-      # macOS never presents windows on a locked console. Skip only the tests
-      # that need a visible window, and say so in the summary.
-      export MAPPER_TEST_SKIP_ONSCREEN=1
-      echo "check-host: on-screen tests skipped: the console screen is locked"
-    fi
-    nice -n 10 cmake --preset "$preset" || exit 1
-    nice -n 10 cmake --build --preset "$preset" || exit 1
-    nice -n 10 "${run_tests[@]}" || exit 1
-    [[ -z "$(git status --porcelain --untracked-files=no)" ]] \
-      || { echo "check-host: tests modified tracked files"; git status --short; git checkout -- .; exit 1; }
-  elif [[ "$platform" == windows ]]; then
-    # The Windows checkout fetches from the relay through the WSL share.
-    # <dir> is on a Windows drive (e.g. /mnt/d/...), shared by both sides.
-    root_win=$(wslpath -w "$dir") || exit 1
-    /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -ExecutionPolicy Bypass \
-      -File "$root_win\\check-windows.ps1" -Root "$root_win" -Sha "$sha" </dev/null | tr -d '\r'
-    exit "${PIPESTATUS[0]}"
-  else
-    echo "check-host: unknown platform $platform"; exit 2
-  fi
-  ;;
-*)
-  echo "check-host: unknown action $action"; exit 2 ;;
+run) ;;
+*) echo "check-host: unknown action $action"; exit 2 ;;
 esac
+
+platform=$3 sha=$4
+relay="$dir/relay.git"
+pin() { git -C "$relay" show "$sha:$1"; }
+
+# Pins of the commit under test.
+ci_yml=$(pin .github/workflows/ci.yml) || exit 1
+qt_version=$(sed -n 's/^ *QT_VERSION: *"\([^"]*\)".*/\1/p' <<<"$ci_yml" | head -1)
+qt_modules=$(sed -n 's/^ *modules: *//p' <<<"$ci_yml" | head -1)
+qt_arch=$(awk -v p="ci-$platform" '$0 ~ "preset: "p"$" {f=1} f && /qt-arch:/ {print $2; exit}' <<<"$ci_yml")
+baseline=$(pin vcpkg.json | sed -n 's/.*"builtin-baseline": *"\([0-9a-f]*\)".*/\1/p' | head -1)
+rust_pin=$(pin rust-toolchain.toml | cksum | cut -d' ' -f1)
+[[ -n "$qt_version" && -n "$qt_arch" && -n "$baseline" ]] \
+  || { echo "check-host: could not read pins (qt '$qt_version' arch '$qt_arch' baseline '$baseline')"; exit 1; }
+key=$(printf '%s %s %s %s' "$qt_version" "$qt_arch" "$baseline" "$rust_pin" | cksum | cut -d' ' -f1)
+preset=ci-$platform
+build_dir=build/$preset-$key
+echo "check-host: Qt $qt_version ($qt_arch), vcpkg $baseline, build $build_dir"
+
+case "$qt_arch" in
+  clang_64) qt_subdir=macos ;;
+  linux_*) qt_subdir=${qt_arch#linux_} ;;
+  win64_*) qt_subdir=${qt_arch#win64_} ;;
+  *) qt_subdir=$qt_arch ;;
+esac
+qt_dir="$dir/Qt/$qt_version/$qt_subdir"
+if [[ ! -d "$qt_dir" ]]; then
+  echo "check-host: installing Qt $qt_version $qt_arch"
+  case "$platform" in linux) aqt_host=linux ;; macos) aqt_host=mac ;; windows) aqt_host=windows ;; esac
+  if [[ -x "$dir/tools/bin/aqt" ]]; then aqt=("$dir/tools/bin/aqt"); else aqt=(uv tool run --quiet --from aqtinstall aqt); fi
+  # shellcheck disable=SC2086  # modules are words
+  "${aqt[@]}" install-qt "$aqt_host" desktop "$qt_version" "$qt_arch" -m $qt_modules -O "$dir/Qt" </dev/null >/dev/null \
+    || { echo "check-host: Qt installation failed"; exit 1; }
+fi
+
+# Keep the three most recently used build trees of this preset.
+prune_builds() {  # <src dir>
+  (cd "$1/build" 2>/dev/null && ls -1dt "$preset"-* 2>/dev/null | tail -n +4 | while read -r old; do
+     echo "check-host: removing old build tree build/$old"; rm -rf "$old"; done)
+  rm -rf "$1/build/$preset"  # unkeyed tree from before keyed builds
+}
+
+if [[ "$platform" == windows ]]; then
+  root_win=$(wslpath -w "$dir") || exit 1
+  prune_builds "$dir/src"
+  /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -ExecutionPolicy Bypass \
+    -File "$root_win\\check-windows.ps1" -Root "$root_win" -Sha "$sha" -Baseline "$baseline" \
+    -QtDir "$(wslpath -w "$qt_dir")" -BuildDir "$build_dir" </dev/null | tr -d '\r'
+  exit "${PIPESTATUS[0]}"
+fi
+
+# Linux and macOS.
+[[ -f "$dir/env.sh" ]] && source "$dir/env.sh"  # from setup-*-host.sh
+export CMAKE_PREFIX_PATH="$qt_dir" PATH="$qt_dir/bin:$PATH"
+
+vcpkg="${VCPKG_ROOT:-$dir/vcpkg}"
+if [[ "$(cat "$vcpkg/.mapper-baseline" 2>/dev/null)" != "$baseline" ]]; then
+  echo "check-host: moving vcpkg to $baseline"
+  git -C "$vcpkg" cat-file -e "$baseline^{commit}" 2>/dev/null || git -C "$vcpkg" fetch --quiet origin </dev/null
+  git -C "$vcpkg" checkout --quiet --detach "$baseline" || exit 1
+  "$vcpkg/bootstrap-vcpkg.sh" -disableMetrics </dev/null >/dev/null || exit 1
+  echo "$baseline" > "$vcpkg/.mapper-baseline"
+fi
+
+[[ -d "$dir/src/.git" ]] || git clone --quiet "$relay" "$dir/src" || exit 1
+cd "$dir/src" || exit 1
+git fetch --quiet origin refs/check/head || exit 1
+git checkout --quiet --detach "$sha" || exit 1
+prune_builds "$dir/src"
+mkdir -p "$build_dir" && touch "$build_dir"
+
+cores=$(nproc 2>/dev/null || sysctl -n hw.ncpu)
+# Lower priority: these machines also run rating-pool, GPU and household jobs.
+export CMAKE_BUILD_PARALLEL_LEVEL=${CHECK_JOBS:-$(( cores / 2 ))}
+run_tests=(ctest --test-dir "$build_dir" --output-on-failure --parallel "${CHECK_JOBS:-4}")
+if [[ "$platform" == linux ]]; then
+  run_tests=(xvfb-run --auto-servernum "${run_tests[@]}")
+  # Qt print support asks CUPS for the default printer; on a host whose CUPS
+  # client points at an unreachable server, that blocks for minutes in
+  # connect(). The tests need no printer: fail fast, as on CI runners.
+  export CUPS_SERVER=/nonexistent/mapper-check-cups.sock
+fi
+# (Not "ioreg | grep -q": with pipefail, grep's early exit fails the pipeline.)
+if [[ "$platform" == macos && "$(ioreg -l -w0 2>/dev/null)" == *'"CGSSessionScreenIsLocked"=Yes'* ]]; then
+  # macOS never presents windows on a locked console. Skip only the tests
+  # that need a visible window, and say so in the summary.
+  export MAPPER_TEST_SKIP_ONSCREEN=1
+  echo "check-host: on-screen tests skipped: the console screen is locked"
+fi
+nice -n 10 cmake --preset "$preset" -B "$build_dir" || exit 1
+nice -n 10 cmake --build "$build_dir" || exit 1
+nice -n 10 "${run_tests[@]}" || exit 1
+[[ -z "$(git status --porcelain --untracked-files=no)" ]] \
+  || { echo "check-host: tests modified tracked files"; git status --short; git checkout -- .; exit 1; }

@@ -1,19 +1,35 @@
-# Native Windows build and test for check-host.sh, copied to <Root> by
-# setup-windows-host.sh. <Root> holds relay.git, src\ and the toolchain that
-# setup-windows-host.sh installs (env.ps1 sets the paths).
+# Native Windows build and test, started by check-host.sh through WSL interop.
+# check-all.sh copies it to <Root>. <Root> holds relay.git, src\ and the
+# toolchain that setup-windows-host.sh installs (env.ps1 sets the paths).
+# check-host.sh passes the pins of the commit under test: the vcpkg baseline,
+# the Qt directory and a build directory keyed by those pins.
 param(
     [Parameter(Mandatory = $true)][string]$Root,
-    [Parameter(Mandatory = $true)][string]$Sha
+    [Parameter(Mandatory = $true)][string]$Sha,
+    [Parameter(Mandatory = $true)][string]$Baseline,
+    [Parameter(Mandatory = $true)][string]$QtDir,
+    [Parameter(Mandatory = $true)][string]$BuildDir
 )
 $ErrorActionPreference = 'Continue'
 $src = Join-Path $Root 'src'
 $Relay = Join-Path $Root 'relay.git'
 . (Join-Path $Root 'env.ps1')  # git, cmake etc. for the steps below
 
+# Move vcpkg to the commit's baseline.
+$stamp = Join-Path $env:VCPKG_ROOT '.mapper-baseline'
+if (-not ((Test-Path $stamp) -and ((Get-Content $stamp -Raw).Trim() -eq $Baseline))) {
+    Write-Output "check-host: moving vcpkg to $Baseline"
+    git -C $env:VCPKG_ROOT cat-file -e "$Baseline^{commit}" 2>$null
+    if ($LASTEXITCODE) { git -C $env:VCPKG_ROOT fetch --quiet origin }
+    git -C $env:VCPKG_ROOT checkout --quiet --detach $Baseline; if ($LASTEXITCODE) { exit 1 }
+    & (Join-Path $env:VCPKG_ROOT 'bootstrap-vcpkg.bat') -disableMetrics | Out-Null; if ($LASTEXITCODE) { exit 1 }
+    Set-Content -Path $stamp -Value $Baseline
+}
+
 if (-not (Test-Path (Join-Path $src '.git'))) { git clone --quiet $Relay $src }
 Set-Location $src
 git fetch --quiet $Relay refs/check/head
-git checkout --quiet --detach $Sha
+git checkout --quiet --detach $Sha; if ($LASTEXITCODE) { exit 1 }
 
 # Load the MSVC environment for this process.
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -21,9 +37,11 @@ $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.
 cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
     if ($_ -match '^([^=]+)=(.*)$') { Set-Item "env:$($Matches[1])" $Matches[2] }
 }
-
 # vcvars sets VCPKG_ROOT to Visual Studio's bundled vcpkg: apply ours again.
 . (Join-Path $Root 'env.ps1')
+# The commit's Qt version.
+$env:CMAKE_PREFIX_PATH = $QtDir
+$env:PATH = (Join-Path $QtDir 'bin') + ';' + $env:PATH
 
 # Windows never presents to windows on a locked desktop (LogonUI showing).
 # Skip only the tests that need a visible window, and say so.
@@ -36,14 +54,14 @@ $jobs = [Math]::Max(2, [Environment]::ProcessorCount / 2)
 $env:CMAKE_BUILD_PARALLEL_LEVEL = $jobs
 # A configure against another vcpkg root (e.g. Visual Studio's bundled one)
 # stays cached; start that build directory over.
-$cache = 'build\ci-windows\CMakeCache.txt'
+$cache = Join-Path $BuildDir 'CMakeCache.txt'
 if ((Test-Path $cache) -and -not (Select-String -Path $cache -SimpleMatch -Quiet ("Z_VCPKG_ROOT_DIR:INTERNAL=" + ($env:VCPKG_ROOT -replace '\\', '/')))) {
-    Remove-Item -Recurse -Force 'build\ci-windows'
+    Remove-Item -Recurse -Force $BuildDir
 }
-# Configure every time: cheap when nothing changed, and it recovers from a
-# failed earlier configure.
-cmake --preset ci-windows; if ($LASTEXITCODE) { exit 1 }
-cmake --build --preset ci-windows; if ($LASTEXITCODE) { exit 1 }
-ctest --preset ci-windows --output-on-failure --parallel 4; if ($LASTEXITCODE) { exit 1 }
+New-Item -ItemType Directory -Force $BuildDir | Out-Null
+(Get-Item $BuildDir).LastWriteTime = Get-Date
+cmake --preset ci-windows -B $BuildDir; if ($LASTEXITCODE) { exit 1 }
+cmake --build $BuildDir --config Release; if ($LASTEXITCODE) { exit 1 }
+ctest --test-dir $BuildDir -C Release --output-on-failure --parallel 4; if ($LASTEXITCODE) { exit 1 }
 if (git status --porcelain --untracked-files=no) { Write-Output 'check-windows: tests modified tracked files'; git status --short; git checkout -- .; exit 1 }
 exit 0
