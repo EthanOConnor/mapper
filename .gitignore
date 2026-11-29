@@ -12,3 +12,6 @@ help/*.qhc
 3rd-party/*/download
 !3rd-party/*/download/README.txt
 packaging/android/Mapper
+
+# Development builds save render results next to the reference images (map_printer_t).
+test/data/**/*.tmp.png

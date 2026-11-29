@@ -25,6 +25,13 @@ cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
 # vcvars sets VCPKG_ROOT to Visual Studio's bundled vcpkg: apply ours again.
 . (Join-Path $Root 'env.ps1')
 
+# Windows never presents to windows on a locked desktop (LogonUI showing).
+# Skip only the tests that need a visible window, and say so.
+if (Get-Process LogonUI -ErrorAction SilentlyContinue) {
+    $env:MAPPER_TEST_SKIP_ONSCREEN = '1'
+    Write-Output 'check-host: on-screen tests skipped: the console screen is locked'
+}
+
 $jobs = [Math]::Max(2, [Environment]::ProcessorCount / 2)
 $env:CMAKE_BUILD_PARALLEL_LEVEL = $jobs
 # A configure against another vcpkg root (e.g. Visual Studio's bundled one)

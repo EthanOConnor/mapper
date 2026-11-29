@@ -85,10 +85,13 @@ Traps found while setting these up:
   whose CUPS client points at an unreachable server, that blocks every printing
   test for minutes. `check-host.sh` points `CUPS_SERVER` at a missing socket on
   Linux hosts.
-- **Locked macOS console:** a locked screen never presents windows, so the
-  three tests that need a visible window time out. On a locked macOS host,
-  `check-host.sh` sets `MAPPER_TEST_SKIP_ONSCREEN=1`, those tests skip, and the
-  PASS line says so. This Mac and GitHub CI still run them.
+- **Locked console (macOS and Windows):** a locked desktop never presents
+  windows, so the three tests that need a visible window time out. On a locked
+  host (macOS: `CGSSessionScreenIsLocked`; Windows: `LogonUI` running), the
+  check sets `MAPPER_TEST_SKIP_ONSCREEN=1`, those tests skip, and the PASS line
+  says so. An unlocked Mac and GitHub CI still run them. Locking found a real
+  bug: wgpu could not configure the swap chain on a locked Windows desktop,
+  and Mapper treated that as a GPU fault (fixed in 5725797a).
 - **Qt xcb libraries:** the CI Qt installer adds the X libraries itself
   (`libxcb-icccm4`, `-keysyms1`, `-shape0`, …), so a plain host needs them
   installed explicitly.
