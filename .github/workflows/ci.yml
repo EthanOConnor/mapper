@@ -1,18 +1,24 @@
 name: CI
 
+# Day-to-day checks run on our own machines (tools/check/check-all.sh), in
+# minutes. This workflow is the clean-room matrix: release tags, a nightly run
+# when main changed, pull requests, and manual runs.
 on:
   push:
-    branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "17 10 * * *"  # 02:17 Pacific; skipped when main did not change
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Only superseded pull request pushes are cancelled; a manual, nightly or
+  # release run always finishes.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CACHE_SCHEMA: v4
@@ -26,8 +32,33 @@ env:
   VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-cache
 
 jobs:
+  gate:
+    name: Decide whether to build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.decide.outputs.build }}
+    steps:
+      - name: Check out Mapper
+        if: github.event_name == 'schedule'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 50
+      - name: Decide
+        id: decide
+        run: |
+          # Nightly runs build only when main received commits since the last one.
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ -z "$(git log --since='25 hours ago' --format=%H -1)" ]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "main did not change since the last nightly run" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
   desktop:
     name: ${{ matrix.name }}
+    needs: gate
+    if: needs.gate.outputs.build == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
@@ -559,6 +590,8 @@ jobs:
 
   android:
     name: Android
+    needs: gate
+    if: needs.gate.outputs.build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
@@ -823,6 +856,8 @@ jobs:
 
   ios:
     name: iOS (${{ matrix.lane }})
+    needs: gate
+    if: needs.gate.outputs.build == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     strategy:
