@@ -337,6 +337,14 @@ try
 	
 	auto data_georef = std::unique_ptr<Georeferencing>();
 	auto& initial_georef = map->getGeoreferencing();
+	if (hasRemoteTemplatePath() && initial_georef.getState() != Georeferencing::Geospatial)
+	{
+		// Deriving a georeferencing from the data would scan all features.
+		setErrorString(tr("Remote vector data can only be shown in a georeferenced "
+		                  "map whose coordinate reference system it can be "
+		                  "transformed to."));
+		return false;
+	}
 	if (initial_georef.getState() != Georeferencing::Geospatial)
 	{
 		data_georef = getDataGeoreferencing(template_path, initial_georef);
