@@ -46,6 +46,10 @@
 #include <QFileInfo>
 #include <QFlags>
 #include <QHash>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
+#include <QJsonValue>
 #include <QLatin1Char>
 #include <QLatin1String>
 #include <QPointF>
@@ -1105,6 +1109,40 @@ void OgrFileImport::importFeature(MapPart* map_part, OGRFeatureDefnH feature_def
 	}
 }
 
+namespace {
+
+/**
+ * Expands the OSM driver's "other_tags" (or "all_tags") field into
+ * individual tags.
+ * 
+ * mapper-osmconf.ini sets tags_format=json, so the field holds a JSON
+ * object of OSM key/value strings. Returns false when the value is not such
+ * an object (e.g. HSTORE text from a user-supplied OSM_CONFIG_FILE), leaving
+ * the caller to store the raw value as before.
+ */
+bool importOsmTags(const char* value, KeyValueContainer& tags)
+{
+	QJsonParseError error;
+	auto const document = QJsonDocument::fromJson(QByteArray(value), &error);
+	if (error.error != QJsonParseError::NoError || !document.isObject())
+		return false;
+	
+	auto const object = document.object();
+	for (auto it = object.begin(); it != object.end(); ++it)
+	{
+		auto const& tag_value = it.value();
+		auto const text = tag_value.isString()
+		                  ? tag_value.toString()
+		                  : tag_value.toVariant().toString();
+		if (!text.isEmpty() && !tags.contains(it.key()))
+			tags.insert_or_assign(it.key(), text);
+	}
+	return true;
+}
+
+}  // namespace
+
+
 KeyValueContainer OgrFileImport::importFields(OGRFeatureDefnH feature_definition, OGRFeatureH feature)
 {
 	KeyValueContainer tags;
@@ -1115,7 +1153,14 @@ KeyValueContainer OgrFileImport::importFields(OGRFeatureDefnH feature_definition
 		if (value && qstrlen(value) > 0)
 		{
 			auto const field_definition = OGR_FD_GetFieldDefn(feature_definition, i);
-			tags.insert_or_assign(QString::fromUtf8(OGR_Fld_GetNameRef(field_definition)), QString::fromUtf8(value));
+			auto const* name = OGR_Fld_GetNameRef(field_definition);
+			if (driverName() == "OSM"
+			    && (qstrcmp(name, "other_tags") == 0 || qstrcmp(name, "all_tags") == 0)
+			    && importOsmTags(value, tags))
+			{
+				continue;
+			}
+			tags.insert_or_assign(QString::fromUtf8(name), QString::fromUtf8(value));
 		}
 	}
 	return tags;

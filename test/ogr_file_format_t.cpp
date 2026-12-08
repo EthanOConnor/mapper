@@ -157,6 +157,53 @@ private slots:
 		}
 	}
 
+	void importsOsmOtherTagsIndividually()
+	{
+		if (!GDALGetDriverByName("OSM"))
+			QSKIP("GDAL OSM driver not available");
+		auto const config = QByteArray(CPLGetConfigOption("OSM_CONFIG_FILE", ""));
+		QVERIFY2(config.endsWith("mapper-osmconf.ini"), config.constData());
+
+		QTemporaryDir dir;
+		QVERIFY(dir.isValid());
+		auto const path = QDir(dir.path()).filePath(QStringLiteral("tags.osm"));
+		QVERIFY(writeFile(path, QByteArray(
+		    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+		    "<osm version=\"0.6\" generator=\"test\">\n"
+		    " <bounds minlat=\"47.0\" minlon=\"8.0\" maxlat=\"47.1\" maxlon=\"8.1\"/>\n"
+		    " <node id=\"1\" version=\"1\" timestamp=\"2020-01-01T00:00:00Z\" lat=\"47.05\" lon=\"8.05\">\n"
+		    "  <tag k=\"amenity\" v=\"restaurant\"/>\n"
+		    "  <tag k=\"name\" v=\"Test\"/>\n"
+		    "  <tag k=\"cuisine\" v=\"pizza\"/>\n"
+		    "  <tag k=\"description\" v=\"a &quot;quoted&quot; =&gt; value, x=&gt;y\"/>\n"
+		    " </node>\n"
+		    "</osm>\n")));
+
+		Map map;
+		auto const* format = FileFormats.findFormat("OGR");
+		QVERIFY(format);
+		auto importer = format->makeImporter(path, &map, nullptr);
+		QVERIFY(bool(importer));
+		importer->setOption(QStringLiteral("Clip layers"), false);
+		QVERIFY(importer->doImport());
+
+		const Object* restaurant = nullptr;
+		for (int p = 0; p < map.getNumParts(); ++p)
+		{
+			auto const* part = map.getPart(p);
+			for (int i = 0; i < part->getNumObjects(); ++i)
+			{
+				if (part->getObject(i)->getTag(QStringLiteral("name")) == QLatin1String("Test"))
+					restaurant = part->getObject(i);
+			}
+		}
+		QVERIFY(restaurant);
+		QCOMPARE(restaurant->getTag(QStringLiteral("amenity")), QStringLiteral("restaurant"));
+		QCOMPARE(restaurant->getTag(QStringLiteral("cuisine")), QStringLiteral("pizza"));
+		QCOMPARE(restaurant->getTag(QStringLiteral("description")), QStringLiteral("a \"quoted\" => value, x=>y"));
+		QVERIFY(!restaurant->tags().contains(QStringLiteral("other_tags")));
+	}
+
 };
 
 }  // namespace OpenOrienteering
