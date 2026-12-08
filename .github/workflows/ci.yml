@@ -30,7 +30,8 @@ env:
   # contains miurahr/aqtinstall#1048.
   QT_VERSION: "6.12.1"
   # Qt 6.12 on Android uses NDK r30 and AGP 9.2. Move to 6.12.2 when it ships:
-  # it fixes QMenu on Android (QTBUG-152545).
+  # it fixes QMenu on Android (QTBUG-152545). Release builds from 6.12.1 wait
+  # on a device retest of the pan/zoom freeze after zoom to extents (REPORT §11).
   ANDROID_QT_VERSION: "6.12.1"
   AQT_SOURCE: "git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4"
   RUST_VERSION: "1.100.1"
@@ -784,10 +785,8 @@ jobs:
           export CXX_aarch64_linux_android="${NDK_BIN}/aarch64-linux-android28-clang++"
           export AR_aarch64_linux_android="${NDK_BIN}/llvm-ar"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${CC_aarch64_linux_android}"
-          echo "CC_aarch64_linux_android=${CC_aarch64_linux_android}" >> "$GITHUB_ENV"
-          echo "CXX_aarch64_linux_android=${CXX_aarch64_linux_android}" >> "$GITHUB_ENV"
-          echo "AR_aarch64_linux_android=${AR_aarch64_linux_android}" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=${CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER}" >> "$GITHUB_ENV"
+          # Only this standalone check needs them: in the CMake build,
+          # Corrosion sets the target's compiler, archiver and linker itself.
           cargo check --manifest-path src/render/vello/Cargo.toml --target aarch64-linux-android --locked
 
       - name: Bootstrap vcpkg
@@ -816,6 +815,22 @@ jobs:
           unzip -tqq "$apk"
           unzip -tqq "$aab"
           "$build_tools/zipalign" -c -P 16 4 "$apk"
+          # Google Play requires 16 KB pages from 2027-02-01. NDK r28+ links
+          # with 16 KB segment alignment by default; fail if any library
+          # (ours, Qt's or a prebuilt dependency's) is linked with less.
+          libs="$RUNNER_TEMP/mapper-apk-libs"
+          unzip -qo "$apk" 'lib/arm64-v8a/*' -d "$libs"
+          readelf="${ANDROID_NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          small=0
+          for lib in "$libs"/lib/arm64-v8a/*.so; do
+            for align in $("$readelf" -lW "$lib" | awk '$1 == "LOAD" {print $NF}'); do
+              if (( align < 16384 )); then
+                echo "::error::$(basename "$lib") has a LOAD segment aligned to $align"
+                small=1
+              fi
+            done
+          done
+          (( small == 0 ))
 
           apk_entries="$RUNNER_TEMP/mapper-apk-entries.txt"
           aab_entries="$RUNNER_TEMP/mapper-aab-entries.txt"

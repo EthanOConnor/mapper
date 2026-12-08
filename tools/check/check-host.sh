@@ -175,12 +175,7 @@ if [[ "$platform" == android ]]; then
   export QT_ROOT_DIR=$qt_dir QT_HOST_PATH=$host_qt_dir
   rustup target add aarch64-linux-android </dev/null >/dev/null 2>&1 \
     || { echo "check-host: could not add the Rust aarch64-linux-android target"; exit 1; }
-  case "$(uname -s)" in Darwin) ndk_host=darwin-x86_64 ;; *) ndk_host=linux-x86_64 ;; esac
-  ndk_bin=$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/$ndk_host/bin
-  export CC_aarch64_linux_android=$ndk_bin/aarch64-linux-android28-clang
-  export CXX_aarch64_linux_android=$ndk_bin/aarch64-linux-android28-clang++
-  export AR_aarch64_linux_android=$ndk_bin/llvm-ar
-  export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$CC_aarch64_linux_android
+  # Corrosion sets the Rust target's compiler, archiver and linker itself.
 fi
 if [[ -n "$cmake_version" && "$(cmake --version 2>/dev/null | head -1)" != "cmake version $cmake_version" ]]; then
   echo "check-host: installing CMake $cmake_version"
