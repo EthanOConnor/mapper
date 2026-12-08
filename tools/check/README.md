@@ -8,6 +8,7 @@ parallel and run the full suite, so a three-platform answer takes minutes.
 | When | What | Where |
 | --- | --- | --- |
 | Every edit | incremental build, full `ctest` | your own build directory |
+| Trying a change by hand | `tools/check/deliver.sh <platform> <commit>` | a warm build host, delivered to the test machine |
 | Before a commit lands on `main` | `tools/check/check-all.sh <commit>` | all configured hosts, in parallel |
 | Nightly, if `main` changed | full clean matrix incl. Android and iOS | GitHub CI (schedule) |
 | Release | tag `v*`: clean matrix, packages, draft release | GitHub CI |
@@ -24,6 +25,52 @@ Each host prints one PASS or FAIL line with the test summary and duration. The
 full logs are kept per commit and host. The commit is delivered over SSH, so
 hosts need no GitHub credentials and unpushed commits work. A host fails the
 check if the test suite modifies tracked files.
+
+## Delivering a test build
+
+```sh
+tools/check/deliver.sh windows HEAD     # build on green, unpack on the Windows test machine
+tools/check/deliver.sh macos HEAD       # build on the spare Mac, install on this Mac
+tools/check/deliver.sh android HEAD     # build on the spare Mac, sign here, adb install
+tools/check/deliver.sh --no-test macos  # skip the test run afterwards
+```
+
+`deliver.sh` builds the commit in the build host's warm check tree (the same
+tree `check-all.sh` uses), packages it with CPack (or as an APK) and delivers
+the package first. Then it runs the test suite in the same tree and reports it
+on a separate line, so a failing test never delays the build you want to try,
+and is never hidden. Each delivery gets its own folder,
+`Mapper-<version>-<commit>`, so a copy that is still running is never
+overwritten.
+
+Typical times for a small change: macOS about a minute, Windows 5–10 minutes
+(packaging on green is slow). The first Android build at a new Qt or vcpkg
+baseline builds Qt for Android's dependencies and takes much longer.
+
+Destinations are set in `~/.config/mapper-check/deliver.conf`, one line per
+platform:
+
+```text
+# platform build-host  destination
+windows    windows     ssh:me@winbox:2222:/mnt/c/Users/me
+macos      mac-ci      local:~/Applications/Mapper Builds
+android    android-m1  adb:~/Downloads/Mapper Builds
+```
+
+`build-host` names a line of `hosts.conf`. Destinations:
+
+- `ssh:<target>:<dir>`: unpack the ZIP on a Windows machine through its WSL
+  (`<dir>` is a `/mnt/<drive>/…` path; the target may end in `:<port>`).
+- `local:<dir>`: copy the app out of the DMG on this Mac.
+- `adb:<dir>`: sign the APK on this Mac with its Android debug key
+  (`~/.android/debug.keystore`, as Qt Creator and Android Studio builds made
+  here are), keep it in `<dir>`, and `adb install -r` it over the existing app
+  on the attached phone, keeping its data. If the installed app was signed by
+  another key, the install is refused and nothing is uninstalled. With no
+  phone attached, the signed APK is left in `<dir>`.
+
+Runs on one build host are serialized by a lock in its directory, so a delivery
+and a check never share a build tree at the same time.
 
 ## Hosts
 
@@ -45,6 +92,10 @@ windows   windows   winbox-wsl                             /mnt/d/oom-check
   checks macOS and the M3 stays free for interactive work.
 - Remote `linux` and `macos` hosts build the `ci-linux` / `ci-macos` presets:
   Qt from the Qt installer plus vcpkg, as in CI.
+- `android` builds the `ci-android` APK for `deliver.sh`, on a Linux or macOS
+  host with the Android SDK (the NDK pinned in `ci.yml`) and JDK 21. It can
+  share a machine and directory with that machine's own check host.
+  `check-all.sh` skips Android hosts unless they are named with `--hosts`.
 - `windows` builds `ci-windows` natively. It reaches the Windows side through
   the WSL on that machine; `remote-dir` must be on a Windows drive.
 - The commit under test sets its own pins: the Qt version and modules
@@ -116,5 +167,5 @@ Traps found while setting these up:
 
 ## What this does not cover
 
-Packaging, Android and iOS builds, sanitizers, repeated stress runs and clean
+Release packaging and signing, iOS builds, sanitizers, repeated stress runs and clean
 builds from scratch. Those belong to release preparation and GitHub CI.

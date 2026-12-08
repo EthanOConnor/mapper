@@ -128,6 +128,8 @@ for entry in "${entries[@]}"; do
   if [[ -n "$hosts_filter" && ",$hosts_filter," != *",$name,"* ]]; then
     continue
   fi
+  # Android build hosts serve deliver.sh; they have no tests to check unless named.
+  [[ "$platform" == android && ",$hosts_filter," != *",$name,"* ]] && continue
   log="$logdir/$name.log"
   (
     start=$SECONDS

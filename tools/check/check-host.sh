@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 # Runs on a build host, fed over SSH by check-all.sh:
 #   check-host.sh init <dir>
-#   check-host.sh run  <dir> <linux|macos|windows> <sha>
+#   check-host.sh run  <dir> <linux|macos|windows|android> <sha> [steps]
+#
+# <steps> is a comma-separated subset of build,package,test (default
+# build,test). "package" runs CPack in the same tree and prints the package
+# path as "check-host: artifact <path>"; deliver.sh uses it. Runs on one host
+# are serialized by a lock in <dir>, so a delivery and a check never share the
+# build tree at the same time.
 #
 # <dir> holds relay.git (bare, receives commits), src/ (checkout), the
 # toolchain from the setup-*-host.sh scripts, and the build directories.
@@ -12,6 +18,9 @@
 # vcpkg to the baseline, and builds in a directory keyed by those pins, so
 # branches with different pins each keep a warm, consistent build tree
 # (CMake and Corrosion cache Qt and Rust paths at configure time).
+#
+# android builds the ci-android preset (an APK, no tests) on a Linux or macOS
+# host that has the Android SDK with the pinned NDK and a JDK 21.
 #
 # Windows builds run natively through WSL interop (check-windows.ps1); <dir>
 # must then be on a Windows drive.
@@ -31,8 +40,33 @@ run) ;;
 *) echo "check-host: unknown action $action"; exit 2 ;;
 esac
 
-platform=$3 sha=$4
+platform=$3 sha=$4 steps=${5:-build,test}
+has_step() { [[ ",$steps," == *",$1,"* ]]; }
 relay="$dir/relay.git"
+
+# One run at a time per host directory. A lock left by a run that died is
+# taken over once its process is gone.
+lock="$dir/.check-lock"
+until mkdir "$lock" 2>/dev/null; do
+  holder=$(cat "$lock/pid" 2>/dev/null)
+  if [[ -n "$holder" ]] && ! kill -0 "$holder" 2>/dev/null; then
+    echo "check-host: taking over the lock of finished run $holder"; rm -rf "$lock"; continue
+  fi
+  [[ -n "${waited:-}" ]] || { echo "check-host: waiting for another run on this host (pid ${holder:-?})"; waited=1; }
+  sleep 5
+done
+echo $$ > "$lock/pid"
+trap 'rm -rf "$lock"' EXIT
+
+# The package of this run, if any (the newest CPack output in the tree).
+report_artifact() {
+  has_step package || return 0
+  local artifact
+  artifact=$(ls -1t "$dir/src/$build_dir"/OpenOrienteering-Mapper-*.{zip,dmg,tar.gz} \
+    "$dir/src/$build_dir"/src/android-build/Mapper.apk 2>/dev/null | head -1)
+  [[ -n "$artifact" ]] || { echo "check-host: no package found in $build_dir"; return 1; }
+  echo "check-host: artifact $artifact"
+}
 pin() { git -C "$relay" show "$sha:$1"; }
 
 # Pins of the commit under test.
@@ -43,9 +77,16 @@ qt_arch=$(awk -v p="ci-$platform" '$0 ~ "preset: "p"$" {f=1} f && /qt-arch:/ {pr
 baseline=$(pin vcpkg.json | sed -n 's/.*"builtin-baseline": *"\([0-9a-f]*\)".*/\1/p' | head -1)
 rust_pin=$(pin rust-toolchain.toml | cksum | cut -d' ' -f1)
 cmake_version=$(pin requirements-build.txt | sed -n 's/^cmake==\([0-9.]*\).*/\1/p' | head -1)
+ndk_version=""
+if [[ "$platform" == android ]]; then
+  qt_version=$(sed -n 's/^ *ANDROID_QT_VERSION: *"\([^"]*\)".*/\1/p' <<<"$ci_yml" | head -1)
+  qt_modules=$(awk '/target: android/ {f=1} f && /modules:/ {sub(/^ *modules: */, ""); print; exit}' <<<"$ci_yml")
+  qt_arch=android_arm64_v8a
+  ndk_version=$(sed -n 's/.*"ndk;\([0-9.]*\)".*/\1/p' <<<"$ci_yml" | head -1)
+fi
 [[ -n "$qt_version" && -n "$qt_arch" && -n "$baseline" ]] \
   || { echo "check-host: could not read pins (qt '$qt_version' arch '$qt_arch' baseline '$baseline')"; exit 1; }
-key=$(printf '%s %s %s %s' "$qt_version" "$qt_arch" "$baseline" "$rust_pin" | cksum | cut -d' ' -f1)
+key=$(printf '%s %s %s %s%s' "$qt_version" "$qt_arch" "$baseline" "$rust_pin" "${ndk_version:+ $ndk_version}" | cksum | cut -d' ' -f1)
 preset=ci-$platform
 build_dir=build/$preset-$key
 echo "check-host: Qt $qt_version ($qt_arch), vcpkg $baseline, build $build_dir"
@@ -57,17 +98,31 @@ case "$qt_arch" in
   *) qt_subdir=$qt_arch ;;
 esac
 qt_dir="$dir/Qt/$qt_version/$qt_subdir"
-if [[ ! -d "$qt_dir" ]]; then
-  echo "check-host: installing Qt $qt_version $qt_arch"
-  case "$platform" in linux) aqt_host=linux ;; macos) aqt_host=mac ;; windows) aqt_host=windows ;; esac
+install_qt() {  # <aqt host> <target> <arch> [modules...]
+  local host=$1 target=$2 arch=$3; shift 3
+  echo "check-host: installing Qt $qt_version $target $arch"
   # The released aqtinstall may not know the newest Qt yet: fall back to its git head.
-  installed=0
+  local from
   for from in aqtinstall git+https://github.com/miurahr/aqtinstall; do
-    # shellcheck disable=SC2086  # modules are words
-    if uv tool run --quiet --from "$from" aqt install-qt "$aqt_host" desktop "$qt_version" "$qt_arch" \
-         -m $qt_modules -O "$dir/Qt" </dev/null >/dev/null; then installed=1; break; fi
+    uv tool run --quiet --from "$from" aqt install-qt "$host" "$target" "$qt_version" "$arch" \
+      ${1:+-m "$@"} -O "$dir/Qt" </dev/null >/dev/null && return 0
   done
-  ((installed)) || { echo "check-host: Qt installation failed"; exit 1; }
+  echo "check-host: Qt installation failed"; exit 1
+}
+case "$platform" in linux) aqt_host=linux ;; macos) aqt_host=mac ;; windows) aqt_host=windows ;; esac
+if [[ "$platform" == android ]]; then
+  # Qt for Android needs the desktop Qt of the same version for its host tools.
+  case "$(uname -s)" in
+    Darwin) aqt_host=mac host_arch=clang_64 host_subdir=macos ;;
+    *) aqt_host=linux host_arch=linux_gcc_64 host_subdir=gcc_64 ;;
+  esac
+  host_qt_dir="$dir/Qt/$qt_version/$host_subdir"
+  [[ -d "$host_qt_dir" ]] || install_qt "$aqt_host" desktop "$host_arch"
+  # shellcheck disable=SC2086  # modules are words
+  [[ -d "$qt_dir" ]] || install_qt all_os android "$qt_arch" $qt_modules
+else
+  # shellcheck disable=SC2086  # modules are words
+  [[ -d "$qt_dir" ]] || install_qt "$aqt_host" desktop "$qt_arch" $qt_modules
 fi
 
 # Keep the three most recently used build trees of this preset.
@@ -92,13 +147,41 @@ if [[ "$platform" == windows ]]; then
   /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -ExecutionPolicy Bypass \
     -File "$root_win\\check-windows.ps1" -Root "$root_win" -Sha "$sha" -Baseline "$baseline" \
     -QtDir "$(wslpath -w "$qt_dir")" -BuildDir "$build_dir" \
-    -CMakeDir "$(wslpath -w "$dir/cmake-$cmake_version")" </dev/null | tr -d '\r'
-  exit "${PIPESTATUS[0]}"
+    -CMakeDir "$(wslpath -w "$dir/cmake-$cmake_version")" -Steps "$steps" </dev/null | tr -d '\r'
+  status=${PIPESTATUS[0]}
+  ((status == 0)) || exit "$status"
+  report_artifact
+  exit
 fi
 
 # Linux and macOS.
 [[ -f "$dir/env.sh" ]] && source "$dir/env.sh"  # from setup-*-host.sh
 export CMAKE_PREFIX_PATH="$qt_dir" PATH="$qt_dir/bin:$PATH"
+if [[ "$platform" == android ]]; then
+  # As the Android CI job: SDK with the pinned NDK, JDK 21, Qt's host path,
+  # and the NDK compilers for the Rust renderer's C dependencies.
+  for sdk in "${ANDROID_SDK_ROOT:-}" "$HOME/Library/Android/sdk" "$HOME/Android/Sdk"; do
+    [[ -n "$sdk" && -d "$sdk/ndk/$ndk_version" ]] && break
+  done
+  [[ -d "$sdk/ndk/$ndk_version" ]] \
+    || { echo "check-host: Android NDK $ndk_version not found (sdkmanager \"ndk;$ndk_version\")"; exit 1; }
+  export ANDROID_SDK_ROOT=$sdk ANDROID_NDK_ROOT=$sdk/ndk/$ndk_version ANDROID_NDK_HOME=$sdk/ndk/$ndk_version
+  if [[ -z "${JAVA_HOME:-}" ]]; then
+    for jdk in "$(/usr/libexec/java_home -v 21 2>/dev/null)" /opt/homebrew/opt/openjdk@21 /usr/lib/jvm/java-21-openjdk-amd64; do
+      [[ -n "$jdk" && -x "$jdk/bin/java" ]] && { export JAVA_HOME=$jdk; break; }
+    done
+  fi
+  [[ -n "${JAVA_HOME:-}" ]] || { echo "check-host: no JDK 21 (brew install openjdk@21)"; exit 1; }
+  export QT_ROOT_DIR=$qt_dir QT_HOST_PATH=$host_qt_dir
+  rustup target add aarch64-linux-android </dev/null >/dev/null 2>&1 \
+    || { echo "check-host: could not add the Rust aarch64-linux-android target"; exit 1; }
+  case "$(uname -s)" in Darwin) ndk_host=darwin-x86_64 ;; *) ndk_host=linux-x86_64 ;; esac
+  ndk_bin=$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/$ndk_host/bin
+  export CC_aarch64_linux_android=$ndk_bin/aarch64-linux-android28-clang
+  export CXX_aarch64_linux_android=$ndk_bin/aarch64-linux-android28-clang++
+  export AR_aarch64_linux_android=$ndk_bin/llvm-ar
+  export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$CC_aarch64_linux_android
+fi
 if [[ -n "$cmake_version" && "$(cmake --version 2>/dev/null | head -1)" != "cmake version $cmake_version" ]]; then
   echo "check-host: installing CMake $cmake_version"
   uv pip install --quiet --python "$dir/tools/bin/python" "cmake==$cmake_version" </dev/null \
@@ -140,7 +223,21 @@ if [[ "$platform" == macos && "$(ioreg -l -w0 2>/dev/null)" == *'"CGSSessionScre
   echo "check-host: on-screen tests skipped: the console screen is locked"
 fi
 nice -n 10 cmake --preset "$preset" -B "$build_dir" || exit 1
+if [[ "$platform" == android ]]; then
+  # The APK is the package; the Android build has no tests (BUILD_TESTING=OFF).
+  nice -n 10 cmake --build "$build_dir" --target apk || exit 1
+  report_artifact || exit 1
+  has_step test && echo "check-host: no tests on android"
+  exit 0
+fi
 nice -n 10 cmake --build "$build_dir" || exit 1
-nice -n 10 "${run_tests[@]}" || exit 1
-[[ -z "$(git status --porcelain --untracked-files=no)" ]] \
-  || { echo "check-host: tests modified tracked files"; git status --short; git checkout -- .; exit 1; }
+if has_step package; then
+  rm -f "$build_dir"/OpenOrienteering-Mapper-*.{dmg,tar.gz}
+  nice -n 10 cmake --build "$build_dir" --target package || exit 1
+  report_artifact || exit 1
+fi
+if has_step test; then
+  nice -n 10 "${run_tests[@]}" || exit 1
+  [[ -z "$(git status --porcelain --untracked-files=no)" ]] \
+    || { echo "check-host: tests modified tracked files"; git status --short; git checkout -- .; exit 1; }
+fi

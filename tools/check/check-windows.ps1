@@ -9,7 +9,9 @@ param(
     [Parameter(Mandatory = $true)][string]$Baseline,
     [Parameter(Mandatory = $true)][string]$QtDir,
     [Parameter(Mandatory = $true)][string]$BuildDir,
-    [string]$CMakeDir = ''
+    [string]$CMakeDir = '',
+    # Comma-separated subset of build,package,test (see check-host.sh).
+    [string]$Steps = 'build,test'
 )
 $ErrorActionPreference = 'Continue'
 $src = Join-Path $Root 'src'
@@ -73,6 +75,21 @@ New-Item -ItemType Directory -Force $BuildDir | Out-Null
 (Get-Item $BuildDir).LastWriteTime = Get-Date
 cmake --preset ci-windows -B $BuildDir; if ($LASTEXITCODE) { exit 1 }
 cmake --build $BuildDir --config Release; if ($LASTEXITCODE) { exit 1 }
-ctest --test-dir $BuildDir -C Release --output-on-failure --parallel 4; if ($LASTEXITCODE) { exit 1 }
-if (git status --porcelain --untracked-files=no) { Write-Output 'check-windows: tests modified tracked files'; git status --short; git checkout -- .; exit 1 }
+$stepList = $Steps -split ','
+if ($stepList -contains 'package') {
+    # As CI: the software GPU runtime that the tests use must not ship. Move
+    # it aside while CPack runs, so later test runs in this tree still have it.
+    $warp = Join-Path $BuildDir 'test\Release\d3d10warp.dll'
+    $warpAside = "$warp.aside"
+    if (Test-Path $warp) { Move-Item -Force $warp $warpAside }
+    Get-ChildItem -Path (Join-Path $BuildDir 'OpenOrienteering-Mapper-*.zip') -ErrorAction SilentlyContinue | Remove-Item -Force
+    cmake --build $BuildDir --config Release --target package
+    $packageStatus = $LASTEXITCODE
+    if (Test-Path $warpAside) { Move-Item -Force $warpAside $warp }
+    if ($packageStatus) { exit 1 }
+}
+if ($stepList -contains 'test') {
+    ctest --test-dir $BuildDir -C Release --output-on-failure --parallel 4; if ($LASTEXITCODE) { exit 1 }
+    if (git status --porcelain --untracked-files=no) { Write-Output 'check-windows: tests modified tracked files'; git status --short; git checkout -- .; exit 1 }
+}
 exit 0
