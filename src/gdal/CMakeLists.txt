@@ -58,6 +58,7 @@ install(FILES mapper-osmconf.ini DESTINATION "${MAPPER_DATA_DESTINATION}/gdal")
 add_custom_command(OUTPUT "${PROJECT_BINARY_DIR}/gdal/mapper-osmconf.ini"
   COMMAND "${CMAKE_COMMAND}" -E make_directory "gdal"
   COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_SOURCE_DIR}/mapper-osmconf.ini" "gdal/mapper-osmconf.ini"
+  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/mapper-osmconf.ini"
   WORKING_DIRECTORY "${PROJECT_BINARY_DIR}"
 )
 
