@@ -1460,15 +1460,29 @@ void FileFormatTest::oldGeoreferencingUnchangedBySaving()
 	QVERIFY(map.getGeoreferencing().getEnhancedCRSSpec().isEmpty());
 	QVERIFY(map.getGeoreferencing().getGeographicFrame().isEmpty());
 	
-	QBuffer buffer;
-	{
-		auto exporter = format.makeExporter({}, &map, nullptr);
+	auto save = [&format](Map& source) {
+		QBuffer buffer;
+		auto exporter = format.makeExporter({}, &source, nullptr);
 		exporter->setOption(QStringLiteral("autoFormatting"), true);  // like the fixture
 		exporter->setDevice(&buffer);
-		QVERIFY(buffer.open(QIODevice::WriteOnly));
-		QVERIFY(exporter->doExport());
+		if (!buffer.open(QIODevice::WriteOnly) || !exporter->doExport())
+			return QByteArray{};
+		return buffer.data();
+	};
+	auto const saved = save(map);
+	QVERIFY(!saved.isEmpty());
+	
+	Map reloaded;
+	{
+		auto copy = saved;
+		QBuffer buffer { &copy };
+		auto importer = format.makeImporter({}, &reloaded, nullptr);
+		importer->setDevice(&buffer);
+		QVERIFY(buffer.open(QIODevice::ReadOnly));
+		QVERIFY(importer->doImport());
 	}
-	auto const saved = buffer.data();
+	auto const saved_again = save(reloaded);
+	QVERIFY(!saved_again.isEmpty());
 	QVERIFY(!saved.contains("Mapper georeferencing data"));
 	QVERIFY(!saved.contains("enhanced_spec"));
 	
@@ -1480,7 +1494,14 @@ void FileFormatTest::oldGeoreferencingUnchangedBySaving()
 	auto const georef_pattern = QStringLiteral("<georeferencing .*?</georeferencing>");
 	QVERIFY(!extract(original, georef_pattern).isEmpty());
 	QCOMPARE(extract(saved, notes_pattern), extract(original, notes_pattern));
-	QCOMPARE(extract(saved, georef_pattern), extract(original, georef_pattern));
+	QCOMPARE(extract(saved_again, notes_pattern), extract(original, notes_pattern));
+	QCOMPARE(extract(saved_again, georef_pattern), extract(saved, georef_pattern));
+	// Files from versions before the auxiliary scale factor gain that
+	// attribute on any save, independent of the enhanced georeferencing.
+	if (original.contains("auxiliary_scale_factor"))
+		QCOMPARE(extract(saved, georef_pattern), extract(original, georef_pattern));
+	else
+		QVERIFY(extract(saved, georef_pattern).contains(QStringLiteral("auxiliary_scale_factor")));
 }
 
 
