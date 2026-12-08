@@ -3,6 +3,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use flume::{Receiver, Sender, TryRecvError, TrySendError};
 use raw_window_handle::{
@@ -1100,6 +1101,7 @@ struct SurfaceTarget {
     blitter: TextureBlitter,
     blend_blitter: TextureBlitter,
     compositor: GroupCompositor,
+    timer: Option<GpuTimer>,
     config: wgpu::SurfaceConfiguration,
     /// Whether the last surface configuration succeeded. A window on a locked
     /// desktop, or one being minimized, can refuse it for a while; such a
@@ -1120,6 +1122,7 @@ struct OffscreenTarget {
     blitter: TextureBlitter,
     blend_blitter: TextureBlitter,
     compositor: GroupCompositor,
+    timer: Option<GpuTimer>,
     resources: Option<OffscreenResources>,
 }
 
@@ -1340,6 +1343,7 @@ impl GroupCompositor {
         output: &wgpu::TextureView,
         blend: u8,
         opacity: f32,
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
         let target = self.target.as_ref().expect("group target exists");
         let mut opacity_data = [0u8; 16];
@@ -1361,7 +1365,7 @@ impl GroupCompositor {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1500,9 +1504,15 @@ fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static>
     required_limits.max_inter_stage_shader_variables = required_limits
         .max_inter_stage_shader_variables
         .min(adapter_limits.max_inter_stage_shader_variables);
+    // Pass timestamps only: TIMESTAMP_QUERY_INSIDE_ENCODERS is unavailable
+    // on Apple GPUs, and the default device requests no optional feature.
+    let mut required_features = wgpu::Features::empty();
+    if gpu_timing_requested() && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+        required_features |= wgpu::Features::TIMESTAMP_QUERY;
+    }
     wgpu::DeviceDescriptor {
         label: Some("Mapper Vello device"),
-        required_features: wgpu::Features::empty(),
+        required_features,
         required_limits,
         experimental_features: wgpu::ExperimentalFeatures::disabled(),
         memory_hints: wgpu::MemoryHints::Performance,
@@ -1590,6 +1600,7 @@ fn create_surface_target(
         .blend_state(wgpu::BlendState::ALPHA_BLENDING)
         .build();
     let compositor = GroupCompositor::new(&device, config.format);
+    let timer = GpuTimer::new(&device, &queue, "surface");
     Ok(SurfaceTarget {
         _instance: instance,
         surface,
@@ -1600,6 +1611,7 @@ fn create_surface_target(
         blitter,
         blend_blitter,
         compositor,
+        timer,
         config,
         configured,
         render_texture: None,
@@ -1637,6 +1649,7 @@ fn create_offscreen_target() -> Result<OffscreenTarget, String> {
             .blend_state(wgpu::BlendState::ALPHA_BLENDING)
             .build();
     let compositor = GroupCompositor::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+    let timer = GpuTimer::new(&device, &queue, "offscreen");
     Ok(OffscreenTarget {
         _instance: instance,
         device,
@@ -1646,6 +1659,7 @@ fn create_offscreen_target() -> Result<OffscreenTarget, String> {
         blitter,
         blend_blitter,
         compositor,
+        timer,
         resources: None,
     })
 }
@@ -1984,6 +1998,430 @@ fn clear_color(value: ffi::Color) -> wgpu::Color {
     }
 }
 
+/// Whether `MAPPER_GPU_TIMING` asks for GPU timestamp logging. Read once;
+/// without it, devices request no timestamp feature and no timer exists.
+fn gpu_timing_requested() -> bool {
+    use std::sync::OnceLock;
+    static REQUESTED: OnceLock<bool> = OnceLock::new();
+    *REQUESTED.get_or_init(|| {
+        std::env::var_os("MAPPER_GPU_TIMING").is_some_and(|value| !value.is_empty() && value != "0")
+    })
+}
+
+/// What the GPU did between one timestamp and the previous one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TimingSpan {
+    /// The first timestamp of a frame.
+    Start,
+    /// A vello `render_to_texture` submission (including any GPU idle time
+    /// while the CPU encoded it).
+    Vello,
+    /// Nothing recorded: gaps between our own passes.
+    Gap,
+    /// A background or group clear pass.
+    Clear,
+    /// Compositing a vello batch or a group onto its destination.
+    Composite,
+}
+
+/// Per-frame GPU time per span kind, from resolved timestamps.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct TimingSummary {
+    total_ms: f64,
+    vello_ms: Vec<f64>,
+    clear_ms: f64,
+    composite_ms: f64,
+    gap_ms: f64,
+    /// Timestamps earlier than their predecessor; their spans count as zero.
+    non_monotonic: usize,
+}
+
+/// Splits resolved timestamp ticks into spans: `spans[i]` names the work
+/// between timestamp `i - 1` and timestamp `i`.
+fn summarize_timestamps(spans: &[TimingSpan], ticks: &[u64], period_ns: f64) -> TimingSummary {
+    let count = spans.len().min(ticks.len());
+    let mut summary = TimingSummary::default();
+    let to_ms = |ticks: u64| ticks as f64 * period_ns / 1.0e6;
+    for index in 1..count {
+        let (from, to) = (ticks[index - 1], ticks[index]);
+        if to < from {
+            summary.non_monotonic += 1;
+        }
+        let delta = to_ms(to.saturating_sub(from));
+        match spans[index] {
+            TimingSpan::Vello => summary.vello_ms.push(delta),
+            TimingSpan::Clear => summary.clear_ms += delta,
+            TimingSpan::Composite => summary.composite_ms += delta,
+            TimingSpan::Gap | TimingSpan::Start => summary.gap_ms += delta,
+        }
+    }
+    if count >= 2 {
+        summary.total_ms = to_ms(ticks[count - 1].saturating_sub(ticks[0]));
+    }
+    summary
+}
+
+/// Batching shape of one frame, logged with its GPU time.
+#[derive(Clone, Copy, Debug, Default)]
+struct FrameShape {
+    width: u32,
+    height: u32,
+    sub_scenes: usize,
+    batches: usize,
+    groups: usize,
+    group_batches: usize,
+}
+
+impl FrameShape {
+    fn of(frame: &FrameBuilder, steps: &[RenderStep], width: u32, height: u32) -> Self {
+        let mut shape = Self {
+            width,
+            height,
+            sub_scenes: frame.passes.iter().map(|pass| pass.scenes.len()).sum(),
+            ..Self::default()
+        };
+        for step in steps {
+            match step {
+                RenderStep::Batch(_) => shape.batches += 1,
+                RenderStep::Group { batches, .. } => {
+                    shape.groups += 1;
+                    shape.group_batches += batches.len();
+                }
+            }
+        }
+        shape
+    }
+
+    /// An upper bound on the timestamps one frame of this shape writes: a
+    /// start marker, then two per pass (background clear; per batch one
+    /// composite; per group a clear, one accumulation per batch, and the
+    /// composite).
+    fn timestamp_count(&self) -> u32 {
+        let passes = 1 + self.batches + 2 * self.groups + self.group_batches;
+        u32::try_from(1 + 2 * passes).unwrap_or(u32::MAX)
+    }
+}
+
+struct TimingSample {
+    spans: Vec<TimingSpan>,
+    shape: FrameShape,
+    vello_cpu: Duration,
+    mapped: Arc<Mutex<Option<Result<(), wgpu::BufferAsyncError>>>>,
+}
+
+struct TimingQueries {
+    set: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    readback: wgpu::Buffer,
+    capacity: u32,
+}
+
+/// Debug-only GPU timing (`MAPPER_GPU_TIMING`): at most one frame per second
+/// writes pass timestamps around vello submissions and our composite passes;
+/// the resolved result is read back without blocking a later frame and
+/// logged as one line.
+///
+/// Only `Features::TIMESTAMP_QUERY` is used (pass boundaries), which Apple
+/// GPUs support. A vello submission's own compute passes are not ours, so
+/// its time is the span between the end of the preceding timestamped pass
+/// and the start of the next one; the log line also gives the CPU time of
+/// `render_to_texture` so that GPU idle time can be told apart.
+struct GpuTimer {
+    target: &'static str,
+    period_ns: f64,
+    queries: Option<TimingQueries>,
+    active: bool,
+    spans: Vec<TimingSpan>,
+    vello_pending: bool,
+    vello_cpu: Duration,
+    shape: FrameShape,
+    pending: Option<TimingSample>,
+    last_sample: Option<Instant>,
+}
+
+impl GpuTimer {
+    const INTERVAL: Duration = Duration::from_secs(1);
+
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, target: &'static str) -> Option<Self> {
+        if !gpu_timing_requested() {
+            return None;
+        }
+        if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            eprintln!(
+                "Mapper Vello: MAPPER_GPU_TIMING is set, but the {target} GPU has no timestamp queries"
+            );
+            return None;
+        }
+        let period_ns = f64::from(queue.get_timestamp_period());
+        if !(period_ns.is_finite() && period_ns > 0.0) {
+            return None;
+        }
+        Some(Self {
+            target,
+            period_ns,
+            queries: None,
+            active: false,
+            spans: Vec::new(),
+            vello_pending: false,
+            vello_cpu: Duration::ZERO,
+            shape: FrameShape::default(),
+            pending: None,
+            last_sample: None,
+        })
+    }
+
+    /// Logs a completed sample and decides whether this frame is sampled.
+    fn begin_frame(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &FrameBuilder,
+        steps: &[RenderStep],
+        width: u32,
+        height: u32,
+    ) {
+        self.collect(device);
+        self.active = false;
+        if self.pending.is_some()
+            || self
+                .last_sample
+                .is_some_and(|last| last.elapsed() < Self::INTERVAL)
+        {
+            return;
+        }
+        let shape = FrameShape::of(frame, steps, width, height);
+        let needed = shape.timestamp_count().min(wgpu::QUERY_SET_MAX_QUERIES);
+        if self
+            .queries
+            .as_ref()
+            .is_none_or(|queries| queries.capacity < needed)
+        {
+            let capacity = needed.next_power_of_two().min(wgpu::QUERY_SET_MAX_QUERIES);
+            let bytes = u64::from(capacity) * u64::from(wgpu::QUERY_SIZE);
+            self.queries = Some(TimingQueries {
+                set: device.create_query_set(&wgpu::QuerySetDescriptor {
+                    label: Some("Mapper Vello GPU timing"),
+                    ty: wgpu::QueryType::Timestamp,
+                    count: capacity,
+                }),
+                resolve: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Mapper Vello GPU timing resolve"),
+                    size: bytes,
+                    usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: false,
+                }),
+                readback: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Mapper Vello GPU timing readback"),
+                    size: bytes,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                }),
+                capacity,
+            });
+        }
+        self.active = true;
+        self.last_sample = Some(Instant::now());
+        self.spans.clear();
+        self.vello_pending = false;
+        self.vello_cpu = Duration::ZERO;
+        self.shape = shape;
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Mapper Vello GPU timing start"),
+        });
+        self.marker(&mut encoder, TimingSpan::Start);
+        queue.submit(Some(encoder.finish()));
+    }
+
+    fn has_room(&self, count: usize) -> bool {
+        self.active
+            && self
+                .queries
+                .as_ref()
+                .is_some_and(|queries| self.spans.len() + count <= queries.capacity as usize)
+    }
+
+    /// The span closed by a pass or marker starting now.
+    fn leading_span(&mut self) -> TimingSpan {
+        if std::mem::take(&mut self.vello_pending) {
+            TimingSpan::Vello
+        } else {
+            TimingSpan::Gap
+        }
+    }
+
+    /// Begin and end timestamps for one of our render passes doing `span`.
+    fn pass_writes(&mut self, span: TimingSpan) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+        if !self.has_room(2) {
+            return None;
+        }
+        let begin = self.spans.len() as u32;
+        let leading = self.leading_span();
+        self.spans.push(leading);
+        self.spans.push(span);
+        Some(wgpu::RenderPassTimestampWrites {
+            query_set: &self.queries.as_ref()?.set,
+            beginning_of_pass_write_index: Some(begin),
+            end_of_pass_write_index: Some(begin + 1),
+        })
+    }
+
+    /// Writes one timestamp closing `span` from an otherwise empty compute
+    /// pass, for work in passes we do not create ourselves.
+    fn marker(&mut self, encoder: &mut wgpu::CommandEncoder, span: TimingSpan) {
+        if !self.has_room(1) {
+            return;
+        }
+        let Some(queries) = self.queries.as_ref() else {
+            return;
+        };
+        let index = self.spans.len() as u32;
+        encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("Mapper Vello GPU timing marker"),
+            timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                query_set: &queries.set,
+                beginning_of_pass_write_index: Some(index),
+                end_of_pass_write_index: None,
+            }),
+        });
+        self.spans.push(span);
+    }
+
+    fn begin_marker(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        if self.active {
+            let span = self.leading_span();
+            self.marker(encoder, span);
+        }
+    }
+
+    fn end_marker(&mut self, encoder: &mut wgpu::CommandEncoder, span: TimingSpan) {
+        self.marker(encoder, span);
+    }
+
+    fn note_vello(&mut self, cpu: Duration) {
+        if self.active {
+            self.vello_pending = true;
+            self.vello_cpu += cpu;
+        }
+    }
+
+    /// Resolves this frame's timestamps and starts their readback.
+    fn finish(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if !std::mem::take(&mut self.active) {
+            return;
+        }
+        let Some(queries) = self.queries.as_ref() else {
+            return;
+        };
+        let count = self.spans.len() as u32;
+        if count < 2 {
+            return;
+        }
+        let bytes = u64::from(count) * u64::from(wgpu::QUERY_SIZE);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Mapper Vello GPU timing resolve"),
+        });
+        encoder.resolve_query_set(&queries.set, 0..count, &queries.resolve, 0);
+        encoder.copy_buffer_to_buffer(&queries.resolve, 0, &queries.readback, 0, bytes);
+        queue.submit(Some(encoder.finish()));
+        let mapped = Arc::new(Mutex::new(None));
+        let on_mapped = Arc::clone(&mapped);
+        queries
+            .readback
+            .slice(..bytes)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                if let Ok(mut slot) = on_mapped.lock() {
+                    *slot = Some(result);
+                }
+            });
+        self.pending = Some(TimingSample {
+            spans: std::mem::take(&mut self.spans),
+            shape: self.shape,
+            vello_cpu: self.vello_cpu,
+            mapped,
+        });
+    }
+
+    /// Logs the pending sample once its readback has completed.
+    fn collect(&mut self, device: &wgpu::Device) {
+        if self.pending.is_none() {
+            return;
+        }
+        let _ = device.poll(wgpu::PollType::Poll);
+        let Some(result) = self
+            .pending
+            .as_ref()
+            .and_then(|sample| sample.mapped.lock().ok()?.take())
+        else {
+            return;
+        };
+        let Some(sample) = self.pending.take() else {
+            return;
+        };
+        let Some(queries) = self.queries.as_ref() else {
+            return;
+        };
+        if result.is_err() {
+            return;
+        }
+        let bytes = sample.spans.len() as u64 * u64::from(wgpu::QUERY_SIZE);
+        let ticks: Vec<u64> = match queries.readback.slice(..bytes).get_mapped_range() {
+            Ok(view) => view
+                .chunks_exact(8)
+                .map(|chunk| u64::from_le_bytes(chunk.try_into().unwrap_or([0; 8])))
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        queries.readback.unmap();
+        if ticks.len() < sample.spans.len() {
+            return;
+        }
+        let summary = summarize_timestamps(&sample.spans, &ticks, self.period_ns);
+        let shape = sample.shape;
+        let vello_total: f64 = summary.vello_ms.iter().sum();
+        let vello_max = summary.vello_ms.iter().copied().fold(0.0, f64::max);
+        let per_submit = summary
+            .vello_ms
+            .iter()
+            .take(16)
+            .map(|ms| format!("{ms:.2}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        eprintln!(
+            "Mapper Vello GPU timing ({} {}x{}): frame {:.2} ms; vello {:.2} ms in {} submits \
+             (max {:.2}; [{}{}]), CPU encode {:.2} ms; composite {:.2} ms; clear {:.2} ms; \
+             other {:.2} ms; {} batches, {} groups of {} batches, {} sub-scenes, \
+             segment budget {}{}",
+            self.target,
+            shape.width,
+            shape.height,
+            summary.total_ms,
+            vello_total,
+            summary.vello_ms.len(),
+            vello_max,
+            per_submit,
+            if summary.vello_ms.len() > 16 {
+                " ..."
+            } else {
+                ""
+            },
+            sample.vello_cpu.as_secs_f64() * 1000.0,
+            summary.composite_ms,
+            summary.clear_ms,
+            summary.gap_ms,
+            shape.batches,
+            shape.groups,
+            shape.group_batches,
+            shape.sub_scenes,
+            batch_segment_budget(),
+            if summary.non_monotonic > 0 {
+                format!("; {} non-monotonic timestamps", summary.non_monotonic)
+            } else {
+                String::new()
+            },
+        );
+    }
+}
+
 struct StepContext<'a> {
     device: &'a wgpu::Device,
     queue: &'a wgpu::Queue,
@@ -1991,6 +2429,7 @@ struct StepContext<'a> {
     blitter: &'a TextureBlitter,
     blend_blitter: &'a TextureBlitter,
     compositor: &'a mut GroupCompositor,
+    timer: Option<&'a mut GpuTimer>,
     render_view: &'a wgpu::TextureView,
     output_view: &'a wgpu::TextureView,
     width: u32,
@@ -1999,9 +2438,13 @@ struct StepContext<'a> {
 
 fn render_steps(
     ctx: &mut StepContext,
-    background: ffi::Color,
+    frame: &FrameBuilder,
     steps: &[RenderStep],
 ) -> Result<(), vello::Error> {
+    let background = frame.header.background;
+    if let Some(timer) = ctx.timer.as_deref_mut() {
+        timer.begin_frame(ctx.device, ctx.queue, frame, steps, ctx.width, ctx.height);
+    }
     // A leading plain batch lays down the frame background as its vello base
     // color, compositing its content at full precision as one submission.
     // Otherwise — the first step is a blended group — the background is
@@ -2025,7 +2468,10 @@ fn render_steps(
                 },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: ctx
+                .timer
+                .as_deref_mut()
+                .and_then(|timer| timer.pass_writes(TimingSpan::Clear)),
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -2050,6 +2496,7 @@ fn render_steps(
                     },
                     ..params
                 };
+                let started = ctx.timer.is_some().then(Instant::now);
                 ctx.renderer.render_to_texture(
                     ctx.device,
                     ctx.queue,
@@ -2057,6 +2504,9 @@ fn render_steps(
                     ctx.render_view,
                     &batch_params,
                 )?;
+                if let (Some(timer), Some(started)) = (ctx.timer.as_deref_mut(), started) {
+                    timer.note_vello(started.elapsed());
+                }
                 let mut encoder =
                     ctx.device
                         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -2067,7 +2517,13 @@ fn render_steps(
                 } else {
                     ctx.blend_blitter
                 };
+                if let Some(timer) = ctx.timer.as_deref_mut() {
+                    timer.begin_marker(&mut encoder);
+                }
                 blitter.copy(ctx.device, &mut encoder, ctx.render_view, ctx.output_view);
+                if let Some(timer) = ctx.timer.as_deref_mut() {
+                    timer.end_marker(&mut encoder, TimingSpan::Composite);
+                }
                 ctx.queue.submit(Some(encoder.finish()));
             }
             RenderStep::Group {
@@ -2099,12 +2555,16 @@ fn render_steps(
                         },
                     })],
                     depth_stencil_attachment: None,
-                    timestamp_writes: None,
+                    timestamp_writes: ctx
+                        .timer
+                        .as_deref_mut()
+                        .and_then(|timer| timer.pass_writes(TimingSpan::Clear)),
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
                 ctx.queue.submit(Some(encoder.finish()));
                 for scene in batches {
+                    let started = ctx.timer.is_some().then(Instant::now);
                     ctx.renderer.render_to_texture(
                         ctx.device,
                         ctx.queue,
@@ -2112,19 +2572,39 @@ fn render_steps(
                         ctx.render_view,
                         &params,
                     )?;
+                    if let (Some(timer), Some(started)) = (ctx.timer.as_deref_mut(), started) {
+                        timer.note_vello(started.elapsed());
+                    }
                     let mut encoder =
                         ctx.device
                             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                                 label: Some("Mapper Vello group accumulate"),
                             });
+                    if let Some(timer) = ctx.timer.as_deref_mut() {
+                        timer.begin_marker(&mut encoder);
+                    }
                     ctx.blend_blitter
                         .copy(ctx.device, &mut encoder, ctx.render_view, &group_view);
+                    if let Some(timer) = ctx.timer.as_deref_mut() {
+                        timer.end_marker(&mut encoder, TimingSpan::Composite);
+                    }
                     ctx.queue.submit(Some(encoder.finish()));
                 }
-                ctx.compositor
-                    .composite(ctx.device, ctx.queue, ctx.output_view, *blend, *opacity);
+                ctx.compositor.composite(
+                    ctx.device,
+                    ctx.queue,
+                    ctx.output_view,
+                    *blend,
+                    *opacity,
+                    ctx.timer
+                        .as_deref_mut()
+                        .and_then(|timer| timer.pass_writes(TimingSpan::Composite)),
+                );
             }
         }
+    }
+    if let Some(timer) = ctx.timer.as_deref_mut() {
+        timer.finish(ctx.device, ctx.queue);
     }
     Ok(())
 }
@@ -2146,12 +2626,13 @@ fn render_frame(target: &mut SurfaceTarget, frame: &FrameBuilder) -> Result<(), 
         blitter: &target.blitter,
         blend_blitter: &target.blend_blitter,
         compositor: &mut target.compositor,
+        timer: target.timer.as_mut(),
         render_view: &render_view,
         output_view: &output_view,
         width,
         height,
     };
-    render_steps(&mut ctx, frame.header.background, &steps).map_err(|_| FRAME_ERROR)?;
+    render_steps(&mut ctx, frame, &steps).map_err(|_| FRAME_ERROR)?;
     target.queue.present(output);
     Ok(())
 }
@@ -2235,12 +2716,13 @@ fn render_offscreen(target: &mut OffscreenTarget, frame: &FrameBuilder) -> Resul
         blitter: &target.blitter,
         blend_blitter: &target.blend_blitter,
         compositor: &mut target.compositor,
+        timer: target.timer.as_mut(),
         render_view: &render_view,
         output_view: &output_view,
         width,
         height,
     };
-    render_steps(&mut ctx, frame.header.background, &steps)
+    render_steps(&mut ctx, frame, &steps)
         .map_err(|error| format!("Vello offscreen render failed: {error}"))?;
     let resources = target
         .resources
@@ -2307,6 +2789,10 @@ fn render_offscreen(target: &mut OffscreenTarget, frame: &FrameBuilder) -> Resul
     }
     drop(mapped);
     resources.buffer.unmap();
+    // The readback wait above also completed this frame's timing sample.
+    if let Some(timer) = target.timer.as_mut() {
+        timer.collect(&target.device);
+    }
     Ok(output)
 }
 
@@ -2985,6 +3471,48 @@ mod tests {
             compose_at(1_000.0),
             compose_at(1.0)
         );
+    }
+
+    #[test]
+    fn timestamps_split_into_spans() {
+        use TimingSpan::*;
+        let spans = [Start, Vello, Composite, Gap, Clear, Vello, Composite];
+        // 2 ns per tick.
+        let ticks = [100, 1_100, 1_200, 1_250, 1_300, 3_300, 3_400];
+        let summary = summarize_timestamps(&spans, &ticks, 2.0);
+        assert_eq!(summary.vello_ms, vec![0.002, 0.004]);
+        assert!((summary.composite_ms - 0.0004).abs() < 1e-12);
+        assert!((summary.clear_ms - 0.0001).abs() < 1e-12);
+        assert!((summary.gap_ms - 0.0001).abs() < 1e-12);
+        assert!((summary.total_ms - 0.0066).abs() < 1e-12);
+        assert_eq!(summary.non_monotonic, 0);
+    }
+
+    #[test]
+    fn non_monotonic_timestamps_count_as_zero() {
+        use TimingSpan::*;
+        let summary = summarize_timestamps(&[Start, Vello, Composite], &[10, 5, 20], 1.0e6);
+        assert_eq!(summary.non_monotonic, 1);
+        assert_eq!(summary.vello_ms, vec![0.0]);
+        assert_eq!(summary.composite_ms, 15.0);
+        assert_eq!(summary.total_ms, 10.0);
+        assert_eq!(
+            summarize_timestamps(&[Start], &[7], 1.0),
+            TimingSummary::default()
+        );
+    }
+
+    #[test]
+    fn timestamp_capacity_covers_every_pass() {
+        let shape = FrameShape {
+            batches: 3,
+            groups: 2,
+            group_batches: 5,
+            ..FrameShape::default()
+        };
+        // Start marker, background clear, 3 batch composites, and per group
+        // a clear and a composite plus 5 accumulations: 13 passes.
+        assert_eq!(shape.timestamp_count(), 1 + 2 * 13);
     }
 
     #[test]
