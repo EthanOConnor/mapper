@@ -424,6 +424,30 @@ private slots:
 		MapperVsi::install(*network);
 	}
 
+	void gdalOwnNetworkAccessIsDisabled()
+	{
+		server->setFile(QStringLiteral("/plain.tif"), cog);
+		auto const url = server->url(QStringLiteral("/plain.tif")).toString().toUtf8();
+		server->clearLog();
+		CPLPushErrorHandler(CPLQuietErrorHandler);
+		for (auto const& name : {
+			     QByteArray("/vsicurl/") + url,
+			     QByteArray("/vsicurl?url=") + url,
+			     QByteArray("/vsicurl_streaming/") + url,
+			     url,  // GDAL's HTTP driver
+		     })
+		{
+			auto* dataset = GDALOpen(name.constData(), GA_ReadOnly);
+			QVERIFY2(!dataset, name.constData());
+		}
+		char* fetched = nullptr;
+		QVERIFY(!VSIIngestFile(nullptr, (QByteArray("/vsicurl/") + url).constData(),
+		                       reinterpret_cast<GByte**>(&fetched), nullptr, 1 << 20));
+		CPLPopErrorHandler();
+		VSIFree(fetched);
+		QVERIFY(server->requests().isEmpty());
+	}
+
 	void gdalTemplateFindsLoadsAndStoresRemotePath()
 	{
 		auto const path = remotePath(QStringLiteral("/t/7/token-a/cog.tif"));
