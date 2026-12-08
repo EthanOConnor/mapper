@@ -6,6 +6,8 @@
 
 #include "tile_network_manager_t.h"
 
+#include <chrono>
+#include <future>
 #include <memory>
 
 #include <QtTest>
@@ -26,6 +28,7 @@
 #include <QVariant>
 
 #include "imagery/tile_network_manager.h"
+#include "range_http_server.h"
 
 using OpenOrienteering::imagery::TileNetworkManager;
 using OpenOrienteering::imagery::TileNetworkRequest;
@@ -1194,6 +1197,188 @@ void TileNetworkManagerTest::destroysManagerSafelyWithPendingDelivery()
 	QTRY_VERIFY_WITH_TIMEOUT(delivered, 2000);
 	QVERIFY(!manager);
 	QCoreApplication::processEvents();
+}
+
+namespace {
+
+TileNetworkRequest rangeRequest(QUrl url, qint64 first, qint64 last, quint64 client = 1)
+{
+	auto result = request(std::move(url), client);
+	result.payload_kind = NetworkPayloadKind::ByteRange;
+	result.range_first = first;
+	result.range_last = last;
+	return result;
+}
+
+QByteArray sampleBytes(int size)
+{
+	QByteArray bytes(size, Qt::Uninitialized);
+	for (int index = 0; index < size; ++index)
+		bytes[index] = char(index * 7 + 3);
+	return bytes;
+}
+
+/** Waits without running this thread's event loop. */
+template <class T>
+bool waitBlocking(std::future<T>& future, int milliseconds = 5000)
+{
+	return future.wait_for(std::chrono::milliseconds(milliseconds))
+	       == std::future_status::ready;
+}
+
+}  // namespace
+
+void TileNetworkManagerTest::fetchesByteRangesOutsideTheHttpCache()
+{
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	RangeHttpServer server;
+	auto const content = sampleBytes(4096);
+	server.setFile(QStringLiteral("/file.bin"), content, "\"v1\"");
+	TileNetworkManager manager(configFor(directory, 1 << 20));
+	QSignalSpy spy(&manager, &TileNetworkManager::finished);
+
+	manager.submit(rangeRequest(server.url(QStringLiteral("/file.bin")), 100, 199));
+	QTRY_COMPARE_WITH_TIMEOUT(spy.size(), 1, 5000);
+	auto result = resultAt(spy, 0);
+	QCOMPARE(result.outcome, TileNetworkResult::Outcome::Success);
+	QCOMPARE(result.http_status, 206);
+	QCOMPARE(result.body, content.mid(100, 100));
+	QCOMPARE(result.content_range, QByteArray("bytes 100-199/4096"));
+	QCOMPARE(result.etag, QByteArray("\"v1\""));
+	QCOMPARE(server.requests().size(), 1);
+	QCOMPARE(server.requests().front().range, QByteArray("bytes=100-199"));
+
+	// A missing range is an error, never an empty tile in the negative cache.
+	manager.submit(rangeRequest(server.url(QStringLiteral("/missing.bin")), 0, 9));
+	QTRY_COMPARE_WITH_TIMEOUT(spy.size(), 2, 5000);
+	QCOMPARE(resultAt(spy, 1).outcome, TileNetworkResult::Outcome::PermanentError);
+	QCOMPARE(resultAt(spy, 1).http_status, 404);
+
+	// Offline, a byte range never reaches the network or Qt's HTTP cache.
+	manager.setOfflineMode(true);
+	server.clearLog();
+	manager.submit(rangeRequest(server.url(QStringLiteral("/file.bin")), 100, 199));
+	QTRY_COMPARE_WITH_TIMEOUT(spy.size(), 3, 5000);
+	QCOMPARE(resultAt(spy, 2).outcome, TileNetworkResult::Outcome::OfflineMiss);
+	QVERIFY(server.requests().isEmpty());
+
+	// Invalid ranges are rejected before scheduling.
+	manager.setOfflineMode(false);
+	manager.submit(rangeRequest(server.url(QStringLiteral("/file.bin")), 10, 5));
+	QTRY_COMPARE_WITH_TIMEOUT(spy.size(), 4, 5000);
+	QCOMPARE(resultAt(spy, 3).outcome, TileNetworkResult::Outcome::Rejected);
+}
+
+void TileNetworkManagerTest::deliversDirectResultsWhileApplicationThreadBlocks()
+{
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	RangeHttpServer server;
+	auto const content = sampleBytes(4096);
+	server.setFile(QStringLiteral("/file.bin"), content);
+	auto config = configFor(directory, 1 << 20);
+	// One application-thread delivery slot, which a queued result occupies
+	// for as long as this thread does not run its event loop.
+	config.max_outstanding_results = 1;
+	config.max_outstanding_response_bytes = 1 << 20;
+	TileNetworkManager manager(config);
+
+	manager.submit(rangeRequest(server.url(QStringLiteral("/file.bin")), 0, 9, 1));
+	manager.submit(rangeRequest(server.url(QStringLiteral("/file.bin")), 10, 19, 1));
+
+	std::promise<TileNetworkResult> promise;
+	auto future = promise.get_future();
+	auto const callback_thread = std::make_shared<QThread*>(nullptr);
+	manager.submitDirect(
+		rangeRequest(server.url(QStringLiteral("/file.bin")), 1000, 1999, 2),
+		[&promise, callback_thread](TileNetworkManager::Token,
+		                            const TileNetworkResult& result) {
+			*callback_thread = QThread::currentThread();
+			promise.set_value(result);
+		});
+	// This thread never returns to its event loop here, like a GUI thread
+	// blocked in GDALOpen on a /vsimapper/ path.
+	QVERIFY(waitBlocking(future));
+	auto const result = future.get();
+	QCOMPARE(result.outcome, TileNetworkResult::Outcome::Success);
+	QCOMPARE(result.body, content.mid(1000, 1000));
+	QVERIFY(*callback_thread != QThread::currentThread());
+	QCOMPARE(result.client_id, quint64(2));
+}
+
+void TileNetworkManagerTest::directRequestsReportRejectionAndShutdown()
+{
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	RangeHttpServer server;
+	server.setFile(QStringLiteral("/file.bin"), sampleBytes(4096));
+	{
+		auto config = configFor(directory, 1 << 20);
+		config.allow_private_networks = false;
+		TileNetworkManager manager(config);
+		QSignalSpy spy(&manager, &TileNetworkManager::finished);
+		std::promise<TileNetworkResult> promise;
+		auto future = promise.get_future();
+		auto const token = manager.submitDirect(
+			rangeRequest(server.url(QStringLiteral("/file.bin")), 0, 9),
+			[&promise](TileNetworkManager::Token, const TileNetworkResult& result) {
+				promise.set_value(result);
+			});
+		QVERIFY(waitBlocking(future));
+		auto const result = future.get();
+		QCOMPARE(result.outcome, TileNetworkResult::Outcome::Rejected);
+		QVERIFY(result.private_network_rejected);
+		// Pending-origin review still sees the rejection.
+		QTRY_COMPARE_WITH_TIMEOUT(spy.size(), 1, 2000);
+		QCOMPARE(qvariant_cast<TileNetworkManager::Token>(spy.at(0).at(0)), token);
+		QVERIFY(server.requests().isEmpty());
+	}
+	{
+		auto config = controlledRequestConfig(directory);
+		config.max_response_bytes = 1 << 20;
+		auto manager = std::make_unique<TileNetworkManager>(config);
+		server.setHold(true);
+		std::promise<TileNetworkResult> promise;
+		auto future = promise.get_future();
+		manager->submitDirect(
+			rangeRequest(server.url(QStringLiteral("/file.bin")), 0, 9),
+			[&promise](TileNetworkManager::Token, const TileNetworkResult& result) {
+				promise.set_value(result);
+			});
+		QTRY_COMPARE_WITH_TIMEOUT(server.heldCount(), 1, 5000);
+		bool about_to_shut_down = false;
+		connect(manager.get(), &TileNetworkManager::aboutToShutDown, this,
+		        [&about_to_shut_down] { about_to_shut_down = true; });
+		manager.reset();
+		QVERIFY(about_to_shut_down);
+		QVERIFY(waitBlocking(future));
+		QCOMPARE(future.get().outcome, TileNetworkResult::Outcome::Cancelled);
+		server.releaseHeld();
+	}
+}
+
+void TileNetworkManagerTest::storesSyntheticCacheBlobs()
+{
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	TileNetworkManager manager(configFor(directory, 1 << 20));
+	auto const key = QUrl(QStringLiteral("mapper-range:block/abc/0"));
+	auto const http_key = QUrl(QStringLiteral("http://127.0.0.1/abc"));
+	manager.storeCacheBlobs({ key, http_key }, { QByteArray("block"), QByteArray("http") });
+
+	std::promise<QVector<QByteArray>> promise;
+	auto future = promise.get_future();
+	manager.lookupCacheBlobs(
+		{ key, http_key, QUrl(QStringLiteral("mapper-range:block/abc/1")) },
+		[&promise](const QVector<QByteArray>& blobs) { promise.set_value(blobs); });
+	QVERIFY(waitBlocking(future));
+	auto const blobs = future.get();
+	QCOMPARE(blobs.size(), 3);
+	QCOMPARE(blobs.at(0), QByteArray("block"));
+	// HTTP keys are never readable or writable through this interface.
+	QVERIFY(blobs.at(1).isNull());
+	QVERIFY(blobs.at(2).isNull());
 }
 
 QTEST_GUILESS_MAIN(TileNetworkManagerTest)

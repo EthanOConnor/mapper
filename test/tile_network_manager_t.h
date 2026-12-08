@@ -37,6 +37,10 @@ private slots:
 	void servesHostnameDiskCacheOfflineWithoutDns();
 	void timesOutWithoutBlockingTheCaller();
 	void destroysManagerSafelyWithPendingDelivery();
+	void fetchesByteRangesOutsideTheHttpCache();
+	void deliversDirectResultsWhileApplicationThreadBlocks();
+	void directRequestsReportRejectionAndShutdown();
+	void storesSyntheticCacheBlobs();
 };
 
 #endif
