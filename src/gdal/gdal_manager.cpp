@@ -33,15 +33,19 @@
 
 #include <QtGlobal>
 #include <QByteArray>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QLatin1String>
 #include <QSettings>
 #include <QString>
 #include <QStringList>
+#include <QThread>
 #include <QVariant>
 
 #include "gdal/gdal_extensions.h"
+#include "gdal/mapper_vsi.h"
+#include "imagery/tile_network_manager.h"
 
 
 namespace OpenOrienteering {
@@ -434,6 +438,15 @@ GdalManager::GdalManager()
 {
 	static GdalManagerPrivate manager;
 	p = &manager;
+	// Route /vsimapper/ through the application's imagery network. Only the
+	// application thread may obtain that instance; templates construct a
+	// GdalManager there before opening anything.
+	auto const* application = QCoreApplication::instance();
+	if (!MapperVsi::isBound() && application
+	    && QThread::currentThread() == application->thread())
+	{
+		MapperVsi::install(imagery::TileNetworkManager::instance());
+	}
 }
 
 void GdalManager::configure()

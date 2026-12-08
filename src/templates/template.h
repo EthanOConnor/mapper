@@ -607,6 +607,9 @@ public:
 	
 	inline const QString& getTemplateFilename() const {return template_file;}
 	
+	/** True for a remote file read through GDAL's /vsimapper/ filesystem. */
+	bool hasRemoteTemplatePath() const;
+	
 	/// Changes the path and filename only. Does not do any reloading etc.
 	void setTemplateFileInfo(const QFileInfo& file_info);
 	

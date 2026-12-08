@@ -446,7 +446,13 @@ void Template::saveTemplateConfiguration(QXmlStreamWriter& xml, bool open, const
 	xml.writeAttribute(QString::fromLatin1("name"), getTemplateFilename());
 	auto primary_path = getTemplatePath();
 	auto relative_path = getTemplateRelativePath(map_dir);
-	if (suppressAbsolutePaths && QFileInfo(primary_path).isAbsolute())
+	if (hasRemoteTemplatePath())
+	{
+		// A remote file (/vsimapper/<scheme>/<url>) has no location relative
+		// to the map, and it is not a private local path.
+		relative_path = primary_path;
+	}
+	else if (suppressAbsolutePaths && QFileInfo(primary_path).isAbsolute())
 		primary_path = relative_path;
 	xml.writeAttribute(QString::fromLatin1("path"), primary_path);
 	xml.writeAttribute(QString::fromLatin1("relpath"), relative_path);
@@ -910,6 +916,12 @@ Template::LookupResult Template::tryToFindTemplateFile(const QString& map_path)
 	return NotFound;
 }
 
+bool Template::hasRemoteTemplatePath() const
+{
+	// cf. MapperVsi::isMapperVsiPath(), which needs GDAL.
+	return template_path.startsWith(QLatin1String("/vsimapper/"), Qt::CaseInsensitive);
+}
+
 bool Template::fileExists() const
 {
 	return QFileInfo::exists(template_path);
@@ -934,6 +946,12 @@ bool Template::prepareAuxiliaryDocumentSnapshot()
 	// to snapshot; they load from their source configuration.
 	if (template_path.isEmpty())
 		return true;
+	// Remote files are read through the network stack, not the file system.
+	if (hasRemoteTemplatePath())
+	{
+		auxiliary_document_snapshot_path = template_path;
+		return true;
+	}
 
 	if (auxiliary_document_snapshot
 	    && !auxiliary_document_snapshot_path.isEmpty())
@@ -1335,6 +1353,8 @@ bool Template::recoverFromPrivateSnapshot(const QString& snapshot_path)
 
 bool Template::ensureAuxiliaryDocumentAccess()
 {
+	if (hasRemoteTemplatePath())
+		return true;
 	// Mapper's own draft hierarchy is already inside the application sandbox.
 	// Do not manufacture a security-scope lease that cannot be balanced.
 	if (AppleDocumentAccess::isPrivateAuxiliaryDraft(template_path))
