@@ -194,8 +194,20 @@ fi
 
 [[ -d "$dir/src/.git" ]] || git clone --quiet "$relay" "$dir/src" || exit 1
 cd "$dir/src" || exit 1
-git fetch --quiet origin refs/check/head || exit 1
-git checkout --quiet --detach "$sha" || exit 1
+# Each run pushes its own ref, so runs queued on this host's lock cannot
+# replace one another's commit while they wait.
+git fetch --quiet origin "refs/check/$sha" || exit 1
+# Drop refs of commits made more than a week ago; a run queued for the same
+# commit (a check and a delivery) still finds its ref.
+cutoff=$(( $(date +%s) - 7 * 86400 ))
+git -C "$relay" for-each-ref --format='%(committerdate:unix) %(refname)' refs/check/ \
+  | while read -r stamp ref; do
+      (( stamp < cutoff )) && git -C "$relay" update-ref -d "$ref"
+    done
+# This clone exists only for checks: any edit to a tracked file was made by a
+# build or test (symbol_set_t rewrites translations/*.ts), so let checkout
+# overwrite it.
+git checkout --quiet --force --detach "$sha" || exit 1
 prune_builds "$dir/src"
 mkdir -p "$build_dir" && touch "$build_dir"
 
