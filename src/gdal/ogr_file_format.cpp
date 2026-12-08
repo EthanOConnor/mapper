@@ -27,6 +27,7 @@
 #include <functional>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -84,6 +85,7 @@
 #include "gdal/gdal_file.h"
 #include "gdal/gdal_manager.h"
 #include "gdal/gdal_template.h"
+#include "gdal/mapper_vsi.h"
 #include "templates/template.h"
 #include "util/key_value_container.h"
 
@@ -103,10 +105,10 @@ namespace {
 	 * 
 	 * Returns a null SRS on failure, with the GDAL error in \a error.
 	 */
-	ogr::unique_srs makeMapSrs(const Georeferencing& georef, OGRErr* error = nullptr)
+	ogr::unique_srs makeMapSrs(const QString& crs_spec, OGRErr* error = nullptr)
 	{
 		auto srs = ogr::unique_srs { OSRNewSpatialReference(nullptr) };
-		auto const spec = georef.getProjectedCRSSpec().toUtf8();
+		auto const spec = crs_spec.toUtf8();
 		const char* const options[] = { "ALLOW_NETWORK_ACCESS=NO", "ALLOW_FILE_ACCESS=NO", nullptr };
 		auto const result = spec.isEmpty() ? OGRERR_CORRUPT_DATA
 		                                   : OSRSetFromUserInputEx(srs.get(), spec.constData(), options);
@@ -116,6 +118,39 @@ namespace {
 			return {};
 		OSRSetAxisMappingStrategy(srs.get(), OAMS_TRADITIONAL_GIS_ORDER);
 		return srs;
+	}
+	
+	ogr::unique_srs makeMapSrs(const Georeferencing& georef, OGRErr* error = nullptr)
+	{
+		return makeMapSrs(georef.getProjectedCRSSpec(), error);
+	}
+	
+	/**
+	 * Sets a layer's spatial filter to rect, given in srs.
+	 * 
+	 * The rect is transformed to the layer's spatial reference with densified
+	 * edges. Returns false, leaving the layer unfiltered, when that is not
+	 * possible.
+	 */
+	bool setLayerSpatialFilter(OGRLayerH layer, OGRSpatialReferenceH srs, const QRectF& rect)
+	{
+		auto const layer_srs = OGR_L_GetSpatialRef(layer);
+		if (!layer_srs || !srs || OSRIsLocal(srs))
+			return false;
+		auto min_x = rect.left();
+		auto min_y = rect.top();
+		auto max_x = rect.right();
+		auto max_y = rect.bottom();
+		if (!OSRIsSame(layer_srs, srs))
+		{
+			auto transformation = ogr::unique_transformation { OCTNewCoordinateTransformation(srs, layer_srs) };
+			if (!transformation
+			    || !OCTTransformBounds(transformation.get(), rect.left(), rect.top(), rect.right(), rect.bottom(),
+			                           &min_x, &min_y, &max_x, &max_y, 21))
+				return false;
+		}
+		OGR_L_SetSpatialFilterRect(layer, min_x, min_y, max_x, max_y);
+		return true;
 	}
 	
 	
@@ -806,6 +841,47 @@ void OgrFileImport::setGeoreferencingImportEnabled(bool enabled)
 	georeferencing_import_enabled = enabled;
 }
 
+void OgrFileImport::setSpatialFilter(const QRectF& rect)
+{
+	spatial_filter = rect.normalized();
+}
+
+// static
+QString OgrFileImport::prefetchFeatures(const QString& path, const QString& crs_spec,
+                                        const QRectF& rect, const std::function<bool()>& is_cancelled)
+{
+	std::optional<MapperVsi::CancellationScope> scope;
+	if (is_cancelled)
+		scope.emplace(is_cancelled);
+	auto const failures = MapperVsi::readFailures();
+	auto data_source = ogr::unique_datasource(GDALOpenEx(path.toUtf8().constData(), GDAL_OF_VECTOR | GDAL_OF_VERBOSE_ERROR, nullptr, nullptr, nullptr));
+	if (!data_source)
+	{
+		auto const error = MapperVsi::lastOpenError();
+		return error.isEmpty() ? QString::fromUtf8(CPLGetLastErrorMsg()) : error;
+	}
+	auto const srs = makeMapSrs(crs_spec);
+	auto const filter = rect.normalized();
+	auto num_layers = GDALDatasetGetLayerCount(data_source.get());
+	for (int i = 0; i < num_layers; ++i)
+	{
+		auto layer = GDALDatasetGetLayer(data_source.get(), i);
+		if (!layer)
+			continue;
+		if (!filter.isEmpty())
+			setLayerSpatialFilter(layer, srs.get(), filter);
+		OGR_L_ResetReading(layer);
+		while (auto feature = ogr::unique_feature(OGR_L_GetNextFeature(layer)))
+		{
+			if (is_cancelled && is_cancelled())
+				return tr("Cancelled.");
+		}
+	}
+	if (MapperVsi::readFailures() != failures)
+		return QString::fromUtf8(CPLGetLastErrorMsg());
+	return {};
+}
+
 
 
 ogr::unique_srs OgrFileImport::srsFromMap()
@@ -1096,6 +1172,13 @@ void OgrFileImport::importLayer(MapPart* map_part, OGRLayerH layer)
 		clipping = getLayerClipping(layer);
 	}
 	
+	if (!spatial_filter.isEmpty())
+		setLayerSpatialFilter(layer, map_srs.get(), spatial_filter);
+	
+	// Drivers end the feature loop on a failed read as on the end of data.
+	// For remote files, a failed (offline, cancelled, timed out) read must
+	// not pass as a complete layer.
+	auto const failures = MapperVsi::readFailures();
 	OGR_L_ResetReading(layer);
 	while (auto feature = ogr::unique_feature(OGR_L_GetNextFeature(layer)))
 	{
@@ -1107,6 +1190,11 @@ void OgrFileImport::importLayer(MapPart* map_part, OGRLayerH layer)
 		}
 		
 		importFeature(map_part, feature_definition, feature.get(), geometry, clipping.get());
+	}
+	if (MapperVsi::readFailures() != failures)
+	{
+		throw FileFormatException(tr("Unable to read the remote data: %1")
+		                          .arg(QString::fromUtf8(CPLGetLastErrorMsg())));
 	}
 }
 

@@ -116,6 +116,14 @@ void prefetchAsync(
 	std::function<void(const QString& error)> done,
 	std::shared_ptr<std::atomic_bool> cancel = {});
 
+/**
+ * The number of failed reads on the calling thread so far.
+ *
+ * GDAL drivers often treat a failed read like the end of the data. Compare
+ * this before and after a loop to tell the two apart.
+ */
+quint64 readFailures();
+
 /** Forgets open-file state and memory blocks (not the disk cache). */
 void discardMemoryState();
 

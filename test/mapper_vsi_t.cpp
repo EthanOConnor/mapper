@@ -12,13 +12,17 @@
 #include <atomic>
 #include <memory>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <QtTest>
 #include <QBuffer>
+#include <QColor>
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QHash>
+#include <QPointF>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QXmlStreamReader>
@@ -28,13 +32,21 @@
 #include <cpl_string.h>
 #include <cpl_vsi.h>
 #include <gdal.h>
+#include <ogr_api.h>
 #include <ogr_srs_api.h>
 
 #include "global.h"
+#include "core/georeferencing.h"
 #include "core/map.h"
+#include "core/map_color.h"
+#include "core/map_coord.h"
+#include "core/objects/object.h"
+#include "core/symbols/line_symbol.h"
+#include "core/symbols/symbol.h"
 #include "gdal/gdal_manager.h"
 #include "gdal/gdal_template.h"
 #include "gdal/mapper_vsi.h"
+#include "gdal/ogr_template.h"
 #include "imagery/tile_network_manager.h"
 #include "templates/template.h"
 
@@ -102,6 +114,112 @@ QByteArray referencePath(const char* name)
 	return QByteArray("/vsimem/mapper_vsi_t/") + name;
 }
 
+constexpr int fgb_grid = 60;
+constexpr double fgb_cell = 160.0;
+constexpr double fgb_origin_x = 550000.0;
+constexpr double fgb_origin_y = 5240000.0;
+constexpr auto index_pen = "PEN(c:#D15C00,w:0.25mm)";
+constexpr auto contour_pen = "PEN(c:#D15C00,w:0.14mm)";
+
+/**
+ * A FlatGeobuf file with a packed R-tree (EPSG:32610, 60 x 60 short lines on
+ * a 160 m grid), styled by an OGR_STYLE field like Map Studio's. A padding
+ * attribute makes it several MiB, so that a filtered read is clearly
+ * smaller than the file and than the pinned 256 KiB header.
+ */
+QByteArray makeFlatGeobuf(const char* name)
+{
+	auto* driver = GDALGetDriverByName("FlatGeobuf");
+	if (!driver)
+		return {};
+	auto const path = referencePath(name);
+	auto* dataset = GDALCreate(driver, path.constData(), 0, 0, 0, GDT_Unknown, nullptr);
+	if (!dataset)
+		return {};
+	auto* srs = OSRNewSpatialReference(nullptr);
+	OSRImportFromEPSG(srs, 32610);
+	auto** options = CSLSetNameValue(nullptr, "SPATIAL_INDEX", "YES");
+	auto* layer = GDALDatasetCreateLayer(dataset, "contours", srs, wkbLineString, options);
+	CSLDestroy(options);
+	OSRDestroySpatialReference(srs);
+	if (!layer)
+	{
+		GDALClose(dataset);
+		return {};
+	}
+	for (auto const* field_name : { "class", "OGR_STYLE", "pad" })
+	{
+		auto* field = OGR_Fld_Create(field_name, OFTString);
+		OGR_L_CreateField(layer, field, TRUE);
+		OGR_Fld_Destroy(field);
+	}
+	auto* definition = OGR_L_GetLayerDefn(layer);
+	for (int row = 0; row < fgb_grid; ++row)
+	{
+		for (int column = 0; column < fgb_grid; ++column)
+		{
+			auto const index = row * fgb_grid + column;
+			auto const major = index % 5 == 0;
+			auto* feature = OGR_F_Create(definition);
+			OGR_F_SetFieldString(feature, 0, major ? "index_contour" : "contour");
+			OGR_F_SetFieldString(feature, 1, major ? index_pen : contour_pen);
+			OGR_F_SetFieldString(feature, 2, QByteArray(1500, char('a' + index % 26)).constData());
+			auto const x = fgb_origin_x + column * fgb_cell;
+			auto const y = fgb_origin_y + row * fgb_cell;
+			auto* line = OGR_G_CreateGeometry(wkbLineString);
+			OGR_G_AddPoint_2D(line, x + 10, y + 10);
+			OGR_G_AddPoint_2D(line, x + fgb_cell - 10, y + fgb_cell / 2);
+			OGR_F_SetGeometryDirectly(feature, line);
+			auto const created = OGR_L_CreateFeature(layer, feature);
+			OGR_F_Destroy(feature);
+			if (created != OGRERR_NONE)
+			{
+				GDALClose(dataset);
+				return {};
+			}
+		}
+	}
+	GDALClose(dataset);
+	vsi_l_offset length = 0;
+	auto* buffer = VSIGetMemFileBuffer(path.constData(), &length, FALSE);
+	return QByteArray(reinterpret_cast<const char*>(buffer), qsizetype(length));
+}
+
+/**
+ * Sets up map as a georeferenced EPSG:32610 map with one point object at
+ * projected, so that OgrTemplate::remoteSpatialFilter() covers about 1 km².
+ */
+void setUpVectorHostMap(Map& map, QPointF projected, bool add_object = true)
+{
+	Georeferencing georef;
+	georef.setScaleDenominator(10000);
+	georef.setProjectedCRS({}, QStringLiteral("+proj=utm +zone=10 +datum=WGS84 +units=m +no_defs"));
+	georef.setProjectedRefPoint({ 555000.0, 5245000.0 }, false, false);
+	map.setGeoreferencing(georef);
+	if (!add_object)
+		return;
+	auto* point = new PointObject(Map::getUndefinedPoint());
+	point->setPosition(map.getGeoreferencing().toMapCoords(projected));
+	map.addObject(point);
+}
+
+/** The line symbols of a loaded OgrTemplate, by width (1/1000 mm). */
+QHash<int, QColor> lineSymbolColors(const OgrTemplate& vector_template)
+{
+	QHash<int, QColor> colors;
+	auto const* template_map = vector_template.templateMap();
+	for (int index = 0; template_map && index < template_map->getNumSymbols(); ++index)
+	{
+		auto const* symbol = template_map->getSymbol(index);
+		if (symbol->getType() != Symbol::Line)
+			continue;
+		auto const* line = static_cast<const LineSymbol*>(symbol);
+		if (line->getColor())
+			colors.insert(line->getLineWidth(), QColor(*line->getColor()));
+	}
+	return colors;
+}
+
 TileNetworkManager::Config networkConfig(const QTemporaryDir& directory)
 {
 	TileNetworkManager::Config config;
@@ -158,6 +276,7 @@ private:
 	std::unique_ptr<TileNetworkManager> network;
 	QByteArray cog;
 	QByteArray cog2;
+	QByteArray fgb;
 
 	QString remotePath(const QString& server_path) const
 	{
@@ -185,6 +304,8 @@ private slots:
 		QVERIFY(cog != cog2);
 		server->setFile(QStringLiteral("/t/7/token-a/cog.tif"), cog, "\"token-a\"");
 		server->setFile(QStringLiteral("/t/7/token-b/cog.tif"), cog, "\"token-b\"");
+		fgb = makeFlatGeobuf("layer.fgb");
+		QVERIFY(fgb.size() > 4 * 1024 * 1024);
 	}
 
 	void cleanupTestCase()
@@ -488,6 +609,121 @@ private slots:
 		server->clearLog();
 		QCOMPARE(loaded->tryToFindTemplateFile(directory.path()), Template::FoundByAbsPath);
 		QVERIFY(server->requests().isEmpty());
+	}
+
+	void importsRemoteFlatGeobufNearTheMap()
+	{
+		// Every feature in the file, for comparison: an unfiltered read.
+		server->setFile(QStringLiteral("/v/3/all/layer.fgb"), fgb, "\"all\"");
+		server->clearLog();
+		QCOMPARE(OgrTemplate::prefetchRemoteFeatures(
+			         remotePath(QStringLiteral("/v/3/all/layer.fgb")), {}, {}, {}),
+		         QString());
+		auto const unfiltered_bytes = server->bodyBytesServed();
+		QVERIFY(unfiltered_bytes >= fgb.size() * 9 / 10);
+
+		auto const server_path = QStringLiteral("/v/3/vtoken/layer.fgb");
+		server->setFile(server_path, fgb, "\"vtoken\"");
+		auto const path = remotePath(server_path);
+		Map map;
+		setUpVectorHostMap(map, { 552000.0, 5242000.0 });
+		auto const filter = OgrTemplate::remoteSpatialFilter(map);
+		QVERIFY(filter.width() > 900 && filter.width() < 1200);
+
+		OgrTemplate remote(path, &map);
+		server->clearLog();
+		QCOMPARE(remote.tryToFindTemplateFile(directory.path()), Template::FoundByAbsPath);
+		QVERIFY(remote.fileExists());
+		QVERIFY(server->requests().isEmpty());
+
+		remote.setTemplateState(Template::Configuring);
+		QVERIFY2(remote.setupAndLoad(nullptr, nullptr), qPrintable(remote.errorString()));
+		QVERIFY(remote.isTemplateGeoreferenced());
+		QVERIFY(onlyPath(*server, server_path));
+
+		// Only the features near the map object: about 7 x 7 of 3600 cells.
+		auto const objects = std::as_const(remote).templateMap()->getNumObjects();
+		QVERIFY2(objects >= 25 && objects <= 120, qPrintable(QString::number(objects)));
+		auto const filtered_bytes = server->bodyBytesServed();
+		QVERIFY2(filtered_bytes < fgb.size() / 4,
+		         qPrintable(QString::number(filtered_bytes)));
+		QVERIFY(filtered_bytes < unfiltered_bytes / 2);
+
+		// OGR_STYLE (via OGRFeature::GetStyleString()) became line symbols.
+		auto const colors = lineSymbolColors(remote);
+		QVERIFY(colors.contains(250));
+		QVERIFY(colors.contains(140));
+		QCOMPARE(colors.value(250), QColor(QStringLiteral("#D15C00")));
+		QCOMPARE(colors.value(140), QColor(QStringLiteral("#D15C00")));
+
+		// An empty map reads everything.
+		Map empty;
+		setUpVectorHostMap(empty, {}, false);
+		QVERIFY(OgrTemplate::remoteSpatialFilter(empty).isEmpty());
+	}
+
+	void reopensRemoteFlatGeobufOffline()
+	{
+		QTemporaryDir cache_directory;
+		TileNetworkManager cached(networkConfig(cache_directory));
+		MapperVsi::install(cached);
+		MapperVsi::discardMemoryState();
+		auto const server_path = QStringLiteral("/v/4/otoken/layer.fgb");
+		server->setFile(server_path, fgb, "\"otoken\"");
+		auto const path = remotePath(server_path);
+		Map map;
+		setUpVectorHostMap(map, { 556000.0, 5246000.0 });
+
+		// The add flow: prefetch on a worker thread, then load on this one
+		// without further requests.
+		auto const filter = OgrTemplate::remoteSpatialFilter(map);
+		auto const crs_spec = map.getGeoreferencing().getProjectedCRSSpec();
+		QString prefetch_error = QStringLiteral("not run");
+		std::thread worker([&] {
+			prefetch_error = OgrTemplate::prefetchRemoteFeatures(path, crs_spec, filter, {});
+		});
+		worker.join();
+		QCOMPARE(prefetch_error, QString());
+		auto const prefetch_requests = server->requests().size();
+		QVERIFY(prefetch_requests > 0);
+
+		int online_objects = 0;
+		{
+			OgrTemplate remote(path, &map);
+			remote.setTemplateState(Template::Configuring);
+			QVERIFY2(remote.setupAndLoad(nullptr, nullptr), qPrintable(remote.errorString()));
+			online_objects = std::as_const(remote).templateMap()->getNumObjects();
+			QVERIFY(online_objects > 0);
+			QCOMPARE(server->requests().size(), prefetch_requests);
+		}
+
+		// Reopened offline, from the TileNetworkManager disk cache alone.
+		cached.setOfflineMode(true);
+		MapperVsi::discardMemoryState();
+		server->clearLog();
+		{
+			OgrTemplate remote(path, &map);
+			remote.setTemplateState(Template::Configuring);
+			QVERIFY2(remote.setupAndLoad(nullptr, nullptr), qPrintable(remote.errorString()));
+			QCOMPARE(std::as_const(remote).templateMap()->getNumObjects(), online_objects);
+			QCOMPARE(lineSymbolColors(remote).size(), 2);
+		}
+		QVERIFY(server->requests().isEmpty());
+
+		// Offline, a map elsewhere needs features which were never fetched:
+		// the load fails instead of showing a partial layer.
+		Map elsewhere;
+		setUpVectorHostMap(elsewhere, { 550500.0, 5248500.0 });
+		{
+			OgrTemplate remote(path, &elsewhere);
+			remote.setTemplateState(Template::Configuring);
+			QVERIFY(!remote.setupAndLoad(nullptr, nullptr));
+		}
+		QVERIFY(server->requests().isEmpty());
+
+		cached.setOfflineMode(false);
+		MapperVsi::discardMemoryState();
+		MapperVsi::install(*network);
 	}
 };
 

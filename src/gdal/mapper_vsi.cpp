@@ -74,6 +74,11 @@ constexpr int wait_slice_ms = 50;
 
 thread_local const std::function<bool()>* current_cancellation = nullptr;
 thread_local QString last_open_error;
+thread_local quint64 read_failures = 0;
+
+/** Sequential reads closer than this to the previous one grow the readahead. */
+constexpr qint64 sequential_gap = 4 * block_size;
+constexpr qint64 max_readahead = 1024 * 1024;
 
 QString tr(const char* text)
 {
@@ -980,6 +985,17 @@ public:
 		return true;
 	}
 
+	/** True when some block of span is neither in memory nor being fetched. */
+	bool needsFetch(const FileView& view, const Span& span)
+	{
+		auto const blocks = blocksFor({ span }, view);
+		QMutexLocker lock(&mutex);
+		return std::any_of(blocks.cbegin(), blocks.cend(), [&](qint64 block) {
+			auto const key = memoryKey(view.key_base, block);
+			return !memory.contains(key) && !inflight.contains(key);
+		});
+	}
+
 	void advise(const FileView& view, const QVector<Span>& spans)
 	{
 		auto blocks = blocksFor(spans, view);
@@ -1014,6 +1030,8 @@ struct Handle
 {
 	FileView view;
 	vsi_l_offset position = 0;
+	qint64 last_read_end = -1;
+	qint64 readahead = 0;
 	bool eof = false;
 	bool error = false;
 };
@@ -1118,13 +1136,35 @@ size_t vsiRead(void* file, void* buffer, size_t size, size_t count)
 		return 0;
 	}
 	auto const available = qint64(std::min<vsi_l_offset>(vsi_l_offset(requested), file_size - handle->position));
+	auto const offset = qint64(handle->position);
+	// Small forward reads (FlatGeobuf features and index nodes) would cost
+	// one round trip per block. When a read that continues the previous one
+	// misses the cache, fetch a window beyond it in the same request (an
+	// advisory fetch which this read joins), doubling the window on each
+	// such miss. Reads after a seek reset it, so filtered reads of scattered
+	// features fetch little beyond what they use.
+	auto const sequential = handle->last_read_end >= 0
+	                        && offset >= handle->last_read_end
+	                        && offset - handle->last_read_end <= sequential_gap;
+	if (!sequential)
+		handle->readahead = 0;
+	handle->last_read_end = offset + available;
+	auto& filesystem = Filesystem::instance();
+	if (sequential && offset + available > handle->view.header.size()
+	    && filesystem.needsFetch(handle->view, Span { offset, available, nullptr }))
+	{
+		handle->readahead = std::min(max_readahead, std::max(2 * block_size, 2 * handle->readahead));
+		auto const length = std::min(available + handle->readahead, handle->view.size - offset);
+		filesystem.advise(handle->view, { Span { offset, length, nullptr } });
+	}
 	QString error;
-	if (!Filesystem::instance().read(
+	if (!filesystem.read(
 		    handle->view,
-		    { Span { qint64(handle->position), available, static_cast<char*>(buffer) } },
+		    { Span { offset, available, static_cast<char*>(buffer) } },
 		    &error))
 	{
 		handle->error = true;
+		++read_failures;
 		CPLError(CE_Failure, CPLE_FileIO, "%s", error.toUtf8().constData());
 		return 0;
 	}
@@ -1146,6 +1186,7 @@ int vsiReadMultiRange(void* file, int count, void** data,
 	if (!Filesystem::instance().read(handle->view, spans, &error))
 	{
 		handle->error = true;
+		++read_failures;
 		CPLError(CE_Failure, CPLE_FileIO, "%s", error.toUtf8().constData());
 		return -1;
 	}
@@ -1313,6 +1354,11 @@ void prefetchAsync(
 				},
 				Qt::QueuedConnection);
 		});
+}
+
+quint64 readFailures()
+{
+	return read_failures;
 }
 
 void discardMemoryState()
