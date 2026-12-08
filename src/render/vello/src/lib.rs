@@ -178,6 +178,7 @@ mod ffi {
             transform: Transform,
         );
 
+        fn set_pipeline_cache_dir(dir: &str);
         fn new_renderer() -> Box<Renderer>;
         fn renderer_set_surface(renderer: &Renderer, state: SurfaceState) -> bool;
         fn renderer_submit(renderer: &Renderer, frame: Box<FrameBuilder>) -> bool;
@@ -1120,6 +1121,96 @@ fn install_fault_handlers(device: &wgpu::Device) -> Arc<GpuFault> {
     fault
 }
 
+/// The directory for persisted GPU pipeline caches, set once by the
+/// presentation layer (Qt's cache location). Without it, no cache is used.
+static PIPELINE_CACHE_DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+fn set_pipeline_cache_dir(dir: &str) {
+    if let Ok(mut current) = PIPELINE_CACHE_DIR.lock() {
+        *current = (!dir.is_empty()).then(|| std::path::PathBuf::from(dir));
+    }
+}
+
+fn pipeline_cache_dir() -> Option<std::path::PathBuf> {
+    PIPELINE_CACHE_DIR.lock().ok()?.clone()
+}
+
+/// A wgpu pipeline cache persisted across runs (`Features::PIPELINE_CACHE`,
+/// Vulkan only; Android drivers in particular leave caching to the app).
+///
+/// The blob is loaded from `<cache dir>/<wgpu pipeline_cache_key>` and
+/// written back atomically after the first successful frame and when the
+/// target is dropped, unless the device faulted.
+struct PipelineCacheFile {
+    cache: wgpu::PipelineCache,
+    path: std::path::PathBuf,
+    saved: bool,
+    faulted: bool,
+}
+
+impl PipelineCacheFile {
+    fn open(adapter_info: &wgpu::AdapterInfo, device: &wgpu::Device) -> Option<Self> {
+        if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
+            return None;
+        }
+        let path = pipeline_cache_dir()?.join(wgpu::util::pipeline_cache_key(adapter_info)?);
+        let data = std::fs::read(&path).ok();
+        // SAFETY: the data was written by `save` from `get_data` for an
+        // adapter with the same `pipeline_cache_key`, the workflow wgpu
+        // documents; wgpu validates the blob's header and, with `fallback`,
+        // starts an empty cache instead of failing on a mismatch.
+        let cache = unsafe {
+            device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+                label: Some("Mapper Vello pipeline cache"),
+                data: data.as_deref(),
+                fallback: true,
+            })
+        };
+        Some(Self {
+            cache,
+            path,
+            saved: false,
+            faulted: false,
+        })
+    }
+
+    fn after_frame(&mut self, succeeded: bool, faulted: bool) {
+        self.faulted |= faulted;
+        if succeeded && !self.saved && !self.faulted {
+            self.saved = true;
+            self.save();
+        }
+    }
+
+    /// Writes the cache to a temporary file and renames it over the old
+    /// one, so a reader never sees a partial blob.
+    fn save(&self) {
+        let Some(data) = self.cache.get_data() else {
+            return;
+        };
+        let Some(dir) = self.path.parent() else {
+            return;
+        };
+        let temporary = self
+            .path
+            .with_extension(format!("tmp{}", std::process::id()));
+        let written = std::fs::create_dir_all(dir)
+            .and_then(|()| std::fs::write(&temporary, &data))
+            .and_then(|()| std::fs::rename(&temporary, &self.path));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+    }
+}
+
+impl Drop for PipelineCacheFile {
+    fn drop(&mut self) {
+        if !self.faulted {
+            self.save();
+        }
+    }
+}
+
 /// Test hook: the number of upcoming on-screen frames to fail as if the GPU
 /// had faulted. Cf. inject_frame_failures().
 static INJECTED_FRAME_FAILURES: AtomicU32 = AtomicU32::new(0);
@@ -1183,6 +1274,7 @@ struct SurfaceTarget {
     blend_blitter: TextureBlitter,
     compositor: GroupCompositor,
     timer: Option<GpuTimer>,
+    pipeline_cache: Option<PipelineCacheFile>,
     config: wgpu::SurfaceConfiguration,
     /// Whether the last surface configuration succeeded. A window on a locked
     /// desktop, or one being minimized, can refuse it for a while; such a
@@ -1204,6 +1296,7 @@ struct OffscreenTarget {
     blend_blitter: TextureBlitter,
     compositor: GroupCompositor,
     timer: Option<GpuTimer>,
+    pipeline_cache: Option<PipelineCacheFile>,
     resources: Option<OffscreenResources>,
 }
 
@@ -1259,7 +1352,11 @@ struct GroupCompositor {
 }
 
 impl GroupCompositor {
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Mapper Vello group composite"),
             source: wgpu::ShaderSource::Wgsl(GROUP_COMPOSITE_SHADER.into()),
@@ -1318,7 +1415,7 @@ impl GroupCompositor {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache,
             })
         };
         let source_over = pipeline(
@@ -1591,6 +1688,10 @@ fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static>
     if gpu_timing_requested() && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
         required_features |= wgpu::Features::TIMESTAMP_QUERY;
     }
+    if pipeline_cache_dir().is_some() && adapter.features().contains(wgpu::Features::PIPELINE_CACHE)
+    {
+        required_features |= wgpu::Features::PIPELINE_CACHE;
+    }
     wgpu::DeviceDescriptor {
         label: Some("Mapper Vello device"),
         required_features,
@@ -1643,6 +1744,7 @@ fn create_surface_target(
             )
         })?;
     let fault = install_fault_handlers(&device);
+    let pipeline_cache = PipelineCacheFile::open(&adapter_info, &device);
     let capabilities = surface.get_capabilities(&adapter);
     let format = presentation_format(&capabilities.formats)
         .ok_or("wgpu surface has no supported non-sRGB 8-bit presentation format")?;
@@ -1669,6 +1771,7 @@ fn create_surface_target(
         &device,
         RendererOptions {
             antialiasing_support: AaSupport::area_only(),
+            pipeline_cache: pipeline_cache.as_ref().map(|file| file.cache.clone()),
             ..RendererOptions::default()
         },
     )
@@ -1680,7 +1783,11 @@ fn create_surface_target(
     let blend_blitter = wgpu::util::TextureBlitterBuilder::new(&device, config.format)
         .blend_state(wgpu::BlendState::ALPHA_BLENDING)
         .build();
-    let compositor = GroupCompositor::new(&device, config.format);
+    let compositor = GroupCompositor::new(
+        &device,
+        config.format,
+        pipeline_cache.as_ref().map(|file| &file.cache),
+    );
     let timer = GpuTimer::new(&device, &queue, "surface");
     Ok(SurfaceTarget {
         _instance: instance,
@@ -1693,6 +1800,7 @@ fn create_surface_target(
         blend_blitter,
         compositor,
         timer,
+        pipeline_cache,
         config,
         configured,
         render_texture: None,
@@ -1715,10 +1823,12 @@ fn create_offscreen_target() -> Result<OffscreenTarget, String> {
             )
         })?;
     let fault = install_fault_handlers(&device);
+    let pipeline_cache = PipelineCacheFile::open(&adapter_info, &device);
     let renderer = VelloRenderer::new(
         &device,
         RendererOptions {
             antialiasing_support: AaSupport::area_only(),
+            pipeline_cache: pipeline_cache.as_ref().map(|file| file.cache.clone()),
             ..RendererOptions::default()
         },
     )
@@ -1729,7 +1839,11 @@ fn create_offscreen_target() -> Result<OffscreenTarget, String> {
         wgpu::util::TextureBlitterBuilder::new(&device, wgpu::TextureFormat::Rgba8Unorm)
             .blend_state(wgpu::BlendState::ALPHA_BLENDING)
             .build();
-    let compositor = GroupCompositor::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+    let compositor = GroupCompositor::new(
+        &device,
+        wgpu::TextureFormat::Rgba8Unorm,
+        pipeline_cache.as_ref().map(|file| &file.cache),
+    );
     let timer = GpuTimer::new(&device, &queue, "offscreen");
     Ok(OffscreenTarget {
         _instance: instance,
@@ -1741,6 +1855,7 @@ fn create_offscreen_target() -> Result<OffscreenTarget, String> {
         blend_blitter,
         compositor,
         timer,
+        pipeline_cache,
         resources: None,
     })
 }
@@ -3018,6 +3133,12 @@ fn handle_offscreen(offscreen_target: &mut Option<OffscreenTarget>, mut request:
     {
         result = Err(fault);
     }
+    if let Some(cache) = offscreen_target
+        .as_mut()
+        .and_then(|target| target.pipeline_cache.as_mut())
+    {
+        cache.after_frame(result.is_ok(), result.is_err());
+    }
     if result.is_err() {
         // Recreate the headless device on the next request.
         *offscreen_target = None;
@@ -3158,6 +3279,9 @@ fn process_frame(
     if let Some(fault) = target_ref.fault.take() {
         error = Some(fault);
         status = FRAME_ERROR;
+    }
+    if let Some(cache) = target_ref.pipeline_cache.as_mut() {
+        cache.after_frame(status == FRAME_PRESENTED, status == FRAME_ERROR);
     }
     if status == FRAME_ERROR || status == FRAME_SURFACE_LOST {
         // After an error, the device may be lost or out of memory. Discard it
@@ -3441,6 +3565,29 @@ mod tests {
             .expect("the validation error is recorded");
         assert!(fault.contains("wgpu error"), "{fault}");
         assert!(target.fault.take().is_none());
+    }
+
+    #[test]
+    fn pipeline_cache_needs_a_directory_and_the_feature() {
+        let dir = std::env::temp_dir().join(format!("mapper-vello-cache-{}", std::process::id()));
+        set_pipeline_cache_dir(dir.to_str().unwrap());
+        assert_eq!(pipeline_cache_dir(), Some(dir.clone()));
+        if let Ok(target) = create_offscreen_target() {
+            // Only Vulkan devices offer pipeline caches.
+            assert_eq!(
+                target.pipeline_cache.is_some(),
+                target
+                    .device
+                    .features()
+                    .contains(wgpu::Features::PIPELINE_CACHE)
+            );
+            if let Some(cache) = target.pipeline_cache.as_ref() {
+                assert!(cache.path.starts_with(&dir));
+            }
+        }
+        set_pipeline_cache_dir("");
+        assert_eq!(pipeline_cache_dir(), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

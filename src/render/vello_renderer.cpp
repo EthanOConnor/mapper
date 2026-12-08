@@ -790,6 +790,11 @@ std::string VelloRenderer::lastError() const
 	return { error.data(), error.size() };
 }
 
+void VelloRenderer::setPipelineCacheDirectory(const std::string& directory)
+{
+	ffi::set_pipeline_cache_dir(rust::Str { directory.data(), directory.size() });
+}
+
 void VelloRenderer::injectFrameFailuresForTesting(unsigned count)
 {
 	ffi::inject_frame_failures(count);

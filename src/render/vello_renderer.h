@@ -69,6 +69,11 @@ public:
 	);
 	std::optional<VelloFrameResult> takeResult();
 	std::string lastError() const;
+	/**
+	 * Sets the directory where GPU pipeline caches persist between runs, for
+	 * devices created afterwards. Only Vulkan devices use it.
+	 */
+	static void setPipelineCacheDirectory(const std::string& directory);
 	/** Test hook: fails the next \a count on-screen frames as if the GPU had faulted. */
 	static void injectFrameFailuresForTesting(unsigned count);
 	/** Test hook: fails the next \a count GPU device creations for the native surface. */
