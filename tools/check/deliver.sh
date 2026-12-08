@@ -96,7 +96,7 @@ if [[ "$platform" == windows ]]; then
 fi
 url="ssh://$target/$remote_dir/relay.git"
 [[ "$remote_dir" == /* ]] && url="ssh://$target$remote_dir/relay.git"
-git -C "$here" push --quiet --force "$url" "$sha:refs/check/head" || exit 1
+git -C "$here" push --quiet --force "$url" "$sha:refs/check/$sha" || exit 1
 
 # Logs go beside check-all.sh's, per commit.
 common_dir=$(cd "$(git -C "$here" rev-parse --git-common-dir)" && pwd) || exit 2

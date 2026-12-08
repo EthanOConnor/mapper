@@ -110,7 +110,7 @@ check_remote() {
   fi
   local url="ssh://$target/$remote_dir/relay.git"
   [[ "$remote_dir" == /* ]] && url="ssh://$target$remote_dir/relay.git"
-  git -C "$here" push --quiet --force "$url" "$sha:refs/check/head" || return 1
+  git -C "$here" push --quiet --force "$url" "$sha:refs/check/$sha" || return 1
   ssh "ssh://$target" "bash -s -- run '$remote_dir' '$platform' '$sha'" < "$here/check-host.sh"
 }
 
