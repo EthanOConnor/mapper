@@ -565,6 +565,14 @@ public:
 			QNetworkCacheMetaData meta;
 			meta.setUrl(key);
 			meta.setSaveToDisk(true);
+			// QNetworkDiskCache treats an entry without headers as corrupt:
+			// data() deletes it and returns nothing. Content-Length also
+			// lets prepare() refuse a blob too large for the cache, and
+			// this content type keeps the blob uncompressed.
+			meta.setRawHeaders({
+				{ QByteArrayLiteral("Content-Type"), QByteArrayLiteral("application/octet-stream") },
+				{ QByteArrayLiteral("Content-Length"), QByteArray::number(blobs.at(index).size()) },
+			});
 			meta.setLastModified(QDateTime::currentDateTimeUtc());
 			auto* device = cache->prepare(meta);
 			if (!device)

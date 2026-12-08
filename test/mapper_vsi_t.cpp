@@ -394,9 +394,18 @@ private slots:
 		auto const overview = readWindow(remote, full, { 192, 192 });
 		QVERIFY(!overview.isEmpty());
 		QCOMPARE(overview, readWindow(reference, full, { 192, 192 }));
-		// Served from the 192 px overview, not from full resolution.
-		QVERIFY(server->bodyBytesServed() < cog.size() / 8);
+		// The smallest overview follows the IFDs in a COG, so it is read
+		// from the pinned 256 KiB header without any request.
+		QCOMPARE(server->bodyBytesServed(), qint64(0));
+
+		server->clearLog();
+		auto const larger = readWindow(remote, full, { 384, 384 });
+		QVERIFY(!larger.isEmpty());
+		QCOMPARE(larger, readWindow(reference, full, { 384, 384 }));
+		// Fetched by range from the 384 px overview (4 tiles, 768 KiB, part
+		// of it in the header), not from full resolution (36 tiles).
 		QVERIFY(server->bodyBytesServed() > 0);
+		QVERIFY(server->bodyBytesServed() < cog.size() / 4);
 
 		GDALClose(reference);
 		GDALClose(remote);
