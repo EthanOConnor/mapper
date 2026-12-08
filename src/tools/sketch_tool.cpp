@@ -19,12 +19,12 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPalette>
 #include <QPen>
 #include <QPixmap>
 #include <QPolygonF>
 #include <QSettings>
-#include <QSet>
 
 #include "settings.h"
 #include "core/map.h"
@@ -40,6 +40,7 @@
 #include "gui/util_gui.h"
 #include "gui/widgets/action_grid_bar.h"
 #include "undo/object_undo.h"
+#include "undo/undo.h"
 #include "undo/undo_manager.h"
 #include "util/util.h"
 
@@ -83,6 +84,29 @@ QIcon makeEraserIcon(int size)
 	painter.drawPolygon(eraser);
 	painter.drawLine(QPointF(0.18 * size, 0.82 * size),
 	                 QPointF(0.84 * size, 0.82 * size));
+	return QIcon(pixmap);
+}
+
+QIcon makeLassoIcon(int size)
+{
+	QPixmap pixmap(size, size);
+	pixmap.fill(Qt::transparent);
+	QPainter painter(&pixmap);
+	painter.setRenderHint(QPainter::Antialiasing);
+	auto text = QApplication::palette().color(QPalette::Text);
+	painter.setPen(QPen(text, std::max(1.5, size * 0.07), Qt::SolidLine,
+	                    Qt::RoundCap, Qt::RoundJoin));
+	text.setAlpha(77);
+	painter.setBrush(text);
+	QPainterPath blob;
+	blob.moveTo(0.20 * size, 0.55 * size);
+	blob.cubicTo(0.10 * size, 0.25 * size, 0.55 * size, 0.08 * size,
+	             0.78 * size, 0.28 * size);
+	blob.cubicTo(0.95 * size, 0.45 * size, 0.80 * size, 0.78 * size,
+	             0.50 * size, 0.76 * size);
+	blob.cubicTo(0.32 * size, 0.75 * size, 0.24 * size, 0.66 * size,
+	             0.20 * size, 0.55 * size);
+	painter.drawPath(blob);
 	return QIcon(pixmap);
 }
 
@@ -170,7 +194,7 @@ void SketchTool::setChooseLayerCallback(std::function<void()> callback)
 void SketchTool::init()
 {
 	setStatusBarText(
-	    tr("<b>Drag</b>: Sketch. <b>Right drag</b>: Erase touched strokes."));
+	    tr("<b>Drag</b>: Sketch. <b>Right drag</b>: Erase."));
 	widget = makeToolBar();
 	editor->showPopupWidget(widget, tr("Sketch"));
 	MapEditorTool::init();
@@ -213,6 +237,7 @@ ActionGridBar* SketchTool::makeToolBar()
 	if (colors.empty())
 		colors.push_back(Qt::black);
 	auto count = std::size_t{2};
+	color_actions.clear();
 	for (const auto& color : colors)
 	{
 		QPixmap pixmap(icon_size, icon_size);
@@ -232,16 +257,29 @@ ActionGridBar* SketchTool::makeToolBar()
 		}
 		connect(action, &QAction::triggered, this,
 		        [this, color] { setColor(color); });
+		color_actions.emplace_back(color, action);
 		++count;
 	}
 
 	auto* erase_action =
-	    new QAction(makeEraserIcon(icon_size), tr("Erase stroke"), toolbar);
+	    new QAction(makeEraserIcon(icon_size), tr("Erase"), toolbar);
 	erase_action->setCheckable(true);
 	erase_action->setActionGroup(modes);
 	connect(erase_action, &QAction::triggered, this,
 	        [this] { explicit_erasing = true; });
 	toolbar->addAction(erase_action, count % 2, count / 2);
+	++count;
+
+	// Not in the exclusive mode group: a lasso area keeps the pen color.
+	lasso_filling =
+	    settings.value(QStringLiteral("SketchTool/lassoFill"), false).toBool();
+	lasso_action =
+	    new QAction(makeLassoIcon(icon_size), tr("Fill area"), toolbar);
+	lasso_action->setCheckable(true);
+	lasso_action->setChecked(lasso_filling);
+	connect(lasso_action, &QAction::toggled,
+	        this, &SketchTool::setLassoFilling);
+	toolbar->addAction(lasso_action, count % 2, count / 2);
 
 	width_action = new QAction(
 	    makeWidthIcon(icon_size, stroke_width), tr("Stroke width"), toolbar);
@@ -308,6 +346,25 @@ void SketchTool::setColor(const QColor& color)
 	    color.name(QColor::HexArgb));
 }
 
+void SketchTool::setLassoFilling(bool enabled)
+{
+	lasso_filling = enabled;
+	QSettings().setValue(QStringLiteral("SketchTool/lassoFill"), enabled);
+	if (enabled && explicit_erasing)
+	{
+		// Choosing the lasso means drawing: return to the pen color.
+		for (const auto& [color, action] : color_actions)
+		{
+			if (action && color == stroke_color)
+			{
+				action->setChecked(true);
+				setColor(color);
+				break;
+			}
+		}
+	}
+}
+
 void SketchTool::setWidth(SketchLayer::Width width)
 {
 	stroke_width = width;
@@ -327,7 +384,7 @@ void SketchTool::setWidth(SketchLayer::Width width)
 }
 
 bool SketchTool::mousePressEvent(
-        QMouseEvent* event, const MapCoordF& map_coord, MapWidget* /*widget*/)
+        QMouseEvent* event, const MapCoordF& map_coord, MapWidget* map_widget)
 {
 	if (dragging || !layer)
 		return true;
@@ -340,6 +397,8 @@ bool SketchTool::mousePressEvent(
 	last_sample_pos = event->pos();
 	stroke_erasing =
 	    explicit_erasing || event->button() == Qt::RightButton;
+	eraser_radius = 0.001 * map_widget->getMapView()->pixelToLength(
+	    Util::mmToPixelPhysical(eraser_screen_radius_mm));
 	dragging = true;
 	return true;
 }
@@ -398,7 +457,7 @@ void SketchTool::finishStroke(MapWidget* map_widget)
 {
 	if (stroke_erasing)
 	{
-		eraseTouchedStrokes();
+		eraseUnderEraser();
 		return;
 	}
 	if (!layer || coords.empty())
@@ -408,8 +467,10 @@ void SketchTool::finishStroke(MapWidget* map_widget)
 	auto simplified = SketchLayer::simplify(coords, tolerance);
 	if (simplified.empty())
 		return;
-	if (simplified.size() == 1
-	    || simplified.front().distanceSquaredTo(simplified.back()) < 1e-8)
+	const auto lasso = lasso_filling && simplified.size() >= 3;
+	if (!lasso
+	    && (simplified.size() == 1
+	        || simplified.front().distanceSquaredTo(simplified.back()) < 1e-8))
 	{
 		simplified.push_back(
 		    simplified.front() + MapCoordF(0.001, 0));
@@ -422,10 +483,13 @@ void SketchTool::finishStroke(MapWidget* map_widget)
 	    [](const MapCoordF& coord) { return MapCoord(coord); });
 
 	const auto part_index = map()->findPartIndex(layer);
-	auto* symbol =
-	    SketchLayer::ensureSymbol(*map(), stroke_color, stroke_width);
+	auto* symbol = SketchLayer::ensureSymbol(
+	    *map(), stroke_color, stroke_width,
+	    lasso ? SketchLayer::lassoFill(stroke_color) : QColor());
 	auto* object =
 	    new PathObject(symbol, std::move(path_coords), map());
+	if (lasso)
+		object->closeAllParts();
 	const auto object_index = map()->addObject(object, part_index);
 	auto* undo_step = new DeleteObjectsUndoStep(map());
 	undo_step->setPartIndex(part_index);
@@ -435,50 +499,70 @@ void SketchTool::finishStroke(MapWidget* map_widget)
 	updateUndoRedoAvailability();
 }
 
-void SketchTool::eraseTouchedStrokes()
+void SketchTool::eraseUnderEraser()
 {
 	if (!layer || coords.empty())
 		return;
-	QSet<Object*> touched;
+	struct Cut
+	{
+		int index;
+		Object* object;
+		std::vector<MapCoordVector> pieces;
+	};
+	std::vector<Cut> cuts;
 	for (int index = 0; index < layer->getNumObjects(); ++index)
 	{
 		auto* object = layer->getObject(index);
-		auto* path = dynamic_cast<PathObject*>(object);
-		auto* symbol = object
-		                   ? dynamic_cast<const SketchSymbol*>(
-		                         object->getSymbol())
-		                   : nullptr;
-		if (path && symbol)
-		{
-			const auto tolerance =
-			    eraser_radius_mm + 0.0005 * symbol->getLineWidth();
-			if (SketchLayer::intersectsStroke(coords, *path, tolerance))
-				touched.insert(object);
-		}
+		auto* path = object ? object->asPath() : nullptr;
+		if (!path || !dynamic_cast<const SketchSymbol*>(object->getSymbol()))
+			continue;
+		if (auto pieces = SketchLayer::erase(*path, coords, eraser_radius))
+			cuts.push_back({index, object, std::move(*pieces)});
 	}
-	if (touched.isEmpty())
+	if (cuts.empty())
 		return;
 
+	// Remove the touched originals (restored on undo) ...
 	const auto part_index = map()->findPartIndex(layer);
-	auto* undo_step = new AddObjectsUndoStep(map());
-	undo_step->setPartIndex(part_index);
-	std::vector<std::pair<int, Object*>> ordered;
-	ordered.reserve(touched.size());
-	for (auto* object : touched)
-		ordered.emplace_back(layer->findObjectIndex(object), object);
-	std::sort(ordered.begin(), ordered.end());
-	for (const auto& [index, object] : ordered)
-		undo_step->addObject(index, object);
-	undo_step->removeContainedObjects(false);
+	auto add_step = std::make_unique<AddObjectsUndoStep>(map());
+	add_step->setPartIndex(part_index);
+	for (const auto& cut : cuts)
+		add_step->addObject(cut.index, cut.object);
+	add_step->removeContainedObjects(false);
+
+	// ... and put the remaining pieces where they were, keeping the stacking
+	// order which shows through translucent areas.
+	std::vector<Object*> added;
+	int shift = 0;
+	for (const auto& cut : cuts)
+	{
+		auto position = cut.index + shift;
+		for (const auto& piece : cut.pieces)
+		{
+			auto* object = new PathObject(
+			    cut.object->getSymbol(), piece, map());
+			layer->addObject(object, position++);
+			added.push_back(object);
+		}
+		shift += int(cut.pieces.size()) - 1;
+	}
+	auto delete_step = std::make_unique<DeleteObjectsUndoStep>(map());
+	delete_step->setPartIndex(part_index);
+	for (auto* object : added)
+		delete_step->addObject(layer->findObjectIndex(object));
+
+	auto undo_step = std::make_unique<CombinedUndoStep>(map());
+	undo_step->push(add_step.release());
+	undo_step->push(delete_step.release());
 	map()->setObjectsDirty();
-	history->push(std::unique_ptr<UndoStep>(undo_step));
+	history->push(std::move(undo_step));
 	updateUndoRedoAvailability();
 }
 
 void SketchTool::updateDrawingBounds(MapWidget* map_widget)
 {
 	const auto width_mm =
-	    stroke_erasing ? 2 * eraser_radius_mm
+	    stroke_erasing ? 2 * eraser_radius
 	                   : SketchLayer::widthMillimeters(stroke_width);
 	const auto border = map_widget->getMapView()->lengthToPixel(
 	    1000 * width_mm);
@@ -495,7 +579,7 @@ void SketchTool::draw(
 	pen.setCapStyle(Qt::RoundCap);
 	pen.setJoinStyle(Qt::RoundJoin);
 	const auto width_mm =
-	    stroke_erasing ? 2 * eraser_radius_mm
+	    stroke_erasing ? 2 * eraser_radius
 	                   : SketchLayer::widthMillimeters(stroke_width);
 	pen.setWidthF(std::max(
 	    qreal(1.25),
@@ -505,6 +589,12 @@ void SketchTool::draw(
 	for (const auto& coord : coords)
 		polygon.append(map_widget->mapToViewport(coord));
 	painter->setPen(pen);
+	if (lasso_filling && !stroke_erasing && polygon.size() >= 3)
+	{
+		painter->setBrush(SketchLayer::lassoFill(stroke_color));
+		painter->drawPolygon(polygon);
+		return;
+	}
 	painter->setBrush(Qt::NoBrush);
 	painter->drawPolyline(polygon);
 }

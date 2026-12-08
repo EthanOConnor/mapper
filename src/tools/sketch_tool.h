@@ -32,7 +32,10 @@ class MapPart;
 class MapWidget;
 class UndoManager;
 
-/** Interactive pen and stroke eraser for the seamless vector sketch layer. */
+/**
+ * Interactive pen, lasso fill and cutting eraser for the seamless vector
+ * sketch layer.
+ */
 class SketchTool final : public MapEditorTool
 {
 	Q_OBJECT
@@ -62,8 +65,9 @@ private:
 	ActionGridBar* makeToolBar();
 	void setColor(const QColor& color);
 	void setWidth(SketchLayer::Width width);
+	void setLassoFilling(bool enabled);
 	void finishStroke(MapWidget* widget);
-	void eraseTouchedStrokes();
+	void eraseUnderEraser();
 	void updateDrawingBounds(MapWidget* widget);
 	void updateUndoRedoAvailability();
 	void undoSketch();
@@ -74,19 +78,26 @@ private:
 	std::function<void()> choose_layer_callback;
 	QPointer<ActionGridBar> widget;
 	QPointer<QAction> width_action;
+	QPointer<QAction> lasso_action;
+	std::vector<std::pair<QColor, QPointer<QAction>>> color_actions;
 	QPointer<QAction> undo_action;
 	QPointer<QAction> redo_action;
 
 	QColor stroke_color = Qt::black;
 	SketchLayer::Width stroke_width = SketchLayer::Width::Medium;
 	bool explicit_erasing = false;
+	bool lasso_filling = false;
 	bool stroke_erasing = false;
 	bool dragging = false;
 	QRectF map_bbox;
 	std::vector<MapCoordF> coords;
 	QPoint last_sample_pos;
 
-	static constexpr qreal eraser_radius_mm = 1.5;
+	/// The eraser radius in map millimeters, fixed when a drag starts.
+	qreal eraser_radius = 1.5;
+
+	/// The eraser radius on screen: it cuts finer when zoomed in.
+	static constexpr qreal eraser_screen_radius_mm = 2.5;
 
 	Q_DISABLE_COPY(SketchTool)
 };

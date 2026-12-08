@@ -50,6 +50,7 @@ private slots:
 	void panDefersTemplateSceneIntegration();
 	void wheelDefersTemplateSceneIntegrationUntilIdle();
 	void sketchToolKeepsPrivateHistory();
+	void sketchToolCutsStrokesAndFillsLassos();
 	void sketchToolAnnotatesReadOnlyMap();
 	
 	void testFindObjects();

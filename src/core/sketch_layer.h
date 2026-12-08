@@ -7,6 +7,7 @@
 #ifndef OPENORIENTEERING_SKETCH_LAYER_H
 #define OPENORIENTEERING_SKETCH_LAYER_H
 
+#include <optional>
 #include <vector>
 
 #include <QColor>
@@ -60,10 +61,19 @@ public:
 	static MapPart* ensure(Map& map);
 	static int partIndex(const Map& map) noexcept;
 
+	/**
+	 * Finds or creates the sketch symbol for a stroke color, width and
+	 * optional area fill (invalid color: no fill).
+	 */
 	static SketchSymbol* findSymbol(
-	    Map& map, const QColor& color, Width width) noexcept;
+	    Map& map, const QColor& color, Width width,
+	    const QColor& fill = {}) noexcept;
 	static SketchSymbol* ensureSymbol(
-	    Map& map, const QColor& color, Width width);
+	    Map& map, const QColor& color, Width width,
+	    const QColor& fill = {});
+
+	/** The translucent fill of a lasso area drawn in the given color. */
+	static QColor lassoFill(const QColor& color);
 
 	/**
 	 * Simplifies a sampled stroke to the requested map-coordinate tolerance
@@ -79,6 +89,20 @@ public:
 	static bool intersectsStroke(
 	    const std::vector<MapCoordF>& eraser,
 	    const PathObject& stroke, qreal tolerance);
+
+	/**
+	 * Cuts everything within radius (millimeters) of a continuous eraser
+	 * path out of a sketch object.
+	 *
+	 * Returns std::nullopt when the eraser does not touch the object.
+	 * Otherwise returns the coordinates of the remaining objects, possibly
+	 * none: one open run per remaining stroke piece, or for a filled area a
+	 * single coordinate vector of closed parts, holes included. The visible
+	 * gap in a stroke is the eraser's width: round caps are accounted for.
+	 */
+	static std::optional<std::vector<MapCoordVector>> erase(
+	    const PathObject& object,
+	    const std::vector<MapCoordF>& eraser, qreal radius);
 };
 
 }  // namespace OpenOrienteering

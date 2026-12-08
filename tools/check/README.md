@@ -32,6 +32,7 @@ check if the test suite modifies tracked files.
 tools/check/deliver.sh windows HEAD     # build on green, unpack on the Windows test machine
 tools/check/deliver.sh macos HEAD       # build on the spare Mac, install on this Mac
 tools/check/deliver.sh android HEAD     # build on the spare Mac, sign here, adb install
+tools/check/deliver.sh ios HEAD         # build on the spare Mac, sign here, install on the iPhone
 tools/check/deliver.sh --no-test macos  # skip the test run afterwards
 ```
 
@@ -55,6 +56,7 @@ platform:
 windows    windows     ssh:me@winbox:2222:/mnt/c/Users/me
 macos      mac-ci      local:~/Applications/Mapper Builds
 android    android-m1  adb:~/Downloads/Mapper Builds
+ios        ios-m1      devicectl:<device-udid>:~/Downloads/Mapper Builds
 ```
 
 `build-host` names a line of `hosts.conf`. Destinations:
@@ -68,6 +70,12 @@ android    android-m1  adb:~/Downloads/Mapper Builds
   on the attached phone, keeping its data. If the installed app was signed by
   another key, the install is refused and nothing is uninstalled. With no
   phone attached, the signed APK is left in `<dir>`.
+- `devicectl:<device>:<dir>`: sign the unsigned iOS app on this Mac with its
+  Apple Development identity (the team is read from the certificate, or set
+  `MAPPER_IOS_TEAM`), keep it in `<dir>`, and install it over the existing app
+  with `xcrun devicectl` (`xcrun devicectl list devices` shows the UDID).
+  Free-team provisioning profiles last seven days; when none is valid, Xcode
+  renews one through a stub project (Xcode must be signed in to the team).
 
 Runs on one build host are serialized by a lock in its directory, so a delivery
 and a check never share a build tree at the same time.
@@ -96,6 +104,8 @@ windows   windows   winbox-wsl                             /mnt/d/oom-check
   host with the Android SDK (the NDK pinned in `ci.yml`) and JDK 21. It can
   share a machine and directory with that machine's own check host.
   `check-all.sh` skips Android hosts unless they are named with `--hosts`.
+- `ios` builds the `ios-release` preset unsigned on a Mac with Xcode, for
+  `deliver.sh`; like `android`, it is skipped unless named with `--hosts`.
 - `windows` builds `ci-windows` natively. It reaches the Windows side through
   the WSL on that machine; `remote-dir` must be on a Windows drive.
 - The commit under test sets its own pins: the Qt version and modules

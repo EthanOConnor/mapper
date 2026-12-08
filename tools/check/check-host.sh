@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs on a build host, fed over SSH by check-all.sh:
 #   check-host.sh init <dir>
-#   check-host.sh run  <dir> <linux|macos|windows|android> <sha> [steps]
+#   check-host.sh run  <dir> <linux|macos|windows|android|ios> <sha> [steps]
 #
 # <steps> is a comma-separated subset of build,package,test (default
 # build,test). "package" runs CPack in the same tree and prints the package
@@ -20,7 +20,9 @@
 # (CMake and Corrosion cache Qt and Rust paths at configure time).
 #
 # android builds the ci-android preset (an APK, no tests) on a Linux or macOS
-# host that has the Android SDK with the pinned NDK and a JDK 21.
+# host that has the Android SDK with the pinned NDK and a JDK 21. ios builds
+# an unsigned device app (ios-release preset, as CI) on a Mac with Xcode and
+# zips it; deliver.sh signs it on the Mac the phone is paired with.
 #
 # Windows builds run natively through WSL interop (check-windows.ps1); <dir>
 # must then be on a Windows drive.
@@ -63,11 +65,19 @@ report_artifact() {
   has_step package || return 0
   local artifact
   artifact=$(ls -1t "$dir/src/$build_dir"/OpenOrienteering-Mapper-*.{zip,dmg,tar.gz} \
-    "$dir/src/$build_dir"/src/android-build/Mapper.apk 2>/dev/null | head -1)
+    "$dir/src/$build_dir"/src/android-build/Mapper.apk "$dir/src/$build_dir"/Mapper-ios-unsigned.zip \
+    2>/dev/null | head -1)
   [[ -n "$artifact" ]] || { echo "check-host: no package found in $build_dir"; return 1; }
   echo "check-host: artifact $artifact"
 }
 pin() { git -C "$relay" show "$sha:$1"; }
+# Rust targets go to the toolchain the commit pins, not rustup's default.
+add_rust_target() {
+  local toolchain
+  toolchain=$(pin rust-toolchain.toml 2>/dev/null | sed -n 's/^channel *= *"\(.*\)"/\1/p')
+  rustup target add ${toolchain:+--toolchain "$toolchain"} "$1" </dev/null >/dev/null 2>&1 \
+    || { echo "check-host: could not add the Rust $1 target${toolchain:+ for $toolchain}"; exit 1; }
+}
 
 # Pins of the commit under test.
 ci_yml=$(pin .github/workflows/ci.yml) || exit 1
@@ -83,11 +93,16 @@ if [[ "$platform" == android ]]; then
   qt_modules=$(awk '/target: android/ {f=1} f && /modules:/ {sub(/^ *modules: */, ""); print; exit}' <<<"$ci_yml")
   qt_arch=android_arm64_v8a
   ndk_version=$(sed -n 's/.*"ndk;\([0-9.]*\)".*/\1/p' <<<"$ci_yml" | head -1)
+elif [[ "$platform" == ios ]]; then
+  qt_version=$(sed -n 's/^ *IOS_QT_VERSION: *"\([^"]*\)".*/\1/p' <<<"$ci_yml" | head -1)
+  qt_modules=$(awk '/target: ios/ {f=1} f && /modules:/ {sub(/^ *modules: */, ""); print; exit}' <<<"$ci_yml")
+  qt_arch=ios
 fi
 [[ -n "$qt_version" && -n "$qt_arch" && -n "$baseline" ]] \
   || { echo "check-host: could not read pins (qt '$qt_version' arch '$qt_arch' baseline '$baseline')"; exit 1; }
 key=$(printf '%s %s %s %s%s' "$qt_version" "$qt_arch" "$baseline" "$rust_pin" "${ndk_version:+ $ndk_version}" | cksum | cut -d' ' -f1)
 preset=ci-$platform
+[[ "$platform" == ios ]] && preset=ios-release
 build_dir=build/$preset-$key
 echo "check-host: Qt $qt_version ($qt_arch), vcpkg $baseline, build $build_dir"
 
@@ -98,19 +113,30 @@ case "$qt_arch" in
   *) qt_subdir=$qt_arch ;;
 esac
 qt_dir="$dir/Qt/$qt_version/$qt_subdir"
-install_qt() {  # <aqt host> <target> <arch> [modules...]
+install_qt() {  # <aqt host> <target> <arch> [aqt options...]
   local host=$1 target=$2 arch=$3; shift 3
   echo "check-host: installing Qt $qt_version $target $arch"
   # The released aqtinstall may not know the newest Qt yet: fall back to its git head.
   local from
   for from in aqtinstall git+https://github.com/miurahr/aqtinstall; do
     uv tool run --quiet --from "$from" aqt install-qt "$host" "$target" "$qt_version" "$arch" \
-      ${1:+-m "$@"} -O "$dir/Qt" </dev/null >/dev/null && return 0
+      "$@" -O "$dir/Qt" </dev/null >/dev/null && return 0
   done
   echo "check-host: Qt installation failed"; exit 1
 }
-case "$platform" in linux) aqt_host=linux ;; macos) aqt_host=mac ;; windows) aqt_host=windows ;; esac
-if [[ "$platform" == android ]]; then
+case "$platform" in linux) aqt_host=linux ;; macos|ios) aqt_host=mac ;; windows) aqt_host=windows ;; esac
+if [[ "$platform" == ios ]]; then
+  # As CI: the desktop Qt of the same version for host tools, and only the
+  # archives the app uses (the full kits do not fit a small disk).
+  host_qt_dir="$dir/Qt/$qt_version/macos"
+  [[ -d "$host_qt_dir" ]] || install_qt mac desktop clang_64 --archives qtbase qtdeclarative qttools
+  if [[ ! -d "$qt_dir" ]]; then
+    # shellcheck disable=SC2086  # modules are words
+    install_qt mac ios ios --archives qtbase qtsvg qttools qttranslations -m $qt_modules
+    find "$qt_dir" -type f -name '*_debug*' -delete
+    find "$qt_dir/lib/cmake" -type f -name '*Targets-debug.cmake' -delete
+  fi
+elif [[ "$platform" == android ]]; then
   # Qt for Android needs the desktop Qt of the same version for its host tools.
   case "$(uname -s)" in
     Darwin) aqt_host=mac host_arch=clang_64 host_subdir=macos ;;
@@ -119,10 +145,10 @@ if [[ "$platform" == android ]]; then
   host_qt_dir="$dir/Qt/$qt_version/$host_subdir"
   [[ -d "$host_qt_dir" ]] || install_qt "$aqt_host" desktop "$host_arch"
   # shellcheck disable=SC2086  # modules are words
-  [[ -d "$qt_dir" ]] || install_qt all_os android "$qt_arch" $qt_modules
+  [[ -d "$qt_dir" ]] || install_qt all_os android "$qt_arch" -m $qt_modules
 else
   # shellcheck disable=SC2086  # modules are words
-  [[ -d "$qt_dir" ]] || install_qt "$aqt_host" desktop "$qt_arch" $qt_modules
+  [[ -d "$qt_dir" ]] || install_qt "$aqt_host" desktop "$qt_arch" -m $qt_modules
 fi
 
 # Keep the three most recently used build trees of this preset.
@@ -173,9 +199,11 @@ if [[ "$platform" == android ]]; then
   fi
   [[ -n "${JAVA_HOME:-}" ]] || { echo "check-host: no JDK 21 (brew install openjdk@21)"; exit 1; }
   export QT_ROOT_DIR=$qt_dir QT_HOST_PATH=$host_qt_dir
-  rustup target add aarch64-linux-android </dev/null >/dev/null 2>&1 \
-    || { echo "check-host: could not add the Rust aarch64-linux-android target"; exit 1; }
+  add_rust_target aarch64-linux-android
   # Corrosion sets the Rust target's compiler, archiver and linker itself.
+elif [[ "$platform" == ios ]]; then
+  export QT_ROOT_DIR=$qt_dir QT_HOST_PATH=$host_qt_dir
+  add_rust_target aarch64-apple-ios
 fi
 if [[ -n "$cmake_version" && "$(cmake --version 2>/dev/null | head -1)" != "cmake version $cmake_version" ]]; then
   echo "check-host: installing CMake $cmake_version"
@@ -202,7 +230,7 @@ git fetch --quiet origin "refs/check/$sha" || exit 1
 cutoff=$(( $(date +%s) - 7 * 86400 ))
 git -C "$relay" for-each-ref --format='%(committerdate:unix) %(refname)' refs/check/ \
   | while read -r stamp ref; do
-      (( stamp < cutoff )) && git -C "$relay" update-ref -d "$ref"
+      if (( stamp < cutoff )); then git -C "$relay" update-ref -d "$ref"; fi
     done
 # This clone exists only for checks: any edit to a tracked file was made by a
 # build or test (symbol_set_t rewrites translations/*.ts), so let checkout
@@ -231,8 +259,28 @@ if [[ "$platform" == macos && "$(ioreg -l -w0 2>/dev/null)" == *'"CGSSessionScre
 fi
 # vcpkg's binary cache keeps every built package: drop its build scratch, which
 # otherwise grows by gigabytes per triplet on hosts short of disk.
-nice -n 10 cmake --preset "$preset" -B "$build_dir" \
-  -DVCPKG_INSTALL_OPTIONS="--clean-buildtrees-after-build;--clean-packages-after-build" || exit 1
+if [[ "$platform" != ios ]]; then
+  nice -n 10 cmake --preset "$preset" -B "$build_dir" \
+    -DVCPKG_INSTALL_OPTIONS="--clean-buildtrees-after-build;--clean-packages-after-build" || exit 1
+fi
+if [[ "$platform" == ios ]]; then
+  # Configure as CI's unsigned archive, but build incrementally (an archive
+  # rebuilds everything) and zip the app; signing happens where the phone is.
+  nice -n 10 cmake --preset ios-release -B "$build_dir" \
+    -DVCPKG_INSTALL_OPTIONS="--clean-buildtrees-after-build;--clean-packages-after-build" \
+    -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED=NO || exit 1
+  nice -n 10 xcodebuild -quiet -project "$build_dir/Mapper.xcodeproj" -scheme Mapper -configuration Release \
+    -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build </dev/null || exit 1
+  app=$(ls -d "$build_dir"/src/Release-iphoneos/Mapper.app 2>/dev/null | head -1)
+  [[ -n "$app" ]] || { echo "check-host: no Mapper.app in $build_dir/src/Release-iphoneos"; exit 1; }
+  if has_step package; then
+    rm -f "$build_dir/Mapper-ios-unsigned.zip"
+    ditto -c -k --keepParent "$app" "$build_dir/Mapper-ios-unsigned.zip" || exit 1
+    report_artifact || exit 1
+  fi
+  has_step test && echo "check-host: no tests on ios"
+  exit 0
+fi
 if [[ "$platform" == android ]]; then
   # The APK is the package; the Android build has no tests (BUILD_TESTING=OFF).
   nice -n 10 cmake --build "$build_dir" --target apk || exit 1
