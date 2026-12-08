@@ -696,6 +696,66 @@ void GeoreferencingTest::testDynamicCrsRequiresEpoch()
 
 
 
+void GeoreferencingTest::testGridCompensationFactors_data()
+{
+	QTest::addColumn<QString>("spec");
+	QTest::addColumn<double>("latitude");
+	QTest::addColumn<double>("longitude");
+	
+	QTest::newRow("UTM 32N") << QStringLiteral("+proj=utm +zone=32 +datum=WGS84 +units=m +no_defs") << 50.0 << 7.0;
+	QTest::newRow("UTM 56S") << QStringLiteral("+proj=utm +zone=56 +south +datum=WGS84 +units=m +no_defs") << -33.857 << 151.215;
+	QTest::newRow("EPSG:6596") << QStringLiteral("+init=epsg:6596") << 47.6 << -122.3;
+	QTest::newRow("EPSG:2285 (US feet)") << QStringLiteral("+init=epsg:2285") << 47.6 << -122.3;
+}
+
+void GeoreferencingTest::testGridCompensationFactors()
+{
+	QFETCH(QString, spec);
+	QFETCH(double, latitude);
+	QFETCH(double, longitude);
+	
+	Georeferencing georef;
+	QVERIFY(georef.setProjectedCRS(QStringLiteral("PROJ.4"), spec));
+	georef.setGeographicRefPoint({latitude, longitude});
+	QCOMPARE(georef.getState(), Georeferencing::Geospatial);
+	
+	// The finite differences method which proj_factors replaced: 1 km
+	// baselines on the ellipsoid, through Mapper's full transformation.
+	auto const local = ProjTransform(QStringLiteral("+proj=sterea +lat_0=%1 +lon_0=%2 +ellps=WGS84 +units=m")
+	                                 .arg(latitude, 0, 'f').arg(longitude, 0, 'f'));
+	QVERIFY(local.isValid());
+	auto const delta = 1000.0;
+	auto const projected = [&](double x, double y) {
+		bool ok_local = false;
+		bool ok = false;
+		auto const lat_lon = local.inverse({x, y}, &ok_local);
+		auto const result = georef.toProjectedCoords(lat_lon, &ok);
+		return (ok_local && ok) ? result : QPointF{qQNaN(), qQNaN()};
+	};
+	auto const east = projected(delta/2, 0);
+	auto const west = projected(-delta/2, 0);
+	auto const north = projected(0, delta/2);
+	auto const south = projected(0, -delta/2);
+	auto const d_northing_dy = (north.y() - south.y()) / delta;
+	auto const d_easting_dy = (north.x() - south.x()) / delta;
+	auto const d_northing_dx = (east.y() - west.y()) / delta;
+	auto const d_easting_dx = (east.x() - west.x()) / delta;
+	auto const numeric_convergence = qRadiansToDegrees(std::atan2(d_northing_dx - d_easting_dy, d_easting_dx + d_northing_dy));
+	auto const numeric_scale = std::sqrt(d_easting_dx*d_northing_dy - d_northing_dx*d_easting_dy);
+	QVERIFY(std::isfinite(numeric_convergence));
+	QVERIFY(std::isfinite(numeric_scale));
+	
+	// Away from the central meridian, so the sign of the convergence matters.
+	QVERIFY(std::abs(numeric_convergence) > 0.1);
+	QVERIFY2(std::abs(georef.getConvergence() - numeric_convergence) < 1e-5,
+	         qPrintable(QString::number(georef.getConvergence() - numeric_convergence, 'g', 3)));
+	// Relative: the scale is in CRS units per metre (3.28 for US feet).
+	QVERIFY2(std::abs(georef.getGridScaleFactor() / numeric_scale - 1) < 1e-6,
+	         qPrintable(QString::number(georef.getGridScaleFactor() / numeric_scale - 1, 'g', 3)));
+}
+
+
+
 void GeoreferencingTest::testUTMZoneCalculation_data()
 {
 	// https://en.wikipedia.org/wiki/Universal_Transverse_Mercator_coordinate_system

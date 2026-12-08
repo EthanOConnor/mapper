@@ -116,6 +116,15 @@ struct ProjTransform
 	 */
 	ProjOperationInfo probeOperation(const LatLon& lat_lon) const;
 	
+	/**
+	 * For a projected CRS object, determines the meridian convergence (in
+	 * degrees) and the grid scale factor (CRS units per metre on the
+	 * ellipsoid) of the map projection at lat_lon, using proj_factors.
+	 * 
+	 * Returns false for other kinds of objects and on errors.
+	 */
+	bool projectionFactors(const LatLon& lat_lon, double& convergence, double& grid_scale_factor) const;
+	
 	QString errorText() const;
 	
 private:
@@ -494,6 +503,14 @@ public:
 	 * @return zero for a local georeferencing, or a calculated approximation
 	 */
 	double getConvergence() const;
+	
+	/**
+	 * Returns the grid scale factor at the reference point, in projected
+	 * CRS units per metre on the ellipsoid (unrounded).
+	 * 
+	 * @return 1.0 for a local georeferencing
+	 */
+	double getGridScaleFactor() const { return grid_scale_factor; }
 	
 	
 	/**

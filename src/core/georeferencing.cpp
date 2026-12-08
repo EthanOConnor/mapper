@@ -538,6 +538,55 @@ ProjOperationInfo ProjTransform::probeOperation(const LatLon& lat_lon) const
 	return info;
 }
 
+bool ProjTransform::projectionFactors(const LatLon& lat_lon, double& convergence, double& grid_scale_factor) const
+{
+	if (!pj)
+		return false;
+	
+	auto* ctx = context.get();
+	auto projected = ProjTransform{};
+	auto* candidate = pj;
+	if (proj_get_type(candidate) == PJ_TYPE_BOUND_CRS)
+	{
+		// proj_factors rejects a BoundCRS (e.g. from +towgs84).
+		projected = ProjTransform{proj_get_source_crs(ctx, candidate), context};
+		candidate = projected.pj;
+	}
+	if (!candidate || proj_get_type(candidate) != PJ_TYPE_PROJECTED_CRS)
+		return false;
+	
+	// proj_factors reports the scale in metres; Mapper's grid scale factor
+	// is in CRS units (e.g. US survey feet) per metre.
+	double unit_conv_factor = 0;
+	{
+		auto const cs = ProjTransform{proj_crs_get_coordinate_system(ctx, candidate), context};
+		if (!cs.isValid()
+		    || !proj_cs_get_axis_info(ctx, cs.pj, 0, nullptr, nullptr, nullptr,
+		                              &unit_conv_factor, nullptr, nullptr, nullptr)
+		    || !(unit_conv_factor > 0))
+		{
+			return false;
+		}
+	}
+	
+	// Since PROJ 9.6, proj_factors modifies the (projected CRS) object, so
+	// this must not be called concurrently on the same object.
+	proj_errno_reset(candidate);
+	auto const factors = proj_factors(candidate, proj_coord(qDegreesToRadians(lat_lon.longitude()),
+	                                                        qDegreesToRadians(lat_lon.latitude()), 0, 0));
+	if (proj_errno(candidate) != 0
+	    || !std::isfinite(factors.meridian_convergence)
+	    || !(factors.areal_scale > 0) || !std::isfinite(factors.areal_scale))
+	{
+		proj_errno_reset(candidate);
+		return false;
+	}
+	
+	convergence = qRadiansToDegrees(factors.meridian_convergence);
+	grid_scale_factor = std::sqrt(factors.areal_scale) / unit_conv_factor;
+	return true;
+}
+
 QString ProjTransform::errorText() const
 {
 	auto err_no = proj_errno(pj);
@@ -1067,6 +1116,20 @@ void Georeferencing::updateGridCompensation()
 	if (getState() != Geospatial)
 		return;
 
+	// The analytical (or PROJ-internal numeric) factors of the map projection.
+	{
+		double factor_convergence = 0;
+		double factor_scale = 0;
+		auto const crs = ProjTransform::crs(projected_crs_spec);
+		if (crs.projectionFactors(geographic_ref_point, factor_convergence, factor_scale))
+		{
+			convergence = factor_convergence;
+			grid_scale_factor = factor_scale;
+			return;
+		}
+	}
+
+	// Fallback for geographic CRSs and errors: finite differences.
 	const double delta = 1000.0; // meters
 
 	QString local_crs_spec = QString::fromLatin1("+proj=sterea +lat_0=%1 +lon_0=%2 +ellps=WGS84 +units=m")

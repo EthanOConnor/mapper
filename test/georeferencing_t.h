@@ -105,6 +105,13 @@ private slots:
 	void testDynamicCrsRequiresEpoch();
 
 	/**
+	 * Tests the grid compensation (proj_factors) against finite differences.
+	 */
+	void testGridCompensationFactors();
+
+	void testGridCompensationFactors_data();
+
+	/**
 	 * Tests the determination of the UTM zone from the given latitude and longitude.
 	 */
 	void testUTMZoneCalculation();
