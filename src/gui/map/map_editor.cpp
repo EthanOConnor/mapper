@@ -208,6 +208,7 @@
 #include <QEventLoop>
 #include <QProgressDialog>
 
+#include "gdal/gdal_manager.h"
 #include "gdal/gdal_template.h"
 #include "gdal/mapper_vsi.h"
 #include "gdal/ogr_template.h"
@@ -445,6 +446,9 @@ void keepMobilePageInsideSafeArea(MainWindow* window, QWidget* page,
  */
 std::optional<QString> prefetchRemoteFile(QWidget* parent, const QString& path, const QUrl& url)
 {
+	// Binds /vsimapper/ to the application's TileNetworkManager, on this
+	// (the application) thread, before the pool thread uses it.
+	GdalManager();
 	auto cancel = std::make_shared<std::atomic_bool>(false);
 	QProgressDialog progress(
 		MapEditorController::tr("Reading %1 from %2…").arg(url.fileName(), url.host()),
