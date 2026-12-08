@@ -110,8 +110,20 @@ check_remote() {
   fi
   local url="ssh://$target/$remote_dir/relay.git"
   [[ "$remote_dir" == /* ]] && url="ssh://$target$remote_dir/relay.git"
-  git -C "$here" push --quiet --force "$url" "$sha:refs/check/$sha" || return 1
+  push_commit "$url" || return 1
   ssh "ssh://$target" "bash -s -- run '$remote_dir' '$platform' '$sha'" < "$here/check-host.sh"
+}
+
+# Hosts can share a relay (mac-ci and android-m1 on one Mac): when another
+# run is pushing the same commit, its ref already being there counts.
+push_commit() {
+  local url=$1 attempt
+  for attempt in 1 2 3; do
+    git -C "$here" push --quiet --force "$url" "$sha:refs/check/$sha" 2>/dev/null && return 0
+    git -C "$here" ls-remote "$url" "refs/check/$sha" | grep -q "^$sha" && return 0
+    sleep 2
+  done
+  git -C "$here" push --quiet --force "$url" "$sha:refs/check/$sha"
 }
 
 post_status() {
