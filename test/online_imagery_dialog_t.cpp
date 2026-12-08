@@ -520,6 +520,7 @@ void OnlineImageryDialogTest::selectsVectorLayersAsRemoteFiles()
 	auto* manual = dialog.findChild<QLineEdit*>(
 		QStringLiteral("manual_imagery_url"));
 	QVERIFY(manual);
+	dialog.showManualPage();
 	manual->setFocus();
 	QTest::keyClicks(
 		manual,
