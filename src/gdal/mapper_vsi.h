@@ -59,6 +59,11 @@ class TileNetworkManager;
  * file therefore never mixes with old blocks. Offline, a file opens from
  * the last validator recorded for its URL.
  *
+ * Range requests after the opening read carry If-Range with the opened
+ * (strong) ETag. When the server answers 200 or a different ETag, the file
+ * was replaced: its memory blocks are dropped, reads of the open handle fail,
+ * and the next open of the URL starts afresh and picks up the new file.
+ *
  * stat() never touches the network.
  *
  * Reads block the calling thread, which may be the application thread.

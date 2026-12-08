@@ -545,6 +545,83 @@ private slots:
 		MapperVsi::install(*network);
 	}
 
+	void detectsReplacedFileWithIfRange()
+	{
+		QTemporaryDir cache_directory;
+		TileNetworkManager cached(networkConfig(cache_directory));
+		MapperVsi::install(cached);
+		MapperVsi::discardMemoryState();
+		// The stable, tokenless route of Amendment 1: same URL, new ETag on
+		// rebuild.
+		auto const server_path = QStringLiteral("/api/v2/templates/12/cog.tif");
+		server->setFile(server_path, cog, "\"v1\"");
+		auto const path = remotePath(server_path);
+		auto const first_window = QRect(300, 900, 200, 100);
+		auto const second_window = QRect(1200, 100, 200, 100);
+		auto reference = [&](const char* name, QRect window) {
+			auto* dataset = GDALOpen(referencePath(name).constData(), GA_ReadOnly);
+			auto const data = readWindow(dataset, window, window.size());
+			GDALClose(dataset);
+			return data;
+		};
+
+		server->clearLog();
+		auto* remote = openRemote(path);
+		QVERIFY(remote);
+		QCOMPARE(readWindow(remote, first_window, first_window.size()),
+		         reference("one.tif", first_window));
+		auto requests = server->requests();
+		QVERIFY(requests.size() >= 2);
+		// The opening read is unconditional; every later range GET carries
+		// the opened tag.
+		QVERIFY(requests.front().if_range.isEmpty());
+		for (int index = 1; index < requests.size(); ++index)
+			QCOMPARE(requests.at(index).if_range, QByteArray("\"v1\""));
+		// Raw bytes beyond the header, now in the block cache.
+		auto* raw = VSIFOpenL(path.toUtf8().constData(), "rb");
+		QVERIFY(raw);
+		QByteArray bytes(1000, Qt::Uninitialized);
+		QCOMPARE(VSIFSeekL(raw, 1 << 20, SEEK_SET), 0);
+		QCOMPARE(VSIFReadL(bytes.data(), 1, 1000, raw), size_t(1000));
+		QCOMPARE(bytes, cog.mid(1 << 20, 1000));
+
+		// Rebuilt on the server: the next uncached read fails cleanly, and
+		// so does a read of blocks which were cached for the old file.
+		server->setFile(server_path, cog2, "\"v2\"");
+		CPLPushErrorHandler(CPLQuietErrorHandler);
+		CPLErr error = CE_None;
+		QVERIFY(readWindow(remote, second_window, second_window.size(), &error).isEmpty());
+		QVERIFY(error >= CE_Failure);
+		QCOMPARE(VSIFSeekL(raw, 1 << 20, SEEK_SET), 0);
+		QCOMPARE(VSIFReadL(bytes.data(), 1, 1000, raw), size_t(0));
+		CPLPopErrorHandler();
+		VSIFCloseL(raw);
+		GDALClose(remote);
+
+		// Reopening picks up the new file.
+		server->clearLog();
+		remote = openRemote(path);
+		QVERIFY2(remote, qPrintable(MapperVsi::lastOpenError()));
+		QVERIFY(server->requests().front().if_range.isEmpty());
+		auto const expected2 = reference("two.tif", second_window);
+		QCOMPARE(readWindow(remote, second_window, second_window.size()), expected2);
+		GDALClose(remote);
+
+		// Offline, the file opens as last seen (v2), from the disk cache.
+		cached.setOfflineMode(true);
+		MapperVsi::discardMemoryState();
+		server->clearLog();
+		remote = openRemote(path);
+		QVERIFY2(remote, qPrintable(MapperVsi::lastOpenError()));
+		QCOMPARE(readWindow(remote, second_window, second_window.size()), expected2);
+		GDALClose(remote);
+		QVERIFY(server->requests().isEmpty());
+
+		cached.setOfflineMode(false);
+		MapperVsi::discardMemoryState();
+		MapperVsi::install(*network);
+	}
+
 	void gdalOwnNetworkAccessIsDisabled()
 	{
 		server->setFile(QStringLiteral("/plain.tif"), cog);

@@ -183,6 +183,19 @@ QByteArray rangeBody(const TileNetworkResult& result, qint64 first, qint64 last,
 }
 
 
+/**
+ * The ETag to send as If-Range, or empty. Weak tags cannot be used
+ * (RFC 9110, 13.1.5).
+ */
+QByteArray ifRangeTag(const QByteArray& etag)
+{
+	auto const tag = etag.trimmed();
+	if (tag.size() < 2 || !tag.startsWith('"') || !tag.endsWith('"'))
+		return {};
+	return tag;
+}
+
+
 struct FileState
 {
 	QUrl url;
@@ -191,7 +204,11 @@ struct FileState
 	// Guarded by Filesystem::mutex
 	bool ready = false;
 	bool initializing = false;
+	/** The server has another file now (If-Range failed). Reads fail. */
+	bool changed = false;
 	QByteArray key_base;
+	/** The strong ETag the file was opened with, sent as If-Range. */
+	QByteArray etag;
 	qint64 size = -1;
 	QByteArray header;
 };
@@ -203,12 +220,14 @@ struct FileView
 	QByteArray key_base;
 	qint64 size = 0;
 	QByteArray header;
+	QByteArray etag;
 };
 
 struct Fetch
 {
 	std::shared_ptr<FileState> file;
 	QByteArray key_base;
+	QByteArray etag;
 	qint64 size = 0;
 	qint64 first_block = 0;
 	qint64 last_block = -1;
@@ -356,7 +375,9 @@ public:
 		auto const key = url.toString(QUrl::FullyEncoded);
 		QMutexLocker lock(&mutex);
 		auto& entry = files[key];
-		if (!entry)
+		// A file found changed on the server is opened afresh: the new
+		// header, ETag and blocks.
+		if (!entry || (entry->changed && !entry->initializing))
 		{
 			entry = std::make_shared<FileState>();
 			entry->url = url;
@@ -388,11 +409,11 @@ public:
 				return std::nullopt;
 			}
 			if (file->ready)
-				return FileView { file, file->key_base, file->size, file->header };
+				return FileView { file, file->key_base, file->size, file->header, file->etag };
 			file->initializing = true;
 		}
 
-		FileView view { file, {}, 0, {} };
+		FileView view { file, {}, 0, {}, {} };
 		auto const ok = loadHeader(*file, deadline, view, error);
 		QMutexLocker lock(&mutex);
 		file->initializing = false;
@@ -402,6 +423,7 @@ public:
 			file->key_base = view.key_base;
 			file->size = view.size;
 			file->header = view.header;
+			file->etag = view.etag;
 		}
 		changed.wakeAll();
 		if (!ok)
@@ -501,6 +523,7 @@ public:
 		view.key_base = hexSha256(file.url_hash + '\n' + validator);
 		view.size = total;
 		view.header = result.body.left(std::min(total, header_bytes));
+		view.etag = ifRangeTag(result.etag);
 
 		QVector<QUrl> keys;
 		QVector<QByteArray> blobs;
@@ -519,6 +542,7 @@ public:
 		QJsonObject meta {
 			{ QStringLiteral("size"), double(total) },
 			{ QStringLiteral("key"), QString::fromLatin1(view.key_base) },
+			{ QStringLiteral("etag"), QString::fromLatin1(view.etag) },
 		};
 		keys.push_back(metaKey(file.url_hash));
 		blobs.push_back(QJsonDocument(meta).toJson(QJsonDocument::Compact));
@@ -564,6 +588,8 @@ public:
 		view.key_base = key_base;
 		view.size = size;
 		view.header = header;
+		// Reads after going back online must still be of this version.
+		view.etag = ifRangeTag(meta.value(QStringLiteral("etag")).toString().toLatin1());
 		QMutexLocker lock(&mutex);
 		for (qint64 block = 0; block < blobs->size(); ++block)
 			rememberLocked(key_base, block, blobs->at(block));
@@ -574,9 +600,11 @@ public:
 	// ### Blocking primitives ###
 
 	TileNetworkRequest rangeRequest(const FileState& file, qint64 first, qint64 last,
-	                                TileRequestPriority priority) const
+	                                TileRequestPriority priority,
+	                                const QByteArray& if_range = {}) const
 	{
 		TileNetworkRequest request;
+		request.if_range = if_range;
 		request.url = file.url;
 		request.client_id = file.client_id;
 		request.payload_kind = NetworkPayloadKind::ByteRange;
@@ -663,6 +691,30 @@ public:
 		}
 	}
 
+	/**
+	 * The server has another file than the one opened: forget the open
+	 * file's memory blocks and fail its reads; the next open of the URL
+	 * starts afresh. Disk blocks stay under the old (URL, ETag) key, where
+	 * they cannot mix with the new file, so an offline open still finds
+	 * the version last opened.
+	 */
+	void fileChangedLocked(const FetchPtr& fetch)
+	{
+		fetch->file->changed = true;
+		auto const prefix = fetch->key_base + '/';
+		for (auto const& key : memory.keys())
+		{
+			if (key.startsWith(prefix))
+				memory.remove(key);
+		}
+		completeLocked(fetch, false, changedMessage());
+	}
+
+	static QString changedMessage()
+	{
+		return tr("The remote file changed on the server. Open it again to load the new version.");
+	}
+
 	void completeLocked(const FetchPtr& fetch, bool ok, const QString& error = {})
 	{
 		if (fetch->done)
@@ -713,6 +765,7 @@ public:
 			auto fetch = std::make_shared<Fetch>();
 			fetch->file = view.file;
 			fetch->key_base = view.key_base;
+			fetch->etag = view.etag;
 			fetch->size = view.size;
 			fetch->first_block = missing[index];
 			fetch->last_block = missing[index];
@@ -799,7 +852,7 @@ public:
 			auto const first = first_block * block_size;
 			auto const last = std::min((last_block + 1) * block_size, fetch->size) - 1;
 			auto const request = rangeRequest(
-				*fetch->file, first, last, TileRequestPriority::Visible);
+				*fetch->file, first, last, TileRequestPriority::Visible, fetch->etag);
 			Token token = 0;
 			auto const submitted = withNetwork([&](TileNetworkManager& n) {
 				token = n.submitDirect(
@@ -834,6 +887,17 @@ public:
 		QVector<QByteArray> blobs;
 		{
 			QMutexLocker lock(&mutex);
+			auto const replaced = !fetch->etag.isEmpty()
+				&& ((result.outcome != Outcome::Success && result.http_status == 200)
+				    || (result.outcome == Outcome::Success
+				        && (result.http_status == 200
+				            || (!result.etag.trimmed().isEmpty()
+				                && result.etag.trimmed() != fetch->etag))));
+			if (replaced)
+			{
+				fileChangedLocked(fetch);
+				return;
+			}
 			if (result.outcome != Outcome::Success)
 			{
 				completeLocked(fetch, false, describe(result));
@@ -896,6 +960,14 @@ public:
 		QHash<qint64, QByteArray> have;
 		if (!blocks.empty())
 		{
+			{
+				QMutexLocker lock(&mutex);
+				if (view.file->changed)
+				{
+					*error = changedMessage();
+					return false;
+				}
+			}
 			auto const deadline = defaultDeadline();
 			QVector<FetchPtr> waits;
 			QVector<FetchPtr> to_start;
