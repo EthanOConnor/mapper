@@ -9,6 +9,7 @@
  *    (at your option) any later version.
  */
 
+#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <thread>
@@ -611,14 +612,31 @@ private slots:
 		VSIFCloseL(raw);
 		GDALClose(remote);
 
-		// Reopening picks up the new file.
+		// Reopening picks up the new file: the opening read is unconditional
+		// (a stale tag must never block opening the current file), and reads
+		// of the new file carry its tag. Range GETs of the old handle which
+		// were abandoned while already on the wire may still be logged here,
+		// with the old tag, so pick the requests out by range and tag.
 		server->clearLog();
 		remote = openRemote(path);
 		QVERIFY2(remote, qPrintable(MapperVsi::lastOpenError()));
-		QVERIFY(server->requests().front().if_range.isEmpty());
 		auto const expected2 = reference("two.tif", second_window);
 		QCOMPARE(readWindow(remote, second_window, second_window.size()), expected2);
 		GDALClose(remote);
+		requests = server->requests();
+		auto const opening = std::find_if(requests.cbegin(), requests.cend(), [](auto const& r) {
+			return r.range == QByteArray("bytes=0-262143");
+		});
+		QVERIFY(opening != requests.cend());
+		QVERIFY(opening->if_range.isEmpty());
+		QVERIFY(std::any_of(requests.cbegin(), requests.cend(), [](auto const& r) {
+			return r.if_range == QByteArray("\"v2\"");
+		}));
+		QVERIFY(std::all_of(requests.cbegin(), requests.cend(), [](auto const& r) {
+			return r.range == QByteArray("bytes=0-262143")
+			       || r.if_range == QByteArray("\"v1\"")
+			       || r.if_range == QByteArray("\"v2\"");
+		}));
 
 		// Offline, the file opens as last seen (v2), from the disk cache.
 		cached.setOfflineMode(true);
@@ -763,6 +781,7 @@ private slots:
 		auto const path = remotePath(server_path);
 		Map map;
 		setUpVectorHostMap(map, { 556000.0, 5246000.0 });
+		server->clearLog();
 
 		// The add flow: prefetch on a worker thread, then load on this one
 		// without further requests.
@@ -789,6 +808,10 @@ private slots:
 			QVERIFY(online_colors.contains(250));
 			QCOMPARE(server->requests().size(), prefetch_requests);
 		}
+		// Less than half of the file was ever downloaded, so the disk cache
+		// cannot hold every feature.
+		QVERIFY2(server->bodyBytesServed() < fgb.size() / 2,
+		         qPrintable(QString::number(server->bodyBytesServed())));
 
 		// Reopened offline, from the TileNetworkManager disk cache alone.
 		cached.setOfflineMode(true);
@@ -803,14 +826,26 @@ private slots:
 		}
 		QVERIFY(server->requests().isEmpty());
 
-		// Offline, a map elsewhere needs features which were never fetched:
-		// the load fails instead of showing a partial layer.
-		Map elsewhere;
-		setUpVectorHostMap(elsewhere, { 550500.0, 5248500.0 });
+		// Offline, a map covering the whole layer needs features which were
+		// never fetched: the load fails instead of showing a partial layer.
+		// (A map merely elsewhere may find its features in readahead blocks
+		// of the online reads, depending on the file's Hilbert order.)
+		Map whole;
+		auto const grid_extent = fgb_grid * fgb_cell;
+		setUpVectorHostMap(whole, { fgb_origin_x + 100.0, fgb_origin_y + 100.0 });
+		auto* far_point = new PointObject(Map::getUndefinedPoint());
+		far_point->setPosition(whole.getGeoreferencing().toMapCoords(
+			QPointF(fgb_origin_x + grid_extent - 100.0, fgb_origin_y + grid_extent - 100.0)));
+		whole.addObject(far_point);
+		QVERIFY(OgrTemplate::remoteSpatialFilter(whole).contains(
+			QRectF(fgb_origin_x, fgb_origin_y, grid_extent, grid_extent)));
 		{
-			OgrTemplate remote(path, &elsewhere);
+			OgrTemplate remote(path, &whole);
 			remote.setTemplateState(Template::Configuring);
 			QVERIFY(!remote.setupAndLoad(nullptr, nullptr));
+			// Failed for the missing data, not for some unrelated reason.
+			QVERIFY2(remote.errorString().contains(QLatin1String("remote"), Qt::CaseInsensitive),
+			         qPrintable(remote.errorString()));
 		}
 		QVERIFY(server->requests().isEmpty());
 
