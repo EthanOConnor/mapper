@@ -51,6 +51,7 @@
 #include "fileformats/file_format_registry.h"
 #include "fileformats/file_import_export.h"
 #include "gdal/gdal_manager.h"
+#include "gdal/ogr_file_format_p.h"
 
 namespace OpenOrienteering {
 
@@ -450,6 +451,104 @@ private slots:
 		// The exported projected coordinates are Georeferencing's own.
 		QVERIFY2(std::abs(x - expected.x()) < 1e-6, qPrintable(QString::number(x - expected.x())));
 		QVERIFY2(std::abs(y - expected.y()) < 1e-6, qPrintable(QString::number(y - expected.y())));
+	}
+
+	void wgs84ExportAndImportAgreeWithGeoreferencing_data()
+	{
+		QTest::addColumn<QString>("spec");
+		QTest::addColumn<bool>("itrf_frame");
+		QTest::addColumn<double>("latitude");
+		QTest::addColumn<double>("longitude");
+
+		QTest::newRow("UTM 32N") << QStringLiteral("+proj=utm +zone=32 +datum=WGS84 +no_defs") << false << 50.0 << 9.0;
+		QTest::newRow("EPSG:6596") << QStringLiteral("+init=epsg:6596") << false << 47.6 << -122.3;
+		QTest::newRow("EPSG:6596, ITRF2014") << QStringLiteral("+init=epsg:6596") << true << 47.6 << -122.3;
+	}
+
+	void wgs84ExportAndImportAgreeWithGeoreferencing()
+	{
+		if (!GDALGetDriverByName("GPX"))
+			QSKIP("GDAL GPX driver not available");
+		QFETCH(QString, spec);
+		QFETCH(bool, itrf_frame);
+		QFETCH(double, latitude);
+		QFETCH(double, longitude);
+
+		QTemporaryDir dir;
+		QVERIFY(dir.isValid());
+		auto const path = QDir(dir.path()).filePath(QStringLiteral("agree.gpx"));
+
+		Georeferencing georef;
+		georef.setScaleDenominator(10000);
+		QVERIFY(georef.setProjectedCRS(QStringLiteral("PROJ.4"), spec));
+		if (itrf_frame)
+			georef.setGeographicFrame(Georeferencing::itrf2014_frame_id, 2026.9);
+		georef.setGeographicRefPoint({latitude, longitude});
+		QCOMPARE(georef.getState(), Georeferencing::Geospatial);
+
+		auto const position = MapCoord(123.456, -78.9);
+		bool ok = false;
+		auto const expected = georef.toGeographicCoords(MapCoordF(position), &ok);
+		QVERIFY(ok);
+
+		{
+			Map map;
+			map.setGeoreferencing(georef);
+			auto* point = new PointObject(addPointSymbol(map, QStringLiteral("Point")));
+			point->setPosition(position);
+			map.getPart(0)->addObject(point);
+
+			auto const* format = FileFormats.findFormat("OGR-export-GPX");
+			QVERIFY(format);
+			auto exporter = format->makeExporter(path, &map, nullptr);
+			QVERIFY(bool(exporter));
+			QVERIFY(exporter->doExport());
+		}
+
+		// Export: GPX lon/lat are Georeferencing's own geographic coordinates.
+		{
+			auto* dataset = GDALOpenEx(path.toUtf8().constData(), GDAL_OF_VECTOR, nullptr, nullptr, nullptr);
+			QVERIFY(dataset);
+			double lon = qQNaN();
+			double lat = qQNaN();
+			if (auto* layer = GDALDatasetGetLayerByName(dataset, "waypoints"))
+			{
+				OGR_L_ResetReading(layer);
+				if (auto* feature = OGR_L_GetNextFeature(layer))
+				{
+					if (auto* geometry = OGR_F_GetGeometryRef(feature))
+					{
+						lon = OGR_G_GetX(geometry, 0);
+						lat = OGR_G_GetY(geometry, 0);
+					}
+					OGR_F_Destroy(feature);
+				}
+			}
+			GDALClose(dataset);
+			QVERIFY2(std::abs(lon - expected.longitude()) < 1e-9, qPrintable(QString::number(lon - expected.longitude(), 'g', 3)));
+			QVERIFY2(std::abs(lat - expected.latitude()) < 1e-9, qPrintable(QString::number(lat - expected.latitude(), 'g', 3)));
+		}
+
+		// Import into a map with the same georeferencing: the point returns to
+		// its position (within GPX text precision and 1 um map resolution).
+		{
+			Map map;
+			map.setGeoreferencing(georef);
+			OgrFileImport importer(path, &map, nullptr);
+			importer.setGeoreferencingImportEnabled(false);
+			importer.setOption(QStringLiteral("Clip layers"), false);
+			QVERIFY(importer.doImport());
+			const PointObject* imported = nullptr;
+			auto const* part = map.getCurrentPart();
+			for (int i = 0; i < part->getNumObjects(); ++i)
+			{
+				if (part->getObject(i)->getType() == Object::Point)
+					imported = part->getObject(i)->asPoint();
+			}
+			QVERIFY(imported);
+			auto const delta = imported->getCoordF() - MapCoordF(position);
+			QVERIFY2(delta.length() < 0.002, qPrintable(QString::number(delta.length(), 'g', 3)));
+		}
 	}
 
 };
