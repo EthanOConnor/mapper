@@ -120,6 +120,64 @@ void rejoinAtSeam(Clipper2Lib::Paths64& pieces,
 	pieces.erase(pieces.begin() + std::ptrdiff_t(touching[1]));
 }
 
+qreal distanceSquaredToSegment(
+        const MapCoordF& point, const MapCoordF& start, const MapCoordF& end)
+{
+	const auto segment = end - start;
+	const auto length_squared = segment.lengthSquared();
+	if (length_squared <= 0)
+		return point.distanceSquaredTo(start);
+	const auto projection = std::clamp(
+	    MapCoordF::dotProduct(point - start, segment) / length_squared,
+	    qreal(0), qreal(1));
+	const auto nearest = start + projection * segment;
+	return point.distanceSquaredTo(nearest);
+}
+
+qreal distanceSquaredBetweenSegments(
+        const MapCoordF& a0, const MapCoordF& a1,
+        const MapCoordF& b0, const MapCoordF& b1)
+{
+	QPointF intersection;
+	if (QLineF(a0, a1).intersects(QLineF(b0, b1), &intersection)
+	    == QLineF::BoundedIntersection)
+		return 0;
+	return std::min({
+	    distanceSquaredToSegment(a0, b0, b1),
+	    distanceSquaredToSegment(a1, b0, b1),
+	    distanceSquaredToSegment(b0, a0, a1),
+	    distanceSquaredToSegment(b1, a0, a1),
+	});
+}
+
+void retainDouglasPeucker(
+        const std::vector<MapCoordF>& points, std::size_t first,
+        std::size_t last, qreal tolerance_squared,
+        std::vector<bool>& retained)
+{
+	if (last <= first + 1)
+		return;
+	auto best_index = first;
+	auto best_distance = qreal(0);
+	for (auto i = first + 1; i < last; ++i)
+	{
+		const auto distance =
+		    distanceSquaredToSegment(points[i], points[first], points[last]);
+		if (distance > best_distance)
+		{
+			best_distance = distance;
+			best_index = i;
+		}
+	}
+	if (best_distance <= tolerance_squared)
+		return;
+	retained[best_index] = true;
+	retainDouglasPeucker(
+	    points, first, best_index, tolerance_squared, retained);
+	retainDouglasPeucker(
+	    points, best_index, last, tolerance_squared, retained);
+}
+
 }  // namespace
 
 QString SketchLayer::layerName()
@@ -297,8 +355,8 @@ SketchSymbol* SketchLayer::ensureSymbol(
 	symbol->setFillColor(fill);
 	symbol->setLineWidth(widthMillimeters(width));
 	symbol->setName(
-	    QStringLiteral(symbol->isFilled() ? "Sketch area %1 — %2"
-	                                      : "Sketch %1 — %2")
+	    (symbol->isFilled() ? QStringLiteral("Sketch area %1 — %2")
+	                        : QStringLiteral("Sketch %1 — %2"))
 	        .arg(symbol->strokeColor().name(QColor::HexRgb).toUpper(),
 	             widthName(width)));
 	symbol->setDescription(QStringLiteral("mapper-sketch-v1"));
