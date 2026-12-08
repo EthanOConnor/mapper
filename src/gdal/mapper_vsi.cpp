@@ -375,9 +375,13 @@ public:
 		auto const key = url.toString(QUrl::FullyEncoded);
 		QMutexLocker lock(&mutex);
 		auto& entry = files[key];
-		// A file found changed on the server is opened afresh: the new
-		// header, ETag and blocks.
-		if (!entry || (entry->changed && !entry->initializing))
+		// A file found changed on the server is opened afresh (the new
+		// header, ETag and blocks) once nothing holds the old state. While
+		// a handle is open, opens fail like its reads: GDAL's thread-safe
+		// datasets reopen the path per thread, and those must not see a
+		// file of other dimensions than the dataset they serve.
+		if (!entry
+		    || (entry->changed && !entry->initializing && entry.use_count() == 1))
 		{
 			entry = std::make_shared<FileState>();
 			entry->url = url;
@@ -406,6 +410,11 @@ public:
 			if (end != WaitEnd::Done)
 			{
 				*error = message(end);
+				return std::nullopt;
+			}
+			if (file->changed)
+			{
+				*error = changedMessage();
 				return std::nullopt;
 			}
 			if (file->ready)
@@ -956,18 +965,19 @@ public:
 			}
 		}
 
+		{
+			QMutexLocker lock(&mutex);
+			if (view.file->changed)
+			{
+				*error = changedMessage();
+				return false;
+			}
+		}
+
 		auto const blocks = blocksFor(spans, view);
 		QHash<qint64, QByteArray> have;
 		if (!blocks.empty())
 		{
-			{
-				QMutexLocker lock(&mutex);
-				if (view.file->changed)
-				{
-					*error = changedMessage();
-					return false;
-				}
-			}
 			auto const deadline = defaultDeadline();
 			QVector<FetchPtr> waits;
 			QVector<FetchPtr> to_start;

@@ -61,8 +61,9 @@ class TileNetworkManager;
  *
  * Range requests after the opening read carry If-Range with the opened
  * (strong) ETag. When the server answers 200 or a different ETag, the file
- * was replaced: its memory blocks are dropped, reads of the open handle fail,
- * and the next open of the URL starts afresh and picks up the new file.
+ * was replaced: its memory blocks are dropped, and reads and opens fail
+ * until every handle of the old file is closed. The next open then starts
+ * afresh and picks up the new file.
  *
  * stat() never touches the network.
  *

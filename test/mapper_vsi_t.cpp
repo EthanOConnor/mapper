@@ -594,6 +594,9 @@ private slots:
 		QVERIFY(error >= CE_Failure);
 		QCOMPARE(VSIFSeekL(raw, 1 << 20, SEEK_SET), 0);
 		QCOMPARE(VSIFReadL(bytes.data(), 1, 1000, raw), size_t(0));
+		// While handles of the old file are open, opens fail too (GDAL's
+		// thread-safe datasets reopen the path per thread).
+		QVERIFY(!openRemote(path));
 		CPLPopErrorHandler();
 		VSIFCloseL(raw);
 		GDALClose(remote);
