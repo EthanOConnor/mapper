@@ -3372,7 +3372,7 @@ std::optional<OnlineRasterTemplate::AtlasBuildRequest> OnlineRasterTemplate::mak
 	auto const& map_georeferencing = map->getGeoreferencing();
 	accepted_grid.exact_ownership = true;
 	accepted_grid.map_crs =
-		map_georeferencing.getProjectedCRSSpec();
+		map_georeferencing.getEffectiveCRSSpec();
 	accepted_grid.geographic_frame = map_georeferencing.getGeographicFrame();
 	accepted_grid.coordinate_epoch = map_georeferencing.getCoordinateEpoch();
 	accepted_grid.source_crs = source_->tile_matrix_set.crs;

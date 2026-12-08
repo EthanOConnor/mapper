@@ -1198,6 +1198,292 @@ void FileFormatTest::geographicFrameSurvivesOlderVersions()
 
 
 
+
+void FileFormatTest::enhancedCrsSurvivesOlderVersions()
+{
+	XMLFileFormat format;
+	auto const user_notes = QStringLiteral("Mapped by the club.\nLiDAR 2024.");
+	auto const legacy_spec = QStringLiteral("+init=epsg:6596");
+	// Round numbers: exact in the file's 6 and the record's 3 decimals.
+	auto const projected = QPointF { 389716.25, 67759.9 };
+	
+	auto save = [&format](const Map& map) {
+		QBuffer buffer;
+		auto exporter = format.makeExporter({}, &map, nullptr);
+		exporter->setDevice(&buffer);
+		if (!buffer.open(QIODevice::WriteOnly) || !exporter->doExport())
+			return QByteArray{};
+		return buffer.data();
+	};
+	struct Loaded { std::unique_ptr<Map> map; std::vector<QString> warnings; };
+	auto load = [&format](QByteArray data) {
+		Loaded loaded { std::make_unique<Map>(), {} };
+		QBuffer buffer { &data };
+		auto importer = format.makeImporter({}, loaded.map.get(), nullptr);
+		importer->setDevice(&buffer);
+		if (!buffer.open(QIODevice::ReadOnly) || !importer->doImport())
+			loaded.map.reset();
+		else
+			loaded.warnings = importer->warnings();
+		return loaded;
+	};
+	// What an older version writes: no enhanced_spec, no frame_ref_point_deg,
+	// no frame attributes, but the same notes.
+	auto old_version_save = [](const QByteArray& data) {
+		auto text = QString::fromUtf8(data);
+		text.remove(QRegularExpression(QStringLiteral("<enhanced_spec[^>]*>[^<]*</enhanced_spec>")));
+		text.remove(QRegularExpression(QStringLiteral("<frame_ref_point_deg [^>]*/>")));
+		text.remove(QRegularExpression(QStringLiteral(" frame=\"[^\"]*\"")));
+		text.remove(QRegularExpression(QStringLiteral(" epoch=\"[^\"]*\"")));
+		return text.toUtf8();
+	};
+	auto notes_record = [](const QByteArray& data) {
+		auto const match = QRegularExpression(QStringLiteral("Mapper georeferencing data[^\n<]*")).match(QString::fromUtf8(data));
+		return match.hasMatch() ? match.captured(0) : QString{};
+	};
+	auto make_map = [&](const QString& id, const QString& spec, std::vector<QString> params, const QString& enhanced) {
+		auto map = std::make_unique<Map>();
+		Georeferencing georef;
+		georef.setScaleDenominator(10000);
+		georef.setProjectedCRS(id, spec, std::move(params), enhanced);
+		georef.setProjectedRefPoint(projected);
+		map->setGeoreferencing(georef);
+		map->setMapNotes(user_notes);
+		return map;
+	};
+	
+	// G20: a new map from the EPSG template.
+	{
+		auto const map = make_map(QStringLiteral("EPSG"), legacy_spec, { QStringLiteral("6596") }, Georeferencing::epsgSpecForInitSpec(legacy_spec));
+		auto const& georef = map->getGeoreferencing();
+		QCOMPARE(georef.getState(), Georeferencing::Geospatial);
+		QCOMPARE(georef.getProjectedCRSSpec(), legacy_spec);
+		QCOMPARE(georef.getEnhancedCRSSpec(), QStringLiteral("EPSG:6596"));
+		QCOMPARE(georef.getEffectiveCRSSpec(), QStringLiteral("EPSG:6596"));
+		
+		auto const saved = save(*map);
+		QVERIFY(!saved.isEmpty());
+		// The legacy spec stays as older versions write and read it.
+		QVERIFY(saved.contains("<spec language=\"PROJ.4\">+init=epsg:6596</spec>"));
+		QVERIFY(saved.contains("<parameter>6596</parameter>"));
+		QVERIFY(saved.contains("<enhanced_spec language=\"PROJ\">EPSG:6596</enhanced_spec>"));
+		auto const record = notes_record(saved);
+		QVERIFY(record.contains(QLatin1String("lat=")));
+		QVERIFY(record.contains(QLatin1String("; crs=EPSG:6596; legacy=") + Georeferencing::legacyCRSFingerprint(legacy_spec)
+		                        + QLatin1String("; x=389716.250; y=67759.900")));
+		QVERIFY(!record.contains(QLatin1String("frame=")));
+		
+		// This version.
+		auto const reloaded = load(saved);
+		QVERIFY(reloaded.map);
+		QCOMPARE(reloaded.map->getGeoreferencing().getEnhancedCRSSpec(), QStringLiteral("EPSG:6596"));
+		QCOMPARE(reloaded.map->getMapNotes(), user_notes);
+		QVERIFY(reloaded.warnings.empty());
+		QCOMPARE(save(*reloaded.map), saved);
+		
+		// An older version loads and saves the file.
+		auto const old_saved = old_version_save(saved);
+		QVERIFY(!old_saved.contains("enhanced_spec"));
+		QVERIFY(!old_saved.contains("frame_ref_point_deg"));
+		{
+			auto const restored = load(old_saved);
+			QVERIFY(restored.map);
+			auto const& restored_georef = restored.map->getGeoreferencing();
+			QCOMPARE(restored_georef.getProjectedCRSSpec(), legacy_spec);
+			QCOMPARE(restored_georef.getEnhancedCRSSpec(), QStringLiteral("EPSG:6596"));
+			QCOMPARE(restored.map->getMapNotes(), user_notes);
+			QVERIFY(restored.warnings.empty());
+			QCOMPARE(restored.map->hasUnsavedChanges(), reloaded.map->hasUnsavedChanges());
+			QCOMPARE(save(*restored.map), saved);
+		}
+		
+		// An older version changed the CRS: the enhanced spec is dropped.
+		{
+			auto changed = QString::fromUtf8(old_saved);
+			changed.replace(QStringLiteral("+init=epsg:6596"), QStringLiteral("+init=epsg:2926"));
+			changed.replace(QStringLiteral("<parameter>6596</parameter>"), QStringLiteral("<parameter>2926</parameter>"));
+			auto const stale = load(changed.toUtf8());
+			QVERIFY(stale.map);
+			auto const& stale_georef = stale.map->getGeoreferencing();
+			QCOMPARE(stale_georef.getProjectedCRSSpec(), QStringLiteral("+init=epsg:2926"));
+			QVERIFY(stale_georef.getEnhancedCRSSpec().isEmpty());
+			QCOMPARE(stale_georef.getEffectiveCRSSpec(), QStringLiteral("+init=epsg:2926"));
+			QCOMPARE(stale.map->getMapNotes(), user_notes);
+			QVERIFY(std::any_of(stale.warnings.begin(), stale.warnings.end(), [](const QString& warning) {
+				return warning.contains(QLatin1String("+init=epsg:2926"));
+			}));
+			// Saving it now writes no record and no enhanced spec.
+			auto const resaved = save(*stale.map);
+			QVERIFY(!resaved.contains("Mapper georeferencing data"));
+			QVERIFY(!resaved.contains("enhanced_spec"));
+		}
+		
+		// An older version moved the reference point: dropped, too.
+		{
+			auto text = QString::fromUtf8(old_saved);
+			auto const projected_x = QRegularExpression(QStringLiteral("(<projected_crs[^>]*>.*?<ref_point x=\")([^\"]+)"),
+			                                            QRegularExpression::DotMatchesEverythingOption).match(text);
+			QVERIFY(projected_x.hasMatch());
+			text.replace(projected_x.capturedStart(2), projected_x.capturedLength(2), QString::number(projected.x() + 10.0, 'f', 6));
+			auto const stale = load(text.toUtf8());
+			QVERIFY(stale.map);
+			QVERIFY(stale.map->getGeoreferencing().getEnhancedCRSSpec().isEmpty());
+			QCOMPARE(stale.map->getMapNotes(), user_notes);
+			QVERIFY(!stale.warnings.empty());
+		}
+		
+		// For the record: GNSS/WGS84 conversions under the legacy and the
+		// enhanced spec. (PROJ 9.8.1: identical, both select the ESRI
+		// ITRF08 Helmert with AUTHORITY=any.)
+		{
+			bool ok_legacy = false;
+			bool ok_enhanced = false;
+			auto const lat_lon = LatLon { 47.6, -122.3 };
+			auto const legacy = ProjTransform(legacy_spec).forward(lat_lon, &ok_legacy);
+			auto const enhanced = georef.toProjectedCoords(lat_lon, &ok_enhanced);
+			QVERIFY(ok_legacy);
+			QVERIFY(ok_enhanced);
+			qInfo("EPSG:6596, +init=epsg:6596 vs. EPSG:6596 from WGS84: %.3f m", QLineF(legacy, enhanced).length());
+		}
+	}
+	
+	// G5: a CRS imported from OGR, with a PROJ.4 string which drops the
+	// datum, and WKT2 which keeps it. A remark exercises the escaping.
+	{
+		auto const proj4 = QStringLiteral("+proj=lcc +lat_0=47 +lon_0=-120.833333333333 +lat_1=48.7333333333333 +lat_2=47.5"
+		                                  " +x_0=500000 +y_0=0 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs");
+		auto wkt = ProjTransform::compactWkt(QStringLiteral("EPSG:6596"));
+		QVERIFY(wkt.endsWith(QLatin1Char(']')));
+		wkt.insert(wkt.size() - 1, QString::fromUtf8(",REMARK[\"Fl\xc3\xa4" "che; 100% \xc2\xa0" "done\"]"));
+		auto const map = make_map(QStringLiteral("PROJ.4"), proj4, {}, wkt);
+		QCOMPARE(map->getGeoreferencing().getState(), Georeferencing::Geospatial);
+		QVERIFY2(map->getGeoreferencing().getEnhancedCRSSpec() == wkt, qPrintable(wkt));
+		
+		auto const saved = save(*map);
+		auto const record = notes_record(saved);
+		QVERIFY(!record.isEmpty());
+		// A single line of printable ASCII, bounded.
+		QVERIFY(record.size() < Georeferencing::maxEnhancedCRSSpecLength() + 300);
+		QVERIFY(std::all_of(record.begin(), record.end(), [](QChar c) { return c.unicode() >= 0x20 && c.unicode() < 0x7f; }));
+		QVERIFY(record.contains(QLatin1String("Fl%C3%A4che%3B 100%25 %C2%A0done")));
+		
+		auto const restored = load(old_version_save(saved));
+		QVERIFY(restored.map);
+		QCOMPARE(restored.map->getGeoreferencing().getProjectedCRSSpec(), proj4);
+		QCOMPARE(restored.map->getGeoreferencing().getEnhancedCRSSpec(), wkt);
+		QCOMPARE(restored.map->getMapNotes(), user_notes);
+		QVERIFY(restored.warnings.empty());
+		QCOMPARE(save(*restored.map), saved);
+		
+		// For the record: the legacy PROJ.4 string vs. the WKT2 spec.
+		{
+			bool ok_legacy = false;
+			bool ok_enhanced = false;
+			auto const lat_lon = LatLon { 47.6, -122.3 };
+			auto const legacy = ProjTransform(proj4).forward(lat_lon, &ok_legacy);
+			auto const enhanced = restored.map->getGeoreferencing().toProjectedCoords(lat_lon, &ok_enhanced);
+			QVERIFY(ok_legacy);
+			QVERIFY(ok_enhanced);
+			qInfo("EPSG:6596, OGR PROJ.4 string vs. WKT2 from WGS84: %.3f m", QLineF(legacy, enhanced).length());
+		}
+	}
+	
+	// With a frame, too: one record, both enhancements.
+	{
+		auto map = make_map(QStringLiteral("EPSG"), legacy_spec, { QStringLiteral("6596") }, QStringLiteral("EPSG:6596"));
+		auto georef = map->getGeoreferencing();
+		georef.setGeographicFrame(Georeferencing::itrf2014_frame_id, 2026.245);
+		georef.setProjectedRefPoint(projected);
+		map->setGeoreferencing(georef);
+		auto const saved = save(*map);
+		auto const record = notes_record(saved);
+		QVERIFY(record.contains(QLatin1String("frame=ITRF2014; epoch=2026.245; lat=")));
+		QVERIFY(record.contains(QLatin1String("; crs=EPSG:6596; legacy=")));
+		auto const restored = load(old_version_save(saved));
+		QVERIFY(restored.map);
+		QCOMPARE(restored.map->getGeoreferencing().getGeographicFrame(), Georeferencing::itrf2014_frame_id);
+		QCOMPARE(restored.map->getGeoreferencing().getEnhancedCRSSpec(), QStringLiteral("EPSG:6596"));
+		QVERIFY(restored.warnings.empty());
+		QCOMPARE(save(*restored.map), saved);
+	}
+	
+	// Not applied: EPSG:5514 is substituted by an explicit definition.
+	{
+		Georeferencing georef;
+		georef.setProjectedCRS(QStringLiteral("EPSG"), QStringLiteral("+init=epsg:5514"), { QStringLiteral("5514") },
+		                       Georeferencing::epsgSpecForInitSpec(QStringLiteral("+init=epsg:5514")));
+		QVERIFY(georef.getEnhancedCRSSpec().isEmpty());
+	}
+	// Not applied: too long for the notes record.
+	{
+		Georeferencing georef;
+		auto const too_long = ProjTransform::compactWkt(QStringLiteral("EPSG:6596")).insert(0, QString(Georeferencing::maxEnhancedCRSSpecLength(), QLatin1Char(' ')));
+		georef.setProjectedCRS(QStringLiteral("PROJ.4"), legacy_spec, {}, too_long);
+		QCOMPARE(georef.getState(), Georeferencing::Geospatial);
+		QVERIFY(georef.getEnhancedCRSSpec().isEmpty());
+	}
+	// Not applied: invalid. The legacy spec is used.
+	{
+		Georeferencing georef;
+		QVERIFY(georef.setProjectedCRS(QStringLiteral("PROJ.4"), legacy_spec, {}, QStringLiteral("EPSG:0")));
+		QCOMPARE(georef.getState(), Georeferencing::Geospatial);
+		QVERIFY(georef.getEnhancedCRSSpec().isEmpty());
+	}
+}
+
+
+
+void FileFormatTest::oldGeoreferencingUnchangedBySaving_data()
+{
+	QTest::addColumn<QString>("path");
+	QTest::newRow("EPSG:6342") << QStringLiteral("testdata:templates/template-track-NA-093-GDAL.xmap");
+	QTest::newRow("EPSG:2180") << QStringLiteral("testdata:templates/geotiff.xmap");
+}
+
+void FileFormatTest::oldGeoreferencingUnchangedBySaving()
+{
+	QFETCH(QString, path);
+	QFile file(path);
+	QVERIFY(file.open(QIODevice::ReadOnly));
+	auto original = file.readAll();
+	QVERIFY(!original.isEmpty());
+	
+	XMLFileFormat format;
+	Map map;
+	{
+		QBuffer buffer { &original };
+		auto importer = format.makeImporter({}, &map, nullptr);
+		importer->setDevice(&buffer);
+		QVERIFY(buffer.open(QIODevice::ReadOnly));
+		QVERIFY(importer->doImport());
+	}
+	QVERIFY(map.getGeoreferencing().getEnhancedCRSSpec().isEmpty());
+	QVERIFY(map.getGeoreferencing().getGeographicFrame().isEmpty());
+	
+	QBuffer buffer;
+	{
+		auto exporter = format.makeExporter({}, &map, nullptr);
+		exporter->setOption(QStringLiteral("autoFormatting"), true);  // like the fixture
+		exporter->setDevice(&buffer);
+		QVERIFY(buffer.open(QIODevice::WriteOnly));
+		QVERIFY(exporter->doExport());
+	}
+	auto const saved = buffer.data();
+	QVERIFY(!saved.contains("Mapper georeferencing data"));
+	QVERIFY(!saved.contains("enhanced_spec"));
+	
+	auto extract = [](const QByteArray& data, const QString& pattern) {
+		auto const match = QRegularExpression(pattern, QRegularExpression::DotMatchesEverythingOption).match(QString::fromUtf8(data));
+		return match.hasMatch() ? match.captured(0) : QString{};
+	};
+	auto const notes_pattern = QStringLiteral("<notes>.*?</notes>|<notes/>");
+	auto const georef_pattern = QStringLiteral("<georeferencing .*?</georeferencing>");
+	QVERIFY(!extract(original, georef_pattern).isEmpty());
+	QCOMPARE(extract(saved, notes_pattern), extract(original, notes_pattern));
+	QCOMPARE(extract(saved, georef_pattern), extract(original, georef_pattern));
+}
+
+
 void FileFormatTest::ogrExportTest_data()
 {
 	QTest::addColumn<QString>("map_filepath");

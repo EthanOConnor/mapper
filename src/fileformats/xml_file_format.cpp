@@ -258,8 +258,9 @@ bool XMLFileExporter::exportImplementation()
 		writeLineBreak(xml);
 		
 		{
-			// Older versions drop the geographic frame from the georeferencing
-			// element but keep the notes: record the frame there, too.
+			// Older versions drop the geographic frame and the enhanced CRS
+			// spec from the georeferencing element but keep the notes: record
+			// them there, too. Nothing is added for other maps.
 			auto notes = map->getMapNotes();
 			auto const frame_record = map->getGeoreferencing().frameNotesRecord();
 			if (!frame_record.isEmpty())
@@ -582,7 +583,7 @@ bool XMLFileImporter::importImplementation()
 	georef_offset_adjusted = false;
 	importElements();
 	if (!loadSymbolsOnly())
-		restoreGeographicFrame();
+		restoreEnhancedGeoreferencing();
 	
 	auto offset = MapCoord::boundsOffset();
 	if (!loadSymbolsOnly() && !offset.isZero())
@@ -702,7 +703,7 @@ void XMLFileImporter::importMapNotes()
 	}
 }
 
-void XMLFileImporter::restoreGeographicFrame()
+void XMLFileImporter::restoreEnhancedGeoreferencing()
 {
 	auto notes = map->getMapNotes();
 	auto const record = Georeferencing::takeFrameNotesRecord(notes);
@@ -711,20 +712,30 @@ void XMLFileImporter::restoreGeographicFrame()
 	
 	map->setMapNotes(notes);
 	auto georef = map->getGeoreferencing();
-	if (!record || !georef.getGeographicFrame().isEmpty())
-		return;  // The frame attributes, if present, take precedence.
+	if (!record || !georef.getGeographicFrame().isEmpty() || !georef.getEnhancedCRSSpec().isEmpty())
+		return;  // The frame attributes and enhanced spec, if present, take precedence.
 	
-	// The file was last saved by a version which does not support frames.
-	if (georef.restoreGeographicFrame(*record))
+	// The file was last saved by a version which does not support frames
+	// or enhanced CRS specs.
+	if (georef.restoreFromNotesRecord(*record))
 	{
 		map->setGeoreferencing(georef);
+		return;
 	}
-	else
+	
+	if (!record->frame.isEmpty())
 	{
 		addWarning(tr("This map was last saved by a Mapper version which does not support geographic reference frames, "
 		              "and its georeferencing was changed there. The reference frame %1 (epoch %2) recorded before "
 		              "was not restored. Please check the georeferencing.")
 		           .arg(record->frame, QLocale().toString(record->epoch, 'f', 3)));
+	}
+	if (!record->crs.isEmpty())
+	{
+		addWarning(tr("This map was last saved by an older Mapper version, and its georeferencing was changed there. "
+		              "The enhanced definition of the coordinate reference system recorded before was not restored, "
+		              "and the specification '%1' is used. Please check the georeferencing.")
+		           .arg(georef.getProjectedCRSSpec()));
 	}
 }
 

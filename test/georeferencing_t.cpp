@@ -758,6 +758,42 @@ void GeoreferencingTest::testFrameWithoutEpoch()
 
 
 
+void GeoreferencingTest::testEnhancedCrsWithLegacyTemplate()
+{
+	// As from OGR: a PROJ.4 string which drops the NAD83(2011) datum, and
+	// the lossless WKT2. They are about 1.3 m apart from WGS84.
+	auto const proj4 = QStringLiteral("+proj=lcc +lat_0=47 +lon_0=-120.833333333333 +lat_1=48.7333333333333 +lat_2=47.5"
+	                                  " +x_0=500000 +y_0=0 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs");
+	auto const wkt = ProjTransform::compactWkt(QStringLiteral("EPSG:6596"));
+	QVERIFY(!wkt.isEmpty());
+	
+	Georeferencing map_georef;
+	map_georef.setScaleDenominator(10000);
+	QVERIFY(map_georef.setProjectedCRS(QStringLiteral("PROJ.4"), proj4, {}, wkt));
+	map_georef.setProjectedRefPoint({389716.25, 67759.9});
+	QCOMPARE(map_georef.getEnhancedCRSSpec(), wkt);
+	
+	// A template which took the map's (legacy) spec, as template_image does.
+	Georeferencing template_georef;
+	template_georef.setScaleDenominator(5000);
+	QVERIFY(template_georef.setProjectedCRS({}, map_georef.getProjectedCRSSpec()));
+	template_georef.setProjectedRefPoint({389700.0, 67750.0});
+	QVERIFY(template_georef.getEnhancedCRSSpec().isEmpty());
+	
+	auto const template_coords = MapCoordF { 12.5, -7.25 };
+	auto const expected = map_georef.toMapCoordF(template_georef.toProjectedCoords(template_coords));
+	bool ok = false;
+	auto const actual = map_georef.toMapCoordF(&template_georef, template_coords, &ok);
+	QVERIFY(ok);
+	QVERIFY2((actual - expected).length() < 1e-9, QByteArray::number((actual - expected).length(), 'g', 3).constData());
+	// And in the other direction.
+	auto const back = template_georef.toMapCoordF(&map_georef, actual, &ok);
+	QVERIFY(ok);
+	QVERIFY((back - template_coords).length() < 1e-9);
+}
+
+
+
 void GeoreferencingTest::testGridCompensationFactors_data()
 {
 	QTest::addColumn<QString>("spec");

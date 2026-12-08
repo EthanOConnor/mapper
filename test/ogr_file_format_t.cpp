@@ -469,6 +469,60 @@ private slots:
 		QVERIFY2(std::abs(y - expected.y()) < 1e-6, qPrintable(QString::number(y - expected.y())));
 	}
 
+	void importsEnhancedCrs_data()
+	{
+		QTest::addColumn<QString>("spec");
+		QTest::addColumn<QString>("expected_prefix");
+
+		QTest::newRow("EPSG:6596") << QStringLiteral("EPSG:6596") << QStringLiteral("EPSG:6596");
+		QTest::newRow("custom TM") << QStringLiteral("+proj=tmerc +lat_0=0 +lon_0=-121.7 +k=0.9999 +x_0=200000 +y_0=0 +ellps=GRS80 +units=m +no_defs")
+		                           << QStringLiteral("PROJCRS[");
+	}
+
+	/**
+	 * A map which takes its CRS from an OGR source keeps the PROJ.4 string
+	 * for older versions, and gets an enhanced spec: EPSG:n if the source
+	 * identifies uniquely, else WKT2.
+	 */
+	void importsEnhancedCrs()
+	{
+		if (!GDALGetDriverByName("GPKG"))
+			QSKIP("GDAL GPKG driver not available");
+		QFETCH(QString, spec);
+		QFETCH(QString, expected_prefix);
+
+		QTemporaryDir dir;
+		QVERIFY(dir.isValid());
+		auto const path = QDir(dir.path()).filePath(QStringLiteral("enhanced.gpkg"));
+		{
+			Map map;
+			Georeferencing georef;
+			georef.setScaleDenominator(10000);
+			QVERIFY(georef.setProjectedCRS({}, spec));
+			georef.setGeographicRefPoint({47.6, -122.3});
+			QCOMPARE(georef.getState(), Georeferencing::Geospatial);
+			map.setGeoreferencing(georef);
+			auto* point = new PointObject(addPointSymbol(map, QStringLiteral("Point")));
+			point->setPosition(MapCoord(12.5, -7.25));
+			map.getPart(0)->addObject(point);
+			auto const* format = FileFormats.findFormat("OGR-export-GPKG");
+			QVERIFY(format);
+			auto exporter = format->makeExporter(path, &map, nullptr);
+			QVERIFY(bool(exporter));
+			QVERIFY(exporter->doExport());
+		}  // closes the dataset
+
+		Map map;
+		OgrFileImport importer(path, &map, nullptr);
+		importer.setOption(QStringLiteral("Clip layers"), false);
+		QVERIFY(importer.doImport());
+		auto const& georef = map.getGeoreferencing();
+		QCOMPARE(georef.getState(), Georeferencing::Geospatial);
+		QVERIFY2(georef.getProjectedCRSSpec().startsWith(QLatin1String("+proj=")), qPrintable(georef.getProjectedCRSSpec()));
+		QVERIFY2(georef.getEnhancedCRSSpec().startsWith(expected_prefix), qPrintable(georef.getEnhancedCRSSpec()));
+		QVERIFY(!georef.getEnhancedCRSSpec().contains(QLatin1Char('\n')));
+	}
+
 	void gpxExportAndImportRoundTrip_data()
 	{
 		QTest::addColumn<QString>("spec");

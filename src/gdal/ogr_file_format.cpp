@@ -94,6 +94,63 @@ namespace OpenOrienteering {
 namespace {
 	
 	/**
+	 * Returns the enhanced spec for a map CRS taken from a source SRS.
+	 * 
+	 * The map's legacy spec is the source's PROJ.4 string, which may drop
+	 * the datum (e.g. NAD83(2011) becomes GRS80 with a null towgs84). This
+	 * returns "EPSG:n" when the source identifies with a unique EPSG CRS,
+	 * otherwise single-line WKT2. When the source has an explicit TOWGS84,
+	 * the PROJ.4 string keeps it, and EPSG:n would drop it: no enhanced
+	 * spec then.
+	 */
+	QString enhancedSpecForSrs(OGRSpatialReferenceH srs)
+	{
+		double towgs84[7] = {};
+		if (OSRGetTOWGS84(srs, towgs84, 7) == OGRERR_NONE)
+			return {};
+		
+		auto epsg_spec = [](OGRSpatialReferenceH candidate) -> QString {
+			auto const* authority = OSRGetAuthorityName(candidate, nullptr);
+			auto const* code = OSRGetAuthorityCode(candidate, nullptr);
+			if (authority && code && qstrcmp(authority, "EPSG") == 0)
+				return QLatin1String("EPSG:") + QString::fromLatin1(code);
+			return {};
+		};
+		auto spec = epsg_spec(srs);
+		if (spec.isEmpty())
+		{
+			// Like ProjTransform::identifyEpsgCode: a single best match with
+			// a confidence of at least 70% (i.e. equivalent).
+			int count = 0;
+			int* confidence = nullptr;
+			if (auto* matches = OSRFindMatches(srs, nullptr, &count, &confidence))
+			{
+				if (count > 0 && confidence[0] >= 70
+				    && (count == 1 || confidence[1] < confidence[0]))
+				{
+					spec = epsg_spec(matches[0]);
+				}
+				OSRFreeSRSArray(matches);
+			}
+			CPLFree(confidence);
+		}
+		if (spec.isEmpty())
+		{
+			char* wkt = nullptr;
+			const char* const options[] = { "FORMAT=WKT2_2019", "MULTILINE=NO", nullptr };
+			if (OSRExportToWktEx(srs, &wkt, options) == OGRERR_NONE && wkt)
+			{
+				spec = ProjTransform::compactWkt(QString::fromUtf8(wkt));
+				if (spec.isEmpty())
+					spec = QString::fromUtf8(wkt);
+			}
+			CPLFree(wkt);
+		}
+		return spec;
+	}
+	
+	
+	/**
 	 * Creates the GDAL SRS for the map's projected CRS.
 	 * 
 	 * OSRSetFromUserInputEx accepts the PROJ strings which Mapper stores as
@@ -1022,7 +1079,10 @@ ogr::unique_srs OgrFileImport::importGeoreferencing(GDALDatasetH data_source)
 		// Found a suitable projected SRS
 		auto center = calcAverageCoords(data_source, suitable_srs.get());
 		auto georef = map->getGeoreferencing();  // copy
-		georef.setProjectedCRS(QStringLiteral("PROJ.4"), QString::fromLatin1(projected_srs_spec));
+		// The PROJ.4 string remains the spec which older versions use. This
+		// version transforms with the lossless enhanced spec, if available.
+		georef.setProjectedCRS(QStringLiteral("PROJ.4"), QString::fromLatin1(projected_srs_spec), {},
+		                       enhancedSpecForSrs(suitable_srs.get()));
 		georef.setProjectedRefPoint({std::round(center.x()), std::round(center.y())});
 		map->setGeoreferencing(georef);
 		CPLFree(projected_srs_spec);

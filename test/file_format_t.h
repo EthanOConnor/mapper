@@ -87,6 +87,20 @@ private slots:
 	 * when an older version changed the georeferencing.
 	 */
 	void geographicFrameSurvivesOlderVersions();
+	
+	/**
+	 * Tests that an enhanced CRS spec survives a round trip through older
+	 * versions which drop it, and that it is not restored when an older
+	 * version changed the georeferencing.
+	 */
+	void enhancedCrsSurvivesOlderVersions();
+	
+	/**
+	 * Tests that loading and saving an old file leaves its georeferencing
+	 * and notes byte for byte unchanged.
+	 */
+	void oldGeoreferencingUnchangedBySaving_data();
+	void oldGeoreferencingUnchangedBySaving();
 	void saveAndLoad_data();
 	
 	/**
