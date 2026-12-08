@@ -3,18 +3,17 @@
 Mapper uses one CMake build on Linux, macOS, Windows, Android, and iOS. Ninja
 drives the desktop and Android builds; iOS uses CMake's Xcode generator and the
 official Qt iOS toolchain. The project baseline is CMake 4.4.2 or newer (CI pins 4.4.5), Ninja 1.13.2,
-a C++23 compiler, and Qt 6.12.1 (LTS) for the desktop platforms. Android
-builds with Qt 6.10.3 and iOS with the official Qt 6.11.3 kit. The same
-checked-in presets drive local and hosted builds; CMake still accepts Qt 6.10.3
-or newer so that every platform shares one requirement.
+a C++23 compiler, and Qt 6.12.1 (LTS) on every platform. The same checked-in
+presets drive local and hosted builds; CMake still accepts Qt 6.10.3 or newer.
 
 Qt 6.12 is a long-term-support release, supported until 2031-09-30. Released
 `aqtinstall` (3.3.0) cannot read Qt's split Windows metadata for 6.11.2 and
 newer, so CI installs `aqtinstall` from a pinned git commit until a release
-contains that support. Android stays on Qt 6.10.3 until Qt 6.12.2 fixes QMenu
-on Android (QTBUG-152545); Qt 6.12 also moves Android to NDK r30 and AGP 9.2.
-iOS uses Qt 6.11.3, which keeps the single `ios` kit with device and simulator
-slices; Qt 6.12 splits those into separate kits. The
+contains that support. Android uses Qt 6.12.1 with NDK r30 and AGP 9.2;
+`src/CMakeLists.txt` forwards the NDK's clang target to Rust's C builds. iOS
+uses Qt 6.12.1, which ships separate device (`ios_device`) and simulator
+(`ios_simulator_arm64`, `ios_simulator_x86_64`) kits; configure each iOS preset
+with the matching kit as `QT_ROOT_DIR`. The
 native document picker, coordinated `UIDocument` writes, and persisted
 security-scoped bookmarks are implemented by Mapper with public UIKit and
 Foundation APIs. Update each CMake requirement, its CI environment, and this
@@ -167,8 +166,8 @@ cargo test --manifest-path src/render/vello/Cargo.toml --locked
 ## Android
 
 Android targets API 36, has a minimum API of 28, and currently ships arm64-v8a.
-Install JDK 21, Android SDK platform/build tools 36, NDK 27.2.12479018, and the
-Qt 6.10.3 `android_arm64_v8a` kit. Set `QT_ROOT_DIR`, `VCPKG_ROOT`,
+Install JDK 21, Android SDK platform/build tools 36, NDK 30.0.16248370, and the
+Qt 6.12.1 `android_arm64_v8a` kit. Set `QT_ROOT_DIR`, `VCPKG_ROOT`,
 `ANDROID_SDK_ROOT`, and `ANDROID_NDK_ROOT`, then run:
 
 ```sh
@@ -187,17 +186,17 @@ the Vello/wgpu renderer. It is an ordinary Qt application, not a Mac Catalyst
 build.
 
 Install Xcode with the iOS SDK, CMake 4.4 or newer, Rust, Doxygen, and the
-official Qt 6.11.3 iOS kit with the Image Formats, Positioning, and Sensors
-modules. Install the matching Qt 6.11.3 macOS host tools as well. Release
+official Qt 6.12.1 iOS kits with the Image Formats, Positioning, and Sensors
+modules. Install the matching Qt 6.12.1 macOS host tools as well. Release
 builds also require `cargo-about` 0.9.3 for dependency notices:
 
 ```sh
 cargo install cargo-about --version 0.9.3 --locked --features cli
 ```
 
-The official Qt kit contains an arm64
-device slice and an x86_64 simulator slice; the simulator preset intentionally
-targets that supplied x86_64 slice, including when the Mac host is Apple
+Qt 6.12 ships the iOS device and simulator builds as separate kits
+(`ios_device`, `ios_simulator_arm64`, `ios_simulator_x86_64`). The simulator
+preset targets the x86_64 simulator kit, including when the Mac host is Apple
 silicon. On Apple silicon, install Rosetta and a universal iOS Simulator runtime
 before launching that x86_64 application. Add both Rust targets:
 
@@ -210,8 +209,8 @@ then expose all three toolchain roots:
 
 ```sh
 export VCPKG_ROOT="$PWD/.vcpkg"
-export QT_ROOT_DIR="$HOME/Qt/6.11.3/ios"
-export QT_HOST_PATH="$HOME/Qt/6.11.3/macos"
+export QT_ROOT_DIR="$HOME/Qt/6.12.1/ios_simulator_x86_64"  # ios_device for the device presets
+export QT_HOST_PATH="$HOME/Qt/6.12.1/macos"
 ```
 
 The presets use the Qt toolchain as CMake's primary toolchain and ask Qt to

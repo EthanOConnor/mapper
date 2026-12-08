@@ -28,13 +28,17 @@ if(IOS)
   corrosion_set_env_vars(mapper_vello
     "IPHONEOS_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}"
   )
-elseif(ANDROID AND CMAKE_C_COMPILER_TARGET AND Rust_CARGO_TARGET)
+elseif(ANDROID)
   # NDK r30 toolchains use plain clang plus CMAKE_<LANG>_COMPILER_TARGET.
   # Corrosion hands cc-rs build scripts the compiler but not that target, so
-  # C dependencies would build without an Android API level.
+  # C dependencies would build without an Android API level. FindRust runs in
+  # Corrosion's own directory scope; only the cached target is visible here.
+  if(NOT CMAKE_C_COMPILER_TARGET OR NOT Rust_CARGO_TARGET_CACHED)
+    message(FATAL_ERROR "Android needs CMAKE_C_COMPILER_TARGET and Corrosion's Rust target")
+  endif()
   corrosion_set_env_vars(mapper_vello
-    "CFLAGS_${Rust_CARGO_TARGET}=--target=${CMAKE_C_COMPILER_TARGET}"
-    "CXXFLAGS_${Rust_CARGO_TARGET}=--target=${CMAKE_CXX_COMPILER_TARGET}"
+    "CFLAGS_${Rust_CARGO_TARGET_CACHED}=--target=${CMAKE_C_COMPILER_TARGET}"
+    "CXXFLAGS_${Rust_CARGO_TARGET_CACHED}=--target=${CMAKE_CXX_COMPILER_TARGET}"
   )
 endif()
 corrosion_add_cxxbridge(mapper-vello-cxx CRATE mapper_vello FILES lib.rs)

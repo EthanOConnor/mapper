@@ -29,9 +29,9 @@ env:
   # install aqtinstall from a pinned git commit (AQT_SOURCE) until a release
   # contains miurahr/aqtinstall#1048.
   QT_VERSION: "6.12.1"
-  # Android stays on 6.10.3 until Qt 6.12.2 fixes QMenu on Android
-  # (QTBUG-152545); 6.12 also moves Android to NDK r30 and AGP 9.2.
-  ANDROID_QT_VERSION: "6.10.3"
+  # Qt 6.12 on Android uses NDK r30 and AGP 9.2. Move to 6.12.2 when it ships:
+  # it fixes QMenu on Android (QTBUG-152545).
+  ANDROID_QT_VERSION: "6.12.1"
   AQT_SOURCE: "git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4"
   RUST_VERSION: "1.100.1"
   VCPKG_MAX_CONCURRENCY: 4
@@ -678,12 +678,12 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .vcpkg-cache
-          key: mapper-${{ env.CACHE_SCHEMA }}-vcpkg-binary-ubuntu-24.04-${{ runner.arch }}-${{ env.VCPKG_TARGET_TRIPLET }}-ndk-27.2.12479018-api28-${{ steps.vcpkg_baseline.outputs.sha }}-${{ hashFiles('requirements-build.txt', 'vcpkg.json', 'cmake/vcpkg/**') }}
+          key: mapper-${{ env.CACHE_SCHEMA }}-vcpkg-binary-ubuntu-24.04-${{ runner.arch }}-${{ env.VCPKG_TARGET_TRIPLET }}-ndk-30.0.16248370-api28-${{ steps.vcpkg_baseline.outputs.sha }}-${{ hashFiles('requirements-build.txt', 'vcpkg.json', 'cmake/vcpkg/**') }}
           # vcpkg keys each package by its ABI hash, so an older cache is safe to
           # restore: only matching packages are reused. Without this fallback, any
           # baseline or manifest change rebuilt every dependency (20-46 min).
           restore-keys: |
-            mapper-${{ env.CACHE_SCHEMA }}-vcpkg-binary-ubuntu-24.04-${{ runner.arch }}-${{ env.VCPKG_TARGET_TRIPLET }}-ndk-27.2.12479018-api28-
+            mapper-${{ env.CACHE_SCHEMA }}-vcpkg-binary-ubuntu-24.04-${{ runner.arch }}-${{ env.VCPKG_TARGET_TRIPLET }}-ndk-30.0.16248370-api28-
 
       - name: Restore Cargo sources
         id: cargo_sources
@@ -701,9 +701,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ci-android/cargo
-          key: mapper-${{ env.CACHE_SCHEMA }}-rust-target-ubuntu-24.04-${{ runner.arch }}-ci-android-${{ env.VCPKG_TARGET_TRIPLET }}-${{ steps.cache_identity.outputs.rust }}-ndk-27.2.12479018-api28-${{ hashFiles('requirements-build.txt', 'rust-toolchain.toml', 'CMakePresets.json', 'CMakeLists.txt', 'src/CMakeLists.txt', 'src/render/vello/Cargo.toml', 'src/render/vello/Cargo.lock', 'src/render/vello/build.rs', 'src/render/vello/src/**', 'src/render/vello/third_party/**', 'cmake/**') }}
+          key: mapper-${{ env.CACHE_SCHEMA }}-rust-target-ubuntu-24.04-${{ runner.arch }}-ci-android-${{ env.VCPKG_TARGET_TRIPLET }}-${{ steps.cache_identity.outputs.rust }}-ndk-30.0.16248370-api28-${{ hashFiles('requirements-build.txt', 'rust-toolchain.toml', 'CMakePresets.json', 'CMakeLists.txt', 'src/CMakeLists.txt', 'src/render/vello/Cargo.toml', 'src/render/vello/Cargo.lock', 'src/render/vello/build.rs', 'src/render/vello/src/**', 'src/render/vello/third_party/**', 'cmake/**') }}
           restore-keys: |
-            mapper-${{ env.CACHE_SCHEMA }}-rust-target-ubuntu-24.04-${{ runner.arch }}-ci-android-${{ env.VCPKG_TARGET_TRIPLET }}-${{ steps.cache_identity.outputs.rust }}-ndk-27.2.12479018-api28-
+            mapper-${{ env.CACHE_SCHEMA }}-rust-target-ubuntu-24.04-${{ runner.arch }}-ci-android-${{ env.VCPKG_TARGET_TRIPLET }}-${{ steps.cache_identity.outputs.rust }}-ndk-30.0.16248370-api28-
 
       - name: Restore cargo-about
         id: cargo_about
@@ -758,10 +758,10 @@ jobs:
           sudo apt-get install --yes doxygen graphviz
           sdk_root="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
           "${sdk_root}/cmdline-tools/latest/bin/sdkmanager" \
-            "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
+            "platforms;android-36" "build-tools;36.0.0" "ndk;30.0.16248370"
           echo "ANDROID_SDK_ROOT=${sdk_root}" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_ROOT=${sdk_root}/ndk/27.2.12479018" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_HOME=${sdk_root}/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=${sdk_root}/ndk/30.0.16248370" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=${sdk_root}/ndk/30.0.16248370" >> "$GITHUB_ENV"
 
       - name: Install cargo-about
         shell: bash
