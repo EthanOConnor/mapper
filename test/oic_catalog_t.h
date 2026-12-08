@@ -37,6 +37,10 @@ private slots:
 	void validatesTileLimitsAndDiagnostics();
 	void fingerprintsAreDeterministic();
 	void fullFingerprintRetainsMatrixSetDescription();
+	void acceptsCrs84WithLongitudeFirst();
+	void resolvesEsriCrsThroughResolver();
+	void rejectsEsriCrsWithoutResolver();
+	void epsgFingerprintsAreUnchangedByResolver();
 };
 
 #endif

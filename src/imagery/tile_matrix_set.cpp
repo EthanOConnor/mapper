@@ -10,8 +10,9 @@
 #include <cmath>
 #include <limits>
 
-#include <QRegularExpression>
 #include <QtGlobal>
+
+#include "imagery/crs_identity.h"
 
 namespace OpenOrienteering::imagery {
 
@@ -33,14 +34,6 @@ bool nearlyEqual(double first, double second)
 {
 	auto const scale = std::max({ 1.0, std::abs(first), std::abs(second) });
 	return std::abs(first - second) <= scale * 1.0e-10;
-}
-
-bool normalizedEpsg(const QString& crs)
-{
-	static const QRegularExpression pattern(
-		QStringLiteral("^EPSG:[1-9][0-9]{0,8}$")
-	);
-	return pattern.match(crs).hasMatch();
 }
 
 bool hasFiniteExtent(const TileMatrix& matrix)
@@ -112,8 +105,8 @@ bool TileMatrixSet::validateDyadicTopLeft(QString* error) const
 {
 	if (id.trimmed().isEmpty())
 		return fail(error, QStringLiteral("Tile matrix set ID is empty"));
-	if (!normalizedEpsg(crs))
-		return fail(error, QStringLiteral("Tile matrix set CRS must be a normalized EPSG code"));
+	if (!isSupportedCrsIdentity(crs))
+		return fail(error, QStringLiteral("Tile matrix set CRS must be a normalized EPSG code or a resolvable ESRI code"));
 	if (matrices.isEmpty())
 		return fail(error, QStringLiteral("Tile matrix set has no matrices"));
 	if (matrices.size() > 63)

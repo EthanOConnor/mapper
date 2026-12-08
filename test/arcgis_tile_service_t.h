@@ -23,6 +23,12 @@ private slots:
 	void rejectsMalformedMetadata_data();
 	void rejectsMalformedMetadata();
 	void rejectsOversizedMetadata();
+	void prefersLatestWkid();
+	void resolvesEsriWkidWithEpsgEquivalent();
+	void retainsEsriWkidWithoutEpsgEquivalent();
+	void rejectsEsriWkidWithoutResolver();
+	void acceptsLatestWkidOnlyOnTileInfo();
+	void epsgIdentitiesAreUnchangedByResolver();
 };
 
 #endif

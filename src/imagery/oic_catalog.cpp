@@ -23,6 +23,8 @@
 #include <QRegularExpression>
 #include <QSet>
 
+#include "imagery/crs_identity.h"
+
 namespace OpenOrienteering::imagery {
 
 namespace {
@@ -726,6 +728,19 @@ QJsonObject normalizedRequest(const OicSourceDefinition& source)
 		);
 	}
 	return request;
+}
+
+/// Returns true for the OGC CRS84 identifier and its OGC URI.
+bool isCrs84Identifier(const QString& value)
+{
+	static const QRegularExpression uri_form(
+		QStringLiteral(
+			"^https?://www\\.opengis\\.net/def/crs/OGC/"
+			"(?:0|1\\.3)/CRS84$"
+		)
+	);
+	return value == QLatin1String("OGC:CRS84")
+	       || uri_form.match(value).hasMatch();
 }
 
 QJsonObject normalizedMatrixSet(const OicSourceDefinition& source)
@@ -1659,14 +1674,22 @@ private:
 				path + QStringLiteral(".wellKnownScaleSet"), false
 			);
 		}
-		definition.matrix_set.crs =
-			normalizeCrs(
-				requiredString(
-					object, QStringLiteral("crs"),
-					path + QStringLiteral(".crs"), false
-				),
-				path + QStringLiteral(".crs")
+		auto const published_crs =
+			requiredString(
+				object, QStringLiteral("crs"),
+				path + QStringLiteral(".crs"), false
 			);
+		definition.matrix_set.crs =
+			normalizeCrs(published_crs, path + QStringLiteral(".crs"));
+		if (!object.contains(QStringLiteral("orderedAxes"))
+		    && isCrs84Identifier(published_crs))
+		{
+			// Keep CRS84's longitude-first order explicit in the normalized
+			// EPSG:4326 matrix set.
+			definition.ordered_axes = {
+				QStringLiteral("Lon"), QStringLiteral("Lat")
+			};
+		}
 		if (object.contains(QStringLiteral("orderedAxes")))
 		{
 			definition.ordered_axes =
@@ -1696,7 +1719,9 @@ private:
 					|| (first == QLatin1String("easting")
 					    && second == QLatin1String("northing"))
 					|| (first == QLatin1String("longitude")
-					    && second == QLatin1String("latitude"));
+					    && second == QLatin1String("latitude"))
+					|| (first == QLatin1String("lon")
+					    && second == QLatin1String("lat"));
 				if (!supported_axes)
 				{
 					addUnsupported(
@@ -3456,20 +3481,36 @@ private:
 				"(?:0|[0-9.]+)/([1-9][0-9]{0,8})$"
 			)
 		);
+		static const QRegularExpression esri_form(
+			QStringLiteral("^ESRI:[1-9][0-9]{0,8}$")
+		);
 		auto match = short_form.match(value);
 		if (!match.hasMatch())
 			match = uri_form.match(value);
-		if (!match.hasMatch())
+		if (match.hasMatch())
+			return QStringLiteral("EPSG:%1").arg(match.captured(1));
+		// OGC CRS84 is WGS 84 with longitude before latitude. Imagery
+		// coordinates always put the east-west axis first, and EPSG:4326 is
+		// handled in that order (cf. orderedAxes), so it is the same CRS.
+		if (isCrs84Identifier(value))
 		{
-			sourceError(
-				QStringLiteral("invalid-crs"), path,
-				QStringLiteral(
-					"CRS must be an EPSG code or equivalent OGC URI"
-				)
-			);
-			return {};
+			return QStringLiteral("EPSG:4326");
 		}
-		return QStringLiteral("EPSG:%1").arg(match.captured(1));
+		// ESRI codes need the application's CRS resolver: it maps them to an
+		// exactly equivalent EPSG code, or retains the ESRI identity.
+		if (esri_form.match(value).hasMatch())
+		{
+			auto resolved = resolveEsriCrs(value);
+			if (!resolved.isEmpty())
+				return resolved;
+		}
+		sourceError(
+			QStringLiteral("invalid-crs"), path,
+			QStringLiteral(
+				"CRS must be an EPSG code or equivalent OGC URI"
+			)
+		);
+		return {};
 	}
 
 	QStringList validateCapabilities(
