@@ -330,6 +330,13 @@ protected:
 	 */
 	MapCoord fromProjected(double x, double y) const;
 	
+	/**
+	 * A MapCoordConstructor which interprets the given coordinates as
+	 * longitude and latitude in the map's geographic frame, converted by
+	 * Georeferencing. Used only when the map has a geographic frame.
+	 */
+	MapCoord fromGeographic(double x, double y) const;
+	
 	
 	static LatLon calcAverageLatLon(GDALDatasetH data_source);
 	
@@ -375,6 +382,9 @@ private:
 	OGRSpatialReferenceH data_srs = {};
 	
 	ogr::unique_transformation data_transform;
+	
+	/// data_transform yields WGS84 lon/lat for fromGeographic().
+	bool data_is_geographic = false;
 	
 	/// A copy of the dataset's style table, referenced by manager.
 	ogr::unique_styletable style_table;
@@ -459,6 +469,10 @@ protected:
 
 	void setupGeoreferencing(GDALDriverH po_driver);
 	void setupQuirks(GDALDriverH po_driver);
+	
+	/// Projected coordinates, or lon/lat for formats which need WGS84 when
+	/// the map has a geographic frame.
+	QPointF exportCoords(const MapCoordF& map_coords) const;
 
 private:
 	const char* id;
@@ -467,6 +481,9 @@ private:
 	ogr::unique_srs map_srs;
 	ogr::unique_styletable table;
 	ogr::unique_transformation transformation;
+	
+	/// Lon/lat come from Georeferencing (geographic frame), not transformation.
+	bool wgs84_from_georef = false;
 	
 	const char* symbol_field;
 

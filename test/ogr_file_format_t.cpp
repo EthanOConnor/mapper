@@ -472,23 +472,29 @@ private slots:
 	void gpxExportAndImportRoundTrip_data()
 	{
 		QTest::addColumn<QString>("spec");
+		QTest::addColumn<bool>("itrf_frame");
 		QTest::addColumn<double>("latitude");
 		QTest::addColumn<double>("longitude");
 
-		QTest::newRow("UTM 32N") << QStringLiteral("+proj=utm +zone=32 +datum=WGS84 +no_defs") << 50.0 << 9.0;
-		QTest::newRow("EPSG:6342") << QStringLiteral("+init=epsg:6342") << 40.02 << -105.0;
-		QTest::newRow("EPSG:6596") << QStringLiteral("+init=epsg:6596") << 47.6 << -122.3;
+		QTest::newRow("UTM 32N") << QStringLiteral("+proj=utm +zone=32 +datum=WGS84 +no_defs") << false << 50.0 << 9.0;
+		QTest::newRow("EPSG:6342") << QStringLiteral("+init=epsg:6342") << false << 40.02 << -105.0;
+		QTest::newRow("EPSG:6596") << QStringLiteral("+init=epsg:6596") << false << 47.6 << -122.3;
+		QTest::newRow("EPSG:6596, ITRF2014") << QStringLiteral("+init=epsg:6596") << true << 47.6 << -122.3;
 	}
 
 	/**
 	 * A GPX file exported from a map returns to the same position when it is
 	 * imported into that map: export and import use the same operation.
+	 * 
+	 * With a geographic frame, that operation is Georeferencing's own: the
+	 * exported lon/lat are the frame coordinates which Mapper shows.
 	 */
 	void gpxExportAndImportRoundTrip()
 	{
 		if (!GDALGetDriverByName("GPX"))
 			QSKIP("GDAL GPX driver not available");
 		QFETCH(QString, spec);
+		QFETCH(bool, itrf_frame);
 		QFETCH(double, latitude);
 		QFETCH(double, longitude);
 
@@ -499,6 +505,8 @@ private slots:
 		Georeferencing georef;
 		georef.setScaleDenominator(10000);
 		QVERIFY(georef.setProjectedCRS(QStringLiteral("PROJ.4"), spec));
+		if (itrf_frame)
+			georef.setGeographicFrame(Georeferencing::itrf2014_frame_id, 2026.9);
 		georef.setGeographicRefPoint({latitude, longitude});
 		QCOMPARE(georef.getState(), Georeferencing::Geospatial);
 
@@ -515,6 +523,58 @@ private slots:
 			auto exporter = format->makeExporter(path, &map, nullptr);
 			QVERIFY(bool(exporter));
 			QVERIFY(exporter->doExport());
+		}
+
+		if (itrf_frame)
+		{
+			// Export: GPX lon/lat are Georeferencing's own frame coordinates.
+			bool ok = false;
+			auto const expected = georef.toGeographicCoords(MapCoordF(position), &ok);
+			QVERIFY(ok);
+			auto* dataset = GDALOpenEx(path.toUtf8().constData(), GDAL_OF_VECTOR, nullptr, nullptr, nullptr);
+			QVERIFY(dataset);
+			double lon = qQNaN();
+			double lat = qQNaN();
+			if (auto* layer = GDALDatasetGetLayerByName(dataset, "waypoints"))
+			{
+				OGR_L_ResetReading(layer);
+				if (auto* feature = OGR_L_GetNextFeature(layer))
+				{
+					if (auto* geometry = OGR_F_GetGeometryRef(feature))
+					{
+						lon = OGR_G_GetX(geometry, 0);
+						lat = OGR_G_GetY(geometry, 0);
+					}
+					OGR_F_Destroy(feature);
+				}
+			}
+			GDALClose(dataset);
+			QVERIFY2(std::abs(lon - expected.longitude()) < 1e-9, qPrintable(QString::number(lon - expected.longitude(), 'g', 3)));
+			QVERIFY2(std::abs(lat - expected.latitude()) < 1e-9, qPrintable(QString::number(lat - expected.latitude(), 'g', 3)));
+			
+			// For the record: how far GDAL's own operation (used before, and
+			// still used without a frame) places the same lon/lat.
+			auto wgs84 = OSRNewSpatialReference(nullptr);
+			OSRSetWellKnownGeogCS(wgs84, "WGS84");
+			OSRSetAxisMappingStrategy(wgs84, OAMS_TRADITIONAL_GIS_ORDER);
+			auto map_srs = OSRNewSpatialReference(nullptr);
+			if (OSRSetFromUserInput(map_srs, spec.toUtf8().constData()) == OGRERR_NONE)
+			{
+				OSRSetAxisMappingStrategy(map_srs, OAMS_TRADITIONAL_GIS_ORDER);
+				if (auto* transformation = OCTNewCoordinateTransformation(wgs84, map_srs))
+				{
+					double x = lon;
+					double y = lat;
+					if (OCTTransform(transformation, 1, &x, &y, nullptr))
+					{
+						auto const projected = georef.toProjectedCoords(MapCoordF(position));
+						qInfo("Frame mode vs. GDAL operation: %.3f m", std::hypot(x - projected.x(), y - projected.y()));
+					}
+					OCTDestroyCoordinateTransformation(transformation);
+				}
+			}
+			OSRDestroySpatialReference(map_srs);
+			OSRDestroySpatialReference(wgs84);
 		}
 
 		// Within GPX text precision and 1 um map resolution.
