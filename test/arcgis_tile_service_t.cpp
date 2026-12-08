@@ -426,7 +426,7 @@ void ArcGisTileServiceTest::
 		});
 	QTest::newRow("esri-only-wkid")
 		<< changed(base, [](QJsonObject& object) {
-			auto const crs = spatialReference(102999);
+			auto const crs = spatialReference(199999);
 			object.insert(QStringLiteral("spatialReference"), crs);
 			auto tile_info =
 				object.value(QStringLiteral("tileInfo")).toObject();
@@ -702,7 +702,7 @@ void ArcGisTileServiceTest::rejectsEsriWkidWithoutResolver()
 	// An ESRI code unknown to the resolver is still unsupported.
 	imagery::ScopedCrsResolver resolver(&fakeCrsResolver);
 	auto const unknown =
-		parseService(statePlaneService(spatialReference(102999)));
+		parseService(statePlaneService(spatialReference(199999)));
 	QCOMPARE(
 		unknown.outcome,
 		imagery::ArcGisTileServiceOutcome::Unsupported

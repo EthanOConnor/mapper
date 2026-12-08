@@ -1450,7 +1450,7 @@ void OicCatalogTest::resolvesEsriCrsThroughResolver()
 
 	// An ESRI code unknown to the resolver is still rejected.
 	auto const unknown = imagery::OicCatalogReader::read(
-		sourceWithMatrixSet(inlineMatrixSetWithCrs(QStringLiteral("ESRI:102999")))
+		sourceWithMatrixSet(inlineMatrixSetWithCrs(QStringLiteral("ESRI:199999")))
 	);
 	QCOMPARE(unknown.validSourceCount(), 0);
 	QVERIFY(hasDiagnostic(

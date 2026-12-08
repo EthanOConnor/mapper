@@ -431,7 +431,7 @@ class OnlineRasterTemplateTest : public QObject
 		// doStaticInitializations() installs the PROJ-backed CRS resolver.
 		QCOMPARE(imagery::resolveEsriCrs(QStringLiteral("ESRI:102100")), QStringLiteral("EPSG:3857"));
 		QCOMPARE(imagery::resolveEsriCrs(QStringLiteral("ESRI:102748")), QStringLiteral("ESRI:102748"));
-		QVERIFY(imagery::resolveEsriCrs(QStringLiteral("ESRI:102999")).isEmpty());
+		QVERIFY(imagery::resolveEsriCrs(QStringLiteral("ESRI:199999")).isEmpty());
 
 		// WA state plane north (US survey feet), without an exact EPSG equivalent
 		imagery::TileMatrixSet matrix_set;
