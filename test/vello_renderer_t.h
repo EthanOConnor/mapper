@@ -23,6 +23,7 @@ private slots:
 	void offscreenGpuMatchesReference();
 	void irValueTypesCrossTheBridgeIntact();
 	void groupCompositionIsExactAcrossBatches();
+	void imagesSurviveAnImagelessBatch();
 	void cubicBezierRemainsCurvedOnGpu();
 	void affineImageSourceCropMatchesReference();
 	void premultipliedImageMatchesReference();

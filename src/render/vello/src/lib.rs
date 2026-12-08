@@ -1,11 +1,11 @@
 use std::num::{NonZeroIsize, NonZeroU32};
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use flume::{Receiver, Sender, TryRecvError, TrySendError};
+use flume::{Receiver, RecvTimeoutError, SendTimeoutError, Sender, TryRecvError, TrySendError};
 use raw_window_handle::{
     AndroidDisplayHandle, AndroidNdkWindowHandle, AppKitDisplayHandle, AppKitWindowHandle,
     RawDisplayHandle, RawWindowHandle, UiKitDisplayHandle, UiKitWindowHandle, WaylandDisplayHandle,
@@ -1254,6 +1254,11 @@ impl PipelineCacheFile {
     }
 
     fn after_frame(&mut self, succeeded: bool, faulted: bool) {
+        if faulted && !self.faulted && !self.saved {
+            // The device faulted before its first good frame: the loaded blob
+            // may be the cause, so don't hand it to the next device.
+            let _ = std::fs::remove_file(&self.path);
+        }
         self.faulted |= faulted;
         if succeeded && !self.saved && !self.faulted {
             self.saved = true;
@@ -1270,9 +1275,14 @@ impl PipelineCacheFile {
         let Some(dir) = self.path.parent() else {
             return;
         };
-        let temporary = self
-            .path
-            .with_extension(format!("tmp{}", std::process::id()));
+        // Unique per write: each window's renderer, and its offscreen device,
+        // may save the same adapter's cache at the same time.
+        static WRITES: AtomicU64 = AtomicU64::new(0);
+        let temporary = self.path.with_extension(format!(
+            "tmp{}-{}",
+            std::process::id(),
+            WRITES.fetch_add(1, Ordering::Relaxed)
+        ));
         let written = std::fs::create_dir_all(dir)
             .and_then(|()| std::fs::write(&temporary, &data))
             .and_then(|()| std::fs::rename(&temporary, &self.path));
@@ -1750,6 +1760,12 @@ pub struct Renderer {
     frame_tx: Sender<Box<FrameBuilder>>,
     frame_replace_rx: Receiver<Box<FrameBuilder>>,
     offscreen_tx: Sender<OffscreenRequest>,
+    /// Lets a caller drop its own queued request once the render thread is
+    /// gone; queued messages outlive the thread's receiver.
+    offscreen_drain_rx: Receiver<OffscreenRequest>,
+    /// False once the render thread has exited, including by unwinding. From
+    /// then on nothing writes into an offscreen caller's buffer.
+    alive: Arc<AtomicBool>,
     result_rx: Receiver<ffi::FrameResult>,
     last_error: Arc<Mutex<String>>,
     prepared_descriptor: Arc<Mutex<Option<(u8, u64, u64)>>>,
@@ -2280,9 +2296,9 @@ impl BatchLoad {
     }
 
     fn add(&mut self, other: Self) {
-        self.encoded_segments += other.encoded_segments;
-        self.lines += other.lines;
-        self.crossings += other.crossings;
+        self.encoded_segments = self.encoded_segments.saturating_add(other.encoded_segments);
+        self.lines = self.lines.saturating_add(other.lines);
+        self.crossings = self.crossings.saturating_add(other.crossings);
         self.tiles = self.tiles.saturating_add(other.tiles);
         self.ptcl = self.ptcl.saturating_add(other.ptcl);
     }
@@ -2290,9 +2306,9 @@ impl BatchLoad {
     /// Whether adding `other` would push one submission beyond the safe
     /// share of any bump buffer.
     fn saturated_by(&self, other: Self, capacities: &BumpCapacities) -> bool {
-        self.encoded_segments + other.encoded_segments > batch_segment_budget()
-            || self.lines + other.lines > capacities.lines / 2
-            || self.crossings + other.crossings > capacities.segments / 2
+        self.encoded_segments.saturating_add(other.encoded_segments) > batch_segment_budget()
+            || self.lines.saturating_add(other.lines) > capacities.lines / 2
+            || self.crossings.saturating_add(other.crossings) > capacities.segments / 2
             || self.tiles.saturating_add(other.tiles) > capacities.tiles / 2
             || self.ptcl.saturating_add(other.ptcl) > capacities.ptcl_budget() / 2
     }
@@ -3366,18 +3382,16 @@ fn render_offscreen(
 /// Renders one offscreen request on the render thread, recreating the
 /// headless device for the next request after any failure.
 fn handle_offscreen(offscreen_target: &mut Option<OffscreenTarget>, mut request: OffscreenRequest) {
-    let mut result = (|| {
+    let mut result = panic::catch_unwind(AssertUnwindSafe(|| {
         if offscreen_target.is_none() {
             *offscreen_target = Some(create_offscreen_target()?);
         }
         let target = offscreen_target.as_mut().expect("offscreen target exists");
         // SAFETY: the caller blocks until this request is answered below.
         let output = unsafe { request.output.as_mut_slice() };
-        panic::catch_unwind(AssertUnwindSafe(|| {
-            render_offscreen(target, &request.frame, output)
-        }))
-        .unwrap_or_else(|_| Err("Vello panicked while rendering offscreen".to_owned()))
-    })();
+        render_offscreen(target, &request.frame, output)
+    }))
+    .unwrap_or_else(|_| Err("Vello panicked while rendering offscreen".to_owned()));
     if let Some(fault) = offscreen_target
         .as_ref()
         .and_then(|target| target.fault.take())
@@ -3559,7 +3573,17 @@ fn render_thread(
     result_replace_rx: Receiver<ffi::FrameResult>,
     last_error: Arc<Mutex<String>>,
     prepared_descriptor: Arc<Mutex<Option<(u8, u64, u64)>>>,
+    alive: Arc<AtomicBool>,
 ) {
+    /// Declared first, so it drops last: every request this thread took has
+    /// been answered or dropped by then.
+    struct ExitFlag(Arc<AtomicBool>);
+    impl Drop for ExitFlag {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+    let _exit_flag = ExitFlag(alive);
     let mut current = ffi::SurfaceState::default();
     let mut target = None;
     let mut offscreen_target = None;
@@ -3638,6 +3662,9 @@ fn new_renderer() -> Box<Renderer> {
     let (frame_tx, frame_rx) = flume::bounded(1);
     let frame_replace_rx = frame_rx.clone();
     let (offscreen_tx, offscreen_rx) = flume::bounded(1);
+    let offscreen_drain_rx = offscreen_rx.clone();
+    let alive = Arc::new(AtomicBool::new(true));
+    let thread_alive = Arc::clone(&alive);
     let (result_tx, result_rx) = flume::bounded(64);
     let result_replace_rx = result_rx.clone();
     let last_error = Arc::new(Mutex::new(String::new()));
@@ -3655,10 +3682,12 @@ fn new_renderer() -> Box<Renderer> {
                 result_replace_rx,
                 thread_error,
                 thread_prepared_descriptor,
+                thread_alive,
             );
         })
         .ok();
     if thread.is_none() {
+        alive.store(false, Ordering::Release);
         set_error(&last_error, "failed to start the Vello render thread");
     }
     Box::new(Renderer {
@@ -3666,6 +3695,8 @@ fn new_renderer() -> Box<Renderer> {
         frame_tx,
         frame_replace_rx,
         offscreen_tx,
+        offscreen_drain_rx,
+        alive,
         result_rx,
         last_error,
         prepared_descriptor,
@@ -3730,7 +3761,10 @@ fn submit_latest_frame(
 }
 
 fn renderer_submit(renderer: &Renderer, frame: Box<FrameBuilder>) -> bool {
-    let accepted = submit_latest_frame(&renderer.frame_tx, &renderer.frame_replace_rx, frame);
+    // The renderer's own receiver keeps the frame channel connected, so a
+    // dead thread shows only in this flag.
+    let accepted = renderer.alive.load(Ordering::Acquire)
+        && submit_latest_frame(&renderer.frame_tx, &renderer.frame_replace_rx, frame);
     if !accepted {
         set_error(&renderer.last_error, "Vello render thread is not running");
     }
@@ -3752,13 +3786,41 @@ fn renderer_render_offscreen(
         response: response_tx,
     };
     // Block until the render thread answers or drops the request: it holds
-    // a pointer into `out`.
-    let result = if renderer.offscreen_tx.send(request).is_err() {
-        Err("Vello render thread is not running".to_owned())
+    // a pointer into `out`. If the thread dies with the request still queued,
+    // drop the request here; a dead thread can no longer write into `out`.
+    const POLL: Duration = Duration::from_millis(100);
+    let not_running = || Err("Vello render thread is not running".to_owned());
+    let mut request = Some(request);
+    let mut sent = false;
+    while let Some(pending) = request.take() {
+        if !renderer.alive.load(Ordering::Acquire) {
+            break;
+        }
+        match renderer.offscreen_tx.send_timeout(pending, POLL) {
+            Ok(()) => sent = true,
+            Err(SendTimeoutError::Timeout(pending)) => request = Some(pending),
+            Err(SendTimeoutError::Disconnected(_)) => break,
+        }
+    }
+    let result = if !sent {
+        not_running()
     } else {
-        response_rx.recv().unwrap_or_else(|_| {
-            Err("Vello render thread stopped before offscreen rendering completed".to_owned())
-        })
+        loop {
+            match response_rx.recv_timeout(POLL) {
+                Ok(result) => break result,
+                Err(RecvTimeoutError::Disconnected) => {
+                    break Err(
+                        "Vello render thread stopped before offscreen rendering completed"
+                            .to_owned(),
+                    );
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    if !renderer.alive.load(Ordering::Acquire) {
+                        renderer.offscreen_drain_rx.try_iter().for_each(drop);
+                    }
+                }
+            }
+        }
     };
     set_error(
         &renderer.last_error,

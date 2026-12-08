@@ -262,6 +262,35 @@ render::FramePacketPtr groupCompositionFrame(render::FrameId id, int repeats)
 	return frame;
 }
 
+/**
+ * One plain pass: an image, a large fill repeated often enough that
+ * recording splits the pass into several batches (the middle ones without
+ * any image), and the same image again on top of the fill.
+ */
+render::FramePacketPtr interleavedImageFrame(render::FrameId id, int repeats)
+{
+	render::Rect const bounds { 0, 0, 512, 512 };
+	render::RenderIRBuilder builder(id * 10 + 1, bounds);
+	auto pixels = std::make_shared<const std::vector<std::uint8_t>>(
+		std::vector<std::uint8_t> { 0, 255, 0, 255 }
+	);
+	auto const image = std::make_shared<const render::ImageData>(
+		render::ImageData { 1, 1, 4, pixels, {} });
+	builder.fillPath(rectangle(0, 0, 512, 512), render::fromQColor(Qt::white));
+	builder.drawImage(image, { 0, 0, 64, 64 });
+	auto const red_area = rectangle(64, 0, 512, 512);
+	for (auto i = 0; i < repeats; ++i)
+		builder.fillPath(red_area, color8(255, 0, 0));
+	builder.drawImage(image, { 448, 448, 64, 64 });
+
+	auto frame = std::make_shared<render::FramePacket>();
+	frame->id = id;
+	frame->revision = id * 10 + 1;
+	frame->view = { 512, 512, 1, {} };
+	frame->vector_passes.push_back({ builder.finish() });
+	return frame;
+}
+
 }  // namespace
 
 void VelloRendererTest::initTestCase()
@@ -584,6 +613,29 @@ void VelloRendererTest::groupCompositionIsExactAcrossBatches()
 	qInfo() << "Split/whole group composition mean channel delta" << difference.mean_channel_delta
 	        << "high-delta pixels" << difference.high_delta_pixels;
 	QVERIFY(difference.mean_channel_delta < 0.5);
+	QCOMPARE(difference.high_delta_pixels, 0);
+}
+
+void VelloRendererTest::imagesSurviveAnImagelessBatch()
+{
+	// vello 0.12.1 fixed images turning transparent in a render that follows
+	// one without images. Batch splitting produces exactly that sequence, so
+	// the image after the image-less batches must still be opaque, and the
+	// split frame must match the frame recorded as one scene.
+	render::VelloRenderer renderer;
+	auto const split = renderer.renderOffscreen(interleavedImageFrame(16, 2000), color8(0, 0, 0));
+	QVERIFY2(split, renderer.lastError().c_str());
+	auto const whole = renderer.renderOffscreen(interleavedImageFrame(17, 1), color8(0, 0, 0));
+	QVERIFY2(whole, renderer.lastError().c_str());
+
+	for (auto const* rendered : { &*split, &*whole })
+	{
+		auto const image = imageFromVello(*rendered);
+		QCOMPARE(image.pixelColor(32, 32), QColor(Qt::green));
+		QCOMPARE(image.pixelColor(256, 256), QColor(Qt::red));
+		QCOMPARE(image.pixelColor(480, 480), QColor(Qt::green));
+	}
+	auto const difference = compareImages(imageFromVello(*split), imageFromVello(*whole));
 	QCOMPARE(difference.high_delta_pixels, 0);
 }
 
