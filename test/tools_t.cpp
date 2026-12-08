@@ -68,6 +68,7 @@
 #include "tools/edit_point_tool.h"
 #include "tools/edit_tool.h"
 #include "tools/pan_tool.h"
+#include "core/symbols/sketch_symbol.h"
 #include "tools/sketch_tool.h"
 #include "undo/undo.h"
 #include "undo/undo_manager.h"
@@ -836,6 +837,68 @@ void ToolsTest::wheelDefersTemplateSceneIntegrationUntilIdle()
 		raster_ptr->collection_count > resting_collections, 1000);
 }
 
+void ToolsTest::sketchToolCutsStrokesAndFillsLassos()
+{
+	auto* map = new Map;
+	TestMapEditor editor(map);
+	editor.map_widget->resize(320, 240);
+	SketchLayer::ensure(*map);
+	auto* sketch_action =
+	    actionWithText(editor.window, QStringLiteral("Sketch"));
+	QVERIFY(sketch_action);
+	acceptFirstSketchLayer();
+	sketch_action->trigger();
+	QVERIFY(qobject_cast<SketchTool*>(editor.editor->getTool()));
+	auto* fill_action =
+	    actionWithText(editor.window, QStringLiteral("Fill area"));
+	auto* erase_action = actionWithText(editor.window, QStringLiteral("Erase"));
+	auto* undo_action =
+	    actionWithText(editor.window, QStringLiteral("Undo sketch"));
+	QVERIFY(fill_action && erase_action && undo_action);
+	if (fill_action->isChecked())
+		fill_action->trigger();
+	auto* layer = SketchLayer::find(*map);
+
+	editor.simulateDrag(QPoint(40, 120), QPoint(280, 120));
+	QCOMPARE(layer->getNumObjects(), 1);
+	const auto* stroke_symbol = layer->getObject(0)->getSymbol();
+
+	// A pass across the middle leaves two pieces of the same style.
+	erase_action->trigger();
+	editor.simulateDrag(QPoint(160, 60), QPoint(160, 180));
+	QCOMPARE(layer->getNumObjects(), 2);
+	for (int i = 0; i < layer->getNumObjects(); ++i)
+		QCOMPARE(layer->getObject(i)->getSymbol(), stroke_symbol);
+
+	// One undo restores the whole stroke.
+	undo_action->trigger();
+	QCOMPARE(layer->getNumObjects(), 1);
+	QCOMPARE(layer->getObject(0)->asPath()->getCoordinateCount(),
+	         MapCoordVector::size_type(2));
+
+	// Choosing the lasso returns to drawing and closes a filled area.
+	fill_action->trigger();
+	QVERIFY(fill_action->isChecked());
+	const QPoint lasso[] = {
+	    {60, 40}, {140, 50}, {150, 110}, {90, 130}, {50, 90}};
+	QTest::mousePress(editor.map_widget, Qt::LeftButton, {}, lasso[0]);
+	for (const auto& point : lasso)
+	{
+		QMouseEvent move(QEvent::MouseMove, point,
+		                 editor.map_widget->mapToGlobal(point), Qt::NoButton,
+		                 Qt::LeftButton, Qt::NoModifier);
+		QApplication::sendEvent(editor.map_widget, &move);
+	}
+	QTest::mouseRelease(editor.map_widget, Qt::LeftButton, {}, lasso[4]);
+	QCOMPARE(layer->getNumObjects(), 2);
+	const auto* area = layer->getObject(1)->asPath();
+	QVERIFY(area->parts().front().isClosed());
+	const auto* area_symbol =
+	    dynamic_cast<const SketchSymbol*>(area->getSymbol());
+	QVERIFY(area_symbol && area_symbol->isFilled());
+	fill_action->trigger();
+}
+
 void ToolsTest::sketchToolKeepsPrivateHistory()
 {
 	auto* map = new Map;
@@ -852,7 +915,8 @@ void ToolsTest::sketchToolKeepsPrivateHistory()
 	    qobject_cast<SketchTool*>(editor.editor->getTool());
 	QVERIFY(sketch_tool);
 	QVERIFY(actionWithText(editor.window, QStringLiteral("Sketch layer")));
-	QVERIFY(actionWithText(editor.window, QStringLiteral("Erase stroke")));
+	QVERIFY(actionWithText(editor.window, QStringLiteral("Erase")));
+	QVERIFY(actionWithText(editor.window, QStringLiteral("Fill area")));
 	QVERIFY(actionWithText(editor.window, QStringLiteral("Stroke width")));
 	auto* sketch_undo =
 	    actionWithText(editor.window, QStringLiteral("Undo sketch"));
