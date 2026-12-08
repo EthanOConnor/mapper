@@ -35,41 +35,35 @@ mod ffi {
         height: u32,
     }
 
-    #[derive(Clone, Copy, Default)]
-    struct Transform {
-        m11: f64,
-        m12: f64,
-        m21: f64,
-        m22: f64,
-        dx: f64,
-        dy: f64,
+    /// `render::FillRule` (render_ir.h); cxx asserts the values match.
+    #[namespace = "OpenOrienteering::render"]
+    #[derive(Debug)]
+    #[repr(u8)]
+    enum FillRule {
+        OddEven,
+        Winding,
     }
 
-    #[derive(Clone, Copy, Default)]
-    struct Rect {
-        x: f64,
-        y: f64,
-        width: f64,
-        height: f64,
+    /// `render::BlendMode` (render_ir.h); cxx asserts the values match.
+    #[namespace = "OpenOrienteering::render"]
+    #[derive(Debug)]
+    #[repr(u8)]
+    enum BlendMode {
+        SourceOver,
+        Multiply,
     }
 
-    #[derive(Clone, Copy, Default)]
-    struct Color {
-        red: u16,
-        green: u16,
-        blue: u16,
-        alpha: u16,
-    }
-
-    #[derive(Clone, Copy, Default)]
-    struct PathElement {
-        verb: u8,
-        x1: f64,
-        y1: f64,
-        x2: f64,
-        y2: f64,
-        x3: f64,
-        y3: f64,
+    // The RenderIR value types themselves cross the bridge, so paths pass as
+    // slices of the C++ IR's own elements without conversion.
+    #[namespace = "OpenOrienteering::render"]
+    unsafe extern "C++" {
+        include!("render/render_ir.h");
+        type FillRule;
+        type BlendMode;
+        type Transform = crate::render_ir::Transform;
+        type Rect = crate::render_ir::Rect;
+        type Color = crate::render_ir::Color;
+        type PathElement = crate::render_ir::PathElement;
     }
 
     #[derive(Clone, Copy, Default)]
@@ -119,13 +113,13 @@ mod ffi {
         fn begin_scene(revision: u64, world_bounds: Rect, scale_hint: f64) -> Box<SceneBuilder>;
         fn scene_push_transform(scene: &mut SceneBuilder, transform: Transform);
         fn scene_pop_transform(scene: &mut SceneBuilder);
-        fn scene_push_clip(scene: &mut SceneBuilder, fill_rule: u8, path: &[PathElement]);
+        fn scene_push_clip(scene: &mut SceneBuilder, fill_rule: FillRule, path: &[PathElement]);
         fn scene_pop_clip(scene: &mut SceneBuilder);
-        fn scene_push_layer(scene: &mut SceneBuilder, opacity: f64, blend: u8);
+        fn scene_push_layer(scene: &mut SceneBuilder, opacity: f64, blend: BlendMode);
         fn scene_pop_layer(scene: &mut SceneBuilder);
         fn scene_fill_path(
             scene: &mut SceneBuilder,
-            fill_rule: u8,
+            fill_rule: FillRule,
             path: &[PathElement],
             color: Color,
         );
@@ -160,7 +154,7 @@ mod ffi {
         ) -> Result<()>;
         fn scene_draw_line_pattern(
             scene: &mut SceneBuilder,
-            fill_rule: u8,
+            fill_rule: FillRule,
             outline: &[PathElement],
             style: LinePatternStyle,
         );
@@ -172,7 +166,7 @@ mod ffi {
         fn frame_add_pass(
             frame: &mut FrameBuilder,
             scene: &RetainedScene,
-            blend: u8,
+            blend: BlendMode,
             opacity: f64,
             isolated: bool,
             transform: Transform,
@@ -192,6 +186,95 @@ mod ffi {
         fn inject_frame_failures(count: u32);
         fn inject_surface_target_failures(count: u32);
         fn inject_surface_configure_failures(count: u32);
+    }
+}
+
+/// Rust mirrors of the RenderIR value types in render/render_ir.h, bound to
+/// the C++ types through cxx (`ExternType`, trivial: C++ asserts that each is
+/// trivially movable and destructible). cxx does not compare field layouts,
+/// so both sides assert sizes and offsets.
+mod render_ir {
+    use cxx::{ExternType, kind::Trivial, type_id};
+    use std::mem::offset_of;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct Point {
+        pub x: f64,
+        pub y: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct Rect {
+        pub x: f64,
+        pub y: f64,
+        pub width: f64,
+        pub height: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct Transform {
+        pub m11: f64,
+        pub m12: f64,
+        pub m21: f64,
+        pub m22: f64,
+        pub dx: f64,
+        pub dy: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Color {
+        pub red: u16,
+        pub green: u16,
+        pub blue: u16,
+        pub alpha: u16,
+    }
+
+    /// `render::PathElement`. The verb stays a plain byte (`PathVerb`
+    /// values below), so no bit pattern from C++ is invalid in Rust.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct PathElement {
+        pub verb: u8,
+        pub points: [Point; 3],
+    }
+
+    pub const VERB_MOVE_TO: u8 = 0;
+    pub const VERB_LINE_TO: u8 = 1;
+    pub const VERB_CUBIC_TO: u8 = 2;
+    pub const VERB_CLOSE: u8 = 3;
+
+    const _: () = assert!(size_of::<Point>() == 16 && offset_of!(Point, y) == 8);
+    const _: () = assert!(size_of::<Rect>() == 32 && offset_of!(Rect, height) == 24);
+    const _: () = assert!(size_of::<Transform>() == 48 && offset_of!(Transform, dy) == 40);
+    const _: () = assert!(size_of::<Color>() == 8 && offset_of!(Color, alpha) == 6);
+    const _: () = assert!(
+        size_of::<PathElement>() == 56
+            && offset_of!(PathElement, verb) == 0
+            && offset_of!(PathElement, points) == 8
+    );
+
+    unsafe impl ExternType for Rect {
+        type Id = type_id!("OpenOrienteering::render::Rect");
+        type Kind = Trivial;
+    }
+
+    unsafe impl ExternType for Transform {
+        type Id = type_id!("OpenOrienteering::render::Transform");
+        type Kind = Trivial;
+    }
+
+    unsafe impl ExternType for Color {
+        type Id = type_id!("OpenOrienteering::render::Color");
+        type Kind = Trivial;
+    }
+
+    unsafe impl ExternType for PathElement {
+        type Id = type_id!("OpenOrienteering::render::PathElement");
+        type Kind = Trivial;
     }
 }
 
@@ -252,7 +335,7 @@ pub struct FrameBuilder {
 
 struct FramePass {
     scenes: Arc<Vec<SubScene>>,
-    blend: u8,
+    blend: ffi::BlendMode,
     opacity: f32,
     isolated: bool,
     transform: Affine,
@@ -314,37 +397,35 @@ fn rect(value: ffi::Rect) -> Option<Rect> {
 fn path(elements: &[ffi::PathElement]) -> Option<BezPath> {
     let mut path = BezPath::new();
     for element in elements {
-        let coordinates = [
-            element.x1, element.y1, element.x2, element.y2, element.x3, element.y3,
-        ];
-        if !coordinates.iter().all(|value| value.is_finite()) {
+        if !element
+            .points
+            .iter()
+            .all(|point| point.x.is_finite() && point.y.is_finite())
+        {
             return None;
         }
+        let [p1, p2, p3] = element.points.map(|point| (point.x, point.y));
         match element.verb {
-            0 => path.move_to((element.x1, element.y1)),
-            1 => path.line_to((element.x1, element.y1)),
-            2 => path.curve_to(
-                (element.x1, element.y1),
-                (element.x2, element.y2),
-                (element.x3, element.y3),
-            ),
-            3 => path.close_path(),
+            render_ir::VERB_MOVE_TO => path.move_to(p1),
+            render_ir::VERB_LINE_TO => path.line_to(p1),
+            render_ir::VERB_CUBIC_TO => path.curve_to(p1, p2, p3),
+            render_ir::VERB_CLOSE => path.close_path(),
             _ => return None,
         }
     }
     Some(path)
 }
 
-fn fill_rule(value: u8) -> Fill {
-    if value == 0 {
+fn fill_rule(value: ffi::FillRule) -> Fill {
+    if value == ffi::FillRule::OddEven {
         Fill::EvenOdd
     } else {
         Fill::NonZero
     }
 }
 
-fn blend_mode(value: u8) -> BlendMode {
-    if value == 1 {
+fn blend_mode(value: ffi::BlendMode) -> BlendMode {
+    if value == ffi::BlendMode::Multiply {
         BlendMode::new(Mix::Multiply, Compose::SrcOver)
     } else {
         BlendMode::new(Mix::Normal, Compose::SrcOver)
@@ -514,25 +595,22 @@ fn measure_path(elements: &[ffi::PathElement], scale: f64) -> PathMeasure {
     let mut last = (0.0, 0.0);
     let mut open = false;
     for element in elements {
+        let [p1, p2, p3] = element.points.map(|point| (point.x, point.y));
         match element.verb {
-            0 => {
+            render_ir::VERB_MOVE_TO => {
                 if open {
                     measure.line(last, first, scale);
                 }
-                first = (element.x1, element.y1);
+                first = p1;
                 last = first;
                 open = false;
             }
-            1 => {
-                let to = (element.x1, element.y1);
-                measure.line(last, to, scale);
-                last = to;
+            render_ir::VERB_LINE_TO => {
+                measure.line(last, p1, scale);
+                last = p1;
                 open = true;
             }
-            2 => {
-                let p1 = (element.x1, element.y1);
-                let p2 = (element.x2, element.y2);
-                let p3 = (element.x3, element.y3);
+            render_ir::VERB_CUBIC_TO => {
                 let control = (p1.0 - last.0).abs()
                     + (p1.1 - last.1).abs()
                     + (p2.0 - p1.0).abs()
@@ -543,7 +621,7 @@ fn measure_path(elements: &[ffi::PathElement], scale: f64) -> PathMeasure {
                 last = p3;
                 open = true;
             }
-            3 => {
+            render_ir::VERB_CLOSE => {
                 measure.line(last, first, scale);
                 last = first;
                 open = false;
@@ -645,7 +723,7 @@ fn scene_pop_transform(scene: &mut SceneBuilder) {
     }
 }
 
-fn scene_push_clip(scene: &mut SceneBuilder, rule: u8, elements: &[ffi::PathElement]) {
+fn scene_push_clip(scene: &mut SceneBuilder, rule: ffi::FillRule, elements: &[ffi::PathElement]) {
     scene.command_count += 1;
     scene.split_before_append();
     if let Some(path) = path(elements) {
@@ -674,7 +752,7 @@ fn scene_pop_clip(scene: &mut SceneBuilder) {
     scene.scene.pop_layer();
 }
 
-fn scene_push_layer(scene: &mut SceneBuilder, opacity: f64, blend: u8) {
+fn scene_push_layer(scene: &mut SceneBuilder, opacity: f64, blend: ffi::BlendMode) {
     scene.command_count += 1;
     scene.split_before_append();
     scene.load.add(LoadTally {
@@ -699,7 +777,7 @@ fn scene_pop_layer(scene: &mut SceneBuilder) {
 
 fn scene_fill_path(
     scene: &mut SceneBuilder,
-    rule: u8,
+    rule: ffi::FillRule,
     elements: &[ffi::PathElement],
     brush: ffi::Color,
 ) {
@@ -925,7 +1003,7 @@ fn scene_draw_image(
 
 fn scene_draw_line_pattern(
     scene: &mut SceneBuilder,
-    rule: u8,
+    rule: ffi::FillRule,
     outline: &[ffi::PathElement],
     style: ffi::LinePatternStyle,
 ) {
@@ -1032,7 +1110,7 @@ fn new_frame(header: ffi::FrameHeader) -> Box<FrameBuilder> {
 fn frame_add_pass(
     frame: &mut FrameBuilder,
     scene: &RetainedScene,
-    blend: u8,
+    blend: ffi::BlendMode,
     opacity: f64,
     isolated: bool,
     transform: ffi::Transform,
@@ -1519,7 +1597,7 @@ impl GroupCompositor {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         output: &wgpu::TextureView,
-        blend: u8,
+        blend: ffi::BlendMode,
         opacity: f32,
         timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
@@ -1547,7 +1625,7 @@ impl GroupCompositor {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            let pipelines: &[&wgpu::RenderPipeline] = if blend == 1 {
+            let pipelines: &[&wgpu::RenderPipeline] = if blend == ffi::BlendMode::Multiply {
                 &[&self.multiply_backdrop, &self.multiply_source]
             } else {
                 &[&self.source_over]
@@ -1996,7 +2074,7 @@ enum RenderStep {
     Batch(Box<Scene>),
     Group {
         batches: Vec<Scene>,
-        blend: u8,
+        blend: ffi::BlendMode,
         opacity: f32,
     },
 }
@@ -2188,7 +2266,8 @@ fn compose_steps(frame: &FrameBuilder) -> Result<Vec<RenderStep>, &'static str> 
         // whole accumulated frame — inside a batch it would only see the
         // content of that batch. Opacity applies to the pass content as a
         // whole, so it stays inline only while the content is one scene.
-        let composited = pass.blend != 0 || (pass.opacity < 1.0 && pass.scenes.len() > 1);
+        let composited = pass.blend != ffi::BlendMode::SourceOver
+            || (pass.opacity < 1.0 && pass.scenes.len() > 1);
         if composited {
             if batch_appends > 0 {
                 steps.push(RenderStep::Batch(Box::new(std::mem::replace(
@@ -3610,18 +3689,24 @@ mod tests {
         })
     }
 
+    fn path_element(verb: u8, x: f64, y: f64) -> ffi::PathElement {
+        ffi::PathElement {
+            verb,
+            points: [
+                render_ir::Point { x, y },
+                render_ir::Point::default(),
+                render_ir::Point::default(),
+            ],
+        }
+    }
+
     fn zigzag_path(lines: usize) -> Vec<ffi::PathElement> {
         let mut elements = vec![ffi::PathElement {
             verb: 0,
             ..ffi::PathElement::default()
         }];
         for index in 0..lines {
-            elements.push(ffi::PathElement {
-                verb: 1,
-                x1: index as f64,
-                y1: (index % 2) as f64,
-                ..ffi::PathElement::default()
-            });
+            elements.push(path_element(1, index as f64, (index % 2) as f64));
         }
         elements
     }
@@ -3632,7 +3717,12 @@ mod tests {
         let mut builder = begin_scene(1, ffi::Rect::default(), scale_hint);
         let path = zigzag_path(lines_each);
         for _ in 0..fills {
-            scene_fill_path(&mut builder, 1, &path, ffi::Color::default());
+            scene_fill_path(
+                &mut builder,
+                ffi::FillRule::Winding,
+                &path,
+                ffi::Color::default(),
+            );
         }
         finish_scene(builder)
     }
@@ -3669,9 +3759,14 @@ mod tests {
         let fills = budget / lines_each + 2;
         let mut builder = begin_scene(1, ffi::Rect::default(), 1.0);
         let path = zigzag_path(lines_each);
-        scene_push_clip(&mut builder, 1, &path);
+        scene_push_clip(&mut builder, ffi::FillRule::Winding, &path);
         for _ in 0..fills {
-            scene_fill_path(&mut builder, 1, &path, ffi::Color::default());
+            scene_fill_path(
+                &mut builder,
+                ffi::FillRule::Winding,
+                &path,
+                ffi::Color::default(),
+            );
         }
         scene_pop_clip(&mut builder);
         let retained = finish_scene(builder);
@@ -3691,7 +3786,7 @@ mod tests {
         frame_add_pass(
             &mut builder,
             &small,
-            0,
+            ffi::BlendMode::SourceOver,
             1.0,
             false,
             ffi::Transform {
@@ -3703,7 +3798,7 @@ mod tests {
         frame_add_pass(
             &mut builder,
             &split,
-            1,
+            ffi::BlendMode::Multiply,
             1.0,
             true,
             ffi::Transform {
@@ -3727,7 +3822,7 @@ mod tests {
                     batches.len(),
                     split.scenes.len()
                 );
-                assert_eq!(*blend, 1);
+                assert_eq!(*blend, ffi::BlendMode::Multiply);
                 assert_eq!(*opacity, 1.0);
             }
             RenderStep::Batch(_) => panic!("split blended pass was not grouped"),
@@ -3746,7 +3841,7 @@ mod tests {
         frame_add_pass(
             &mut builder,
             &split,
-            0,
+            ffi::BlendMode::SourceOver,
             1.0,
             false,
             ffi::Transform {
@@ -3797,7 +3892,7 @@ mod tests {
             frame_add_pass(
                 &mut builder,
                 &split,
-                0,
+                ffi::BlendMode::SourceOver,
                 1.0,
                 false,
                 ffi::Transform {
@@ -3856,12 +3951,7 @@ mod tests {
     }
 
     fn square_path(size: f64) -> Vec<ffi::PathElement> {
-        let point = |verb: u8, x1: f64, y1: f64| ffi::PathElement {
-            verb,
-            x1,
-            y1,
-            ..ffi::PathElement::default()
-        };
+        let point = path_element;
         vec![
             point(0, 0.0, 0.0),
             point(1, size, 0.0),
@@ -3883,7 +3973,12 @@ mod tests {
         let mut builder = begin_scene(1, bounds, 1.0);
         let path = square_path(1000.0);
         for _ in 0..fills {
-            scene_fill_path(&mut builder, 1, &path, ffi::Color::default());
+            scene_fill_path(
+                &mut builder,
+                ffi::FillRule::Winding,
+                &path,
+                ffi::Color::default(),
+            );
         }
         finish_scene(builder)
     }
@@ -3910,7 +4005,7 @@ mod tests {
             frame_add_pass(
                 &mut builder,
                 &split,
-                0,
+                ffi::BlendMode::SourceOver,
                 1.0,
                 false,
                 ffi::Transform {
