@@ -418,7 +418,7 @@ OnlineImageryDialog::OnlineImageryDialog(
 		this,
 		[this](const QModelIndex& index) {
 			selectCatalogIndex(index);
-			if (selected_source_)
+			if (selected_source_ || selected_remote_file_)
 				acceptSelection();
 		});
 	connect(
@@ -701,11 +701,24 @@ OnlineImageryDialog::~OnlineImageryDialog()
 }
 
 
+bool OnlineImageryDialog::hasSelectedSource() const
+{
+	return selected_source_.has_value();
+}
+
+
 const imagery::ResolvedImagerySource&
 OnlineImageryDialog::selectedSource() const
 {
 	Q_ASSERT(selected_source_);
 	return *selected_source_;
+}
+
+
+const std::optional<OnlineImageryDialog::RemoteFile>&
+OnlineImageryDialog::selectedRemoteFile() const
+{
+	return selected_remote_file_;
 }
 
 
@@ -812,6 +825,30 @@ void OnlineImageryDialog::showCatalogSource(
 		setSelectedSource(
 			source,
 			definition->metadata.name);
+		auto const cog = definition->extensions
+			.value(QStringLiteral("org.cascadeoc.maphub")).toObject()
+			.value(QStringLiteral("cog")).toObject();
+		auto const cog_url =
+			QUrl(cog.value(QStringLiteral("url")).toString());
+		// Mapper's raster reader displays 8-bit images only. Other COGs
+		// (analytic Float32 rasters) keep using the rendered tiles. The COG
+		// must live on the tiles' origin, which MapHubImageryCatalog
+		// verified to be the Map Studio origin.
+		auto const same_origin = !source.tile_urls.isEmpty()
+			&& imagery::TileNetworkManager::canonicalOrigin(cog_url)
+			   == imagery::TileNetworkManager::canonicalOrigin(
+				      QUrl(sourceUrlProbe(source.tile_urls.front().value)));
+		if (cog_url.isValid() && same_origin
+		    && cog.value(QStringLiteral("dataType")).toString()
+		       == QLatin1String("Byte"))
+		{
+			setSelectedRemoteFile(
+				{ RemoteFile::Raster, cog_url },
+				definition->metadata.name);
+			detail_crs_->setText(
+				tr("%1 (full resolution) · tiles as fallback")
+					.arg(cog.value(QStringLiteral("crs")).toString()));
+		}
 		setStatus(
 			tr("Review the source details, then add an immutable "
 			   "snapshot to this map."),
@@ -954,6 +991,22 @@ void OnlineImageryDialog::classifyManual()
 				: tr("Recognized a tiled source. Its URL contains "
 				     "credential-like query parameters that will be "
 				     "embedded in the map."),
+			manual_result_.warnings.isEmpty()
+				? QStyle::SP_DialogApplyButton
+				: QStyle::SP_MessageBoxWarning);
+		break;
+	case imagery::ManualImageryOutcome::RemoteFile:
+		clearSelectedSource();
+		setSelectedRemoteFile(
+			{ RemoteFile::Raster, manual_result_.remote_file_url },
+			manual_result_.suggested_name);
+		setStatus(
+			manual_result_.warnings.isEmpty()
+				? tr("Recognized a cloud-optimized GeoTIFF. It is read "
+				     "in its own coordinate reference system.")
+				: tr("Recognized a cloud-optimized GeoTIFF. Its URL "
+				     "contains credential-like query parameters that "
+				     "will be embedded in the map."),
 			manual_result_.warnings.isEmpty()
 				? QStyle::SP_DialogApplyButton
 				: QStyle::SP_MessageBoxWarning);
@@ -1171,6 +1224,7 @@ void OnlineImageryDialog::setSelectedSource(
 	const QString& suggested_name)
 {
 	selected_source_ = std::move(source);
+	selected_remote_file_.reset();
 	if (!suggested_name.trimmed().isEmpty())
 		display_name_->setText(suggested_name.trimmed());
 	add_button_->setEnabled(true);
@@ -1180,7 +1234,19 @@ void OnlineImageryDialog::setSelectedSource(
 void OnlineImageryDialog::clearSelectedSource()
 {
 	selected_source_.reset();
+	selected_remote_file_.reset();
 	add_button_->setEnabled(false);
+}
+
+
+void OnlineImageryDialog::setSelectedRemoteFile(
+	RemoteFile file,
+	const QString& suggested_name)
+{
+	selected_remote_file_ = std::move(file);
+	if (!suggested_name.trimmed().isEmpty())
+		display_name_->setText(suggested_name.trimmed());
+	add_button_->setEnabled(true);
 }
 
 
@@ -1318,6 +1384,8 @@ void OnlineImageryDialog::manageNetworkPermissions()
 QVector<QUrl> OnlineImageryDialog::selectedRequestUrls() const
 {
 	QVector<QUrl> urls;
+	if (selected_remote_file_)
+		urls.push_back(selected_remote_file_->url);
 	if (!selected_source_)
 		return urls;
 	for (auto const& tile : selected_source_->tile_urls)
@@ -1328,7 +1396,7 @@ QVector<QUrl> OnlineImageryDialog::selectedRequestUrls() const
 
 void OnlineImageryDialog::acceptSelection()
 {
-	if (!selected_source_)
+	if (!selected_source_ && !selected_remote_file_)
 		return;
 	auto const urls = selectedRequestUrls();
 	bool insecure = false;
@@ -1383,7 +1451,10 @@ void OnlineImageryDialog::acceptSelection()
 			return;
 	}
 	if (display_name_->text().trimmed().isEmpty())
-		display_name_->setText(selected_source_->metadata.name);
+		display_name_->setText(
+			selected_source_
+				? selected_source_->metadata.name
+				: selected_remote_file_->url.fileName());
 	accept();
 }
 

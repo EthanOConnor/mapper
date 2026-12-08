@@ -200,12 +200,6 @@ void ManualImagerySourceTest::classifiesDiscoveryAndUnsupportedServices()
 			QStringLiteral("https://maps.example.test/wmts"),
 			imagery::ManualImageryInputKind::Wmts,
 		},
-		std::pair {
-			QStringLiteral(
-				"https://data.example.test/orthophoto.tiff"
-			),
-			imagery::ManualImageryInputKind::CloudOptimizedGeoTiff,
-		},
 	})
 	{
 		auto const result =
@@ -218,6 +212,32 @@ void ManualImagerySourceTest::classifiesDiscoveryAndUnsupportedServices()
 		QVERIFY(!result.detail.isEmpty());
 		QVERIFY(!result.source);
 	}
+
+	// Cloud-optimized GeoTIFFs open as remote GDAL rasters.
+	auto const cog = imagery::ManualImagerySource::classify(
+		QStringLiteral("https://data.example.test/dir/orthophoto.TIFF?v=2"));
+	QCOMPARE(cog.outcome, imagery::ManualImageryOutcome::RemoteFile);
+	QCOMPARE(
+		cog.input_kind,
+		imagery::ManualImageryInputKind::CloudOptimizedGeoTiff);
+	QCOMPARE(
+		cog.remote_file_url,
+		QUrl(QStringLiteral("https://data.example.test/dir/orthophoto.TIFF?v=2")));
+	QCOMPARE(cog.suggested_name, QStringLiteral("orthophoto.TIFF"));
+	QVERIFY(cog.detail.isEmpty());
+	QVERIFY(!cog.source);
+	QVERIFY(!cog.isDirect());
+
+	// A credential-like query still warns; the URL goes into the map.
+	auto const keyed = imagery::ManualImagerySource::classify(
+		QStringLiteral("https://data.example.test/cog.tif?api_key=abc"));
+	QCOMPARE(keyed.outcome, imagery::ManualImageryOutcome::RemoteFile);
+	QVERIFY(!keyed.warnings.isEmpty());
+
+	// Tile templates ending in .tif stay tile templates.
+	auto const tiles = imagery::ManualImagerySource::classify(
+		QStringLiteral("https://tiles.example.test/{z}/{x}/{y}.tif"));
+	QVERIFY(tiles.outcome != imagery::ManualImageryOutcome::RemoteFile);
 }
 
 

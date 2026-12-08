@@ -1141,4 +1141,131 @@ void MapHubWorkspaceTest::
            QStringLiteral("New aerial"));
 }
 
+void MapHubWorkspaceTest::carriesValidatedCogMetadata() {
+  auto const token = QString(64, QLatin1Char('e'));
+  auto const cog_token = QString(64, QLatin1Char('f'));
+  QJsonObject map_studio_template{
+      {QStringLiteral("id"), QStringLiteral("t7")},
+      {QStringLiteral("map_id"), QStringLiteral("m1")},
+      {QStringLiteral("title"), QStringLiteral("Orthophoto")},
+      {QStringLiteral("generation_token"), token},
+      {QStringLiteral("tile_url_template"),
+       QString(QStringLiteral("https://maps.example.test/api/v2/templates/t7/") +
+               token + QStringLiteral("/{z}/{x}/{y}.png"))},
+      {QStringLiteral("format"), QStringLiteral("image/png")},
+      {QStringLiteral("min_zoom"), 10},
+      {QStringLiteral("max_zoom"), 18},
+      {QStringLiteral("cog"),
+       QJsonObject{
+           {QStringLiteral("url"),
+            QString(QStringLiteral("https://maps.example.test/api/v2/templates/t7/") +
+                    cog_token + QStringLiteral("/cog.tif"))},
+           {QStringLiteral("crs"), QStringLiteral("EPSG:6596")},
+           {QStringLiteral("size_bytes"), 123456789},
+           {QStringLiteral("width"), 20000},
+           {QStringLiteral("height"), 16000},
+           {QStringLiteral("bands"), 3},
+           {QStringLiteral("data_type"), QStringLiteral("Byte")},
+           {QStringLiteral("bounds_native"), QJsonArray{1.0, 2.0, 3.0, 4.0}},
+           {QStringLiteral("etag"),
+            QString(QLatin1Char('"') + cog_token + QLatin1Char('"'))},
+       }},
+  };
+  auto const manifest_url =
+      QStringLiteral("https://maps.example.test/api/v2/maps/m1");
+  auto const map = QJsonObject{{QStringLiteral("id"), QStringLiteral("m1")},
+                               {QStringLiteral("title"), QStringLiteral("M")}};
+
+  auto cogOf = [&](const QJsonObject &t) {
+    auto const manifest =
+        MapHubImageryCatalog::manifestFromMapStudio(map, QJsonArray{t});
+    QString error;
+    auto const document =
+        MapHubImageryCatalog::catalogDocument(manifest, manifest_url, &error);
+    if (!error.isEmpty() || document.isEmpty())
+      return QJsonObject{{QStringLiteral("failed"), error}};
+    auto const source =
+        document.value(QStringLiteral("sources")).toArray().first().toObject();
+    // The tile layer always remains.
+    if (source.value(QStringLiteral("tiles")).toArray().size() != 1)
+      return QJsonObject{{QStringLiteral("failed"), QStringLiteral("tiles")}};
+    return source.value(QStringLiteral("extensions"))
+        .toObject()
+        .value(QStringLiteral("org.cascadeoc.maphub"))
+        .toObject()
+        .value(QStringLiteral("cog"))
+        .toObject();
+  };
+
+  auto const cog = cogOf(map_studio_template);
+  QVERIFY2(!cog.contains(QStringLiteral("failed")),
+           qPrintable(cog.value(QStringLiteral("failed")).toString()));
+  QCOMPARE(cog.value(QStringLiteral("url")).toString(),
+           QString(QStringLiteral("https://maps.example.test/api/v2/templates/t7/") +
+                   cog_token + QStringLiteral("/cog.tif")));
+  QCOMPARE(cog.value(QStringLiteral("dataType")).toString(),
+           QStringLiteral("Byte"));
+  QCOMPARE(cog.value(QStringLiteral("crs")).toString(),
+           QStringLiteral("EPSG:6596"));
+  QCOMPARE(cog.value(QStringLiteral("sizeBytes")).toDouble(), 123456789.0);
+  QCOMPARE(cog.value(QStringLiteral("bands")).toInt(), 3);
+  QCOMPARE(cog.value(QStringLiteral("boundsNative")).toArray().size(), 4);
+
+  // The installed catalog keeps the extension object.
+  {
+    auto const manifest = MapHubImageryCatalog::manifestFromMapStudio(
+        map, QJsonArray{map_studio_template});
+    auto const document =
+        MapHubImageryCatalog::catalogDocument(manifest, manifest_url);
+    auto const read = imagery::OicCatalogReader::read(
+        QJsonDocument(document).toJson(QJsonDocument::Compact));
+    QCOMPARE(read.catalog.sources.size(), 1);
+    QCOMPARE(read.catalog.sources.first()
+                 .extensions.value(QStringLiteral("org.cascadeoc.maphub"))
+                 .toObject()
+                 .value(QStringLiteral("cog"))
+                 .toObject()
+                 .value(QStringLiteral("url"))
+                 .toString(),
+             cog.value(QStringLiteral("url")).toString());
+  }
+
+  // An unusable COG is dropped; the tiles stay.
+  auto with_cog_field = [&](const QString &key, const QJsonValue &value) {
+    auto t = map_studio_template;
+    auto c = t.value(QStringLiteral("cog")).toObject();
+    if (value.isUndefined())
+      c.remove(key);
+    else
+      c.insert(key, value);
+    t.insert(QStringLiteral("cog"), c);
+    return t;
+  };
+  for (auto const &t : {
+           with_cog_field(QStringLiteral("url"),
+                          QStringLiteral("https://elsewhere.example.test/a/cog.tif")),
+           with_cog_field(QStringLiteral("url"),
+                          QStringLiteral("http://maps.example.test/a/cog.tif")),
+           with_cog_field(QStringLiteral("url"),
+                          QStringLiteral("https://maps.example.test:8443/a/cog.tif")),
+           with_cog_field(QStringLiteral("url"),
+                          QStringLiteral("https://maps.example.test/a/cog.tif?token=x")),
+           with_cog_field(QStringLiteral("url"),
+                          QStringLiteral("https://user@maps.example.test/a/cog.tif")),
+           with_cog_field(QStringLiteral("size_bytes"), 0),
+           with_cog_field(QStringLiteral("size_bytes"), QJsonValue::Undefined),
+           with_cog_field(QStringLiteral("data_type"), QJsonValue::Undefined),
+           with_cog_field(QStringLiteral("crs"), QJsonValue::Undefined),
+       }) {
+    auto const dropped = cogOf(t);
+    QVERIFY2(!dropped.contains(QStringLiteral("failed")),
+             qPrintable(dropped.value(QStringLiteral("failed")).toString()));
+    QVERIFY(dropped.isEmpty());
+  }
+
+  auto without = map_studio_template;
+  without.insert(QStringLiteral("cog"), QJsonValue(QJsonValue::Null));
+  QVERIFY(cogOf(without).isEmpty());
+}
+
 QTEST_GUILESS_MAIN(MapHubWorkspaceTest)

@@ -361,12 +361,16 @@ ManualImageryDiscoveryResult ManualImagerySource::classify(
 		    QRegularExpression::CaseInsensitiveOption
 	    ).match(path).hasMatch())
 	{
-		result.outcome = ManualImageryOutcome::Unsupported;
+		// Opened as a native-CRS GDAL raster through Mapper's network
+		// stack (MapperVsi). Whether it is really a tiled 8-bit COG is only
+		// known after reading its header.
+		result.outcome = ManualImageryOutcome::RemoteFile;
 		result.input_kind =
 			ManualImageryInputKind::CloudOptimizedGeoTiff;
-		result.detail = tr(
-			"Cloud Optimized GeoTIFF sources are recognized but are not supported by the tiled raster runtime."
-		);
+		result.remote_file_url = probe;
+		auto const file_name = probe.fileName();
+		if (!file_name.isEmpty())
+			result.suggested_name = file_name;
 		return result;
 	}
 
