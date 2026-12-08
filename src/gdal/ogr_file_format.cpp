@@ -93,6 +93,32 @@ namespace OpenOrienteering {
 
 namespace {
 	
+	/**
+	 * Creates the GDAL SRS for the map's projected CRS.
+	 * 
+	 * OSRSetFromUserInputEx accepts the PROJ strings which Mapper stores as
+	 * well as specs such as EPSG:n and WKT, which OSRImportFromProj4 rejects.
+	 * File and network access are not allowed for specs read from map files.
+	 * The axis order is easting/northing, matching Georeferencing.
+	 * 
+	 * Returns a null SRS on failure, with the GDAL error in \a error.
+	 */
+	ogr::unique_srs makeMapSrs(const Georeferencing& georef, OGRErr* error = nullptr)
+	{
+		auto srs = ogr::unique_srs { OSRNewSpatialReference(nullptr) };
+		auto const spec = georef.getProjectedCRSSpec().toUtf8();
+		const char* const options[] = { "ALLOW_NETWORK_ACCESS=NO", "ALLOW_FILE_ACCESS=NO", nullptr };
+		auto const result = spec.isEmpty() ? OGRERR_CORRUPT_DATA
+		                                   : OSRSetFromUserInputEx(srs.get(), spec.constData(), options);
+		if (error)
+			*error = result;
+		if (result != OGRERR_NONE)
+			return {};
+		OSRSetAxisMappingStrategy(srs.get(), OAMS_TRADITIONAL_GIS_ORDER);
+		return srs;
+	}
+	
+	
 	void applyPenWidth(OGRStyleToolH tool, LineSymbol* line_symbol)
 	{
 		int is_null;
@@ -784,22 +810,18 @@ void OgrFileImport::setGeoreferencingImportEnabled(bool enabled)
 
 ogr::unique_srs OgrFileImport::srsFromMap()
 {
-	auto srs = ogr::unique_srs(OSRNewSpatialReference(nullptr));
 	auto& georef = map->getGeoreferencing();
 	if (georef.getState() == Georeferencing::Geospatial)
 	{
-		OSRSetProjCS(srs.get(), "Projected map SRS");
-		OSRSetWellKnownGeogCS(srs.get(), "WGS84");
-		auto spec = QByteArray(georef.getProjectedCRSSpec().toLatin1());
-		auto error = OSRImportFromProj4(srs.get(), spec.constData());
-		if (!error)
+		OGRErr error = OGRERR_NONE;
+		if (auto srs = makeMapSrs(georef, &error))
 			return srs;
 		
 		addWarning(tr("Unable to setup \"%1\" SRS for GDAL: %2")
-		           .arg(QString::fromLatin1(spec), QString::number(error)));
-		srs.reset(OSRNewSpatialReference(nullptr));
+		           .arg(georef.getProjectedCRSSpec(), QString::number(error)));
 	}
 	
+	auto srs = ogr::unique_srs(OSRNewSpatialReference(nullptr));
 	OSRSetLocalCS(srs.get(), "Local SRS");
 	return srs;
 }
@@ -1900,11 +1922,9 @@ bool OgrFileImport::checkGeoreferencing(const QString& path, const Georeferencin
 // static
 bool OgrFileImport::checkGeoreferencing(GDALDatasetH data_source, const Georeferencing& georef)
 {
-	auto spec = QByteArray(georef.getProjectedCRSSpec().toLatin1());
-	auto map_srs = ogr::unique_srs { OSRNewSpatialReference(nullptr) };
-	OSRSetProjCS(map_srs.get(), "Projected map SRS");
-	OSRSetWellKnownGeogCS(map_srs.get(), "WGS84");
-	OSRImportFromProj4(map_srs.get(), spec.constData());
+	auto map_srs = makeMapSrs(georef);
+	if (!map_srs)
+		return false;
 	
 	bool suitable_srs_found = false;
 	auto num_layers = GDALDatasetGetLayerCount(data_source);
@@ -2209,18 +2229,17 @@ void OgrFileExport::setupGeoreferencing(GDALDriverH po_driver)
 	}
 
 	// Make sure GDAL can work with the georeferencing info
-	map_srs = ogr::unique_srs { OSRNewSpatialReference(nullptr) };
 	if (!local_only)
 	{
-		OSRSetProjCS(map_srs.get(), "Projected map SRS");
-		OSRSetWellKnownGeogCS(map_srs.get(), "WGS84");
-		auto spec = QByteArray(georef.getProjectedCRSSpec().toLatin1());
-		if (OSRImportFromProj4(map_srs.get(), spec.constData()) != OGRERR_NONE)
+		map_srs = makeMapSrs(georef);
+		if (!map_srs)
 		{
 			local_only = true;
 			addWarning(tr("Failed to properly export the georeferencing info. Local georeferencing only."));
 		}
 	}
+	if (!map_srs)
+		map_srs = ogr::unique_srs { OSRNewSpatialReference(nullptr) };
 
 	/**
 	 * Only certain drivers work without georeferencing info.

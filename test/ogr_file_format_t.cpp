@@ -17,6 +17,7 @@
  *    along with OpenOrienteering.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <cmath>
 #include <memory>
 
 #include <QtTest>
@@ -39,6 +40,7 @@
 #include "core/georeferencing.h"
 #include "core/latlon.h"
 #include "core/map.h"
+#include "core/map_coord.h"
 #include "core/map_part.h"
 #include "core/objects/object.h"
 #include "core/map_color.h"
@@ -77,6 +79,20 @@ int linearPointCount(const char* wkt)
 	auto const count = OGR_G_GetPointCount(line);
 	OGR_G_DestroyGeometry(linear);
 	return count;
+}
+
+PointSymbol* addPointSymbol(Map& map, const QString& name)
+{
+	auto* color = new MapColor(QStringLiteral("Black"), 0);
+	color->setCmyk({0, 0, 0, 1});
+	color->setRgbFromCmyk();
+	map.addColor(color, 0);
+	auto* symbol = new PointSymbol();
+	symbol->setName(name);
+	symbol->setInnerColor(color);
+	symbol->setInnerRadius(500);
+	map.addSymbol(symbol, 0);
+	return symbol;
 }
 
 bool hasWarningContaining(const Importer& importer, const QString& text)
@@ -345,16 +361,7 @@ private slots:
 			georef.setProjectedCRS({}, QStringLiteral("+proj=utm +zone=32 +datum=WGS84 +no_defs"));
 			georef.setGeographicRefPoint({50, 9});
 			map.setGeoreferencing(georef);
-			auto* color = new MapColor(QStringLiteral("Black"), 0);
-			color->setCmyk({0, 0, 0, 1});
-			color->setRgbFromCmyk();
-			map.addColor(color, 0);
-			auto* symbol = new PointSymbol();
-			symbol->setName(symbol_name);
-			symbol->setInnerColor(color);
-			symbol->setInnerRadius(500);
-			map.addSymbol(symbol, 0);
-			auto* point = new PointObject(symbol);
+			auto* point = new PointObject(addPointSymbol(map, symbol_name));
 			point->setPosition(MapCoord(10.0, 10.0));
 			map.getPart(0)->addObject(point);
 
@@ -384,6 +391,65 @@ private slots:
 		GDALClose(dataset);
 		QVERIFY(layer);
 		QCOMPARE(name, symbol_name);
+	}
+
+	void exportsMapWithEpsgSpec()
+	{
+		if (!GDALGetDriverByName("GPKG"))
+			QSKIP("GDAL GPKG driver not available");
+
+		QTemporaryDir dir;
+		QVERIFY(dir.isValid());
+		auto const path = QDir(dir.path()).filePath(QStringLiteral("epsg.gpkg"));
+
+		Map map;
+		Georeferencing georef;
+		georef.setScaleDenominator(10000);
+		georef.setProjectedCRS({}, QStringLiteral("EPSG:6596"));
+		georef.setGeographicRefPoint({47.6, -122.3});
+		QCOMPARE(georef.getState(), Georeferencing::Geospatial);
+		map.setGeoreferencing(georef);
+		auto* point = new PointObject(addPointSymbol(map, QStringLiteral("Point")));
+		auto const position = MapCoord(12.5, -7.25);
+		point->setPosition(position);
+		map.getPart(0)->addObject(point);
+		auto const expected = map.getGeoreferencing().toProjectedCoords(MapCoordF(position));
+
+		auto const* format = FileFormats.findFormat("OGR-export-GPKG");
+		QVERIFY(format);
+		auto exporter = format->makeExporter(path, &map, nullptr);
+		QVERIFY(bool(exporter));
+		QVERIFY(exporter->doExport());
+		for (auto const& warning : exporter->warnings())
+			QVERIFY2(!warning.contains(QStringLiteral("georeferencing")), qPrintable(warning));
+
+		auto* dataset = GDALOpenEx(path.toUtf8().constData(), GDAL_OF_VECTOR, nullptr, nullptr, nullptr);
+		QVERIFY(dataset);
+		QByteArray authority_code;
+		double x = 0, y = 0;
+		bool found = false;
+		if (auto* layer = GDALDatasetGetLayerByName(dataset, "epsg_points"))
+		{
+			if (auto* srs = OGR_L_GetSpatialRef(layer))
+				authority_code = OSRGetAuthorityCode(srs, nullptr);
+			OGR_L_ResetReading(layer);
+			if (auto* feature = OGR_L_GetNextFeature(layer))
+			{
+				if (auto* geometry = OGR_F_GetGeometryRef(feature))
+				{
+					x = OGR_G_GetX(geometry, 0);
+					y = OGR_G_GetY(geometry, 0);
+					found = true;
+				}
+				OGR_F_Destroy(feature);
+			}
+		}
+		GDALClose(dataset);
+		QCOMPARE(authority_code, QByteArray("6596"));
+		QVERIFY(found);
+		// The exported projected coordinates are Georeferencing's own.
+		QVERIFY2(std::abs(x - expected.x()) < 1e-6, qPrintable(QString::number(x - expected.x())));
+		QVERIFY2(std::abs(y - expected.y()) < 1e-6, qPrintable(QString::number(y - expected.y())));
 	}
 
 };
