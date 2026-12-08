@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
+#include <cstddef>
 #include <deque>
 #include <limits>
 #include <mutex>
@@ -29,37 +30,17 @@ namespace {
 
 namespace ffi = vello_ffi;
 
-ffi::Transform ffiTransform(Transform value)
-{
-	ffi::Transform out;
-	out.m11 = value.m11;
-	out.m12 = value.m12;
-	out.m21 = value.m21;
-	out.m22 = value.m22;
-	out.dx = value.dx;
-	out.dy = value.dy;
-	return out;
-}
-
-ffi::Rect ffiRect(Rect value)
-{
-	ffi::Rect out;
-	out.x = value.x;
-	out.y = value.y;
-	out.width = value.width;
-	out.height = value.height;
-	return out;
-}
-
-ffi::Color ffiColor(Color value)
-{
-	ffi::Color out;
-	out.red = value.red;
-	out.green = value.green;
-	out.blue = value.blue;
-	out.alpha = value.alpha;
-	return out;
-}
+// The bridge passes these RenderIR types by value and in slices to Rust
+// mirrors (render_ir in lib.rs). cxx checks only their triviality, so pin
+// the layouts which the Rust side asserts as well.
+static_assert(sizeof(Point) == 16 && offsetof(Point, y) == 8);
+static_assert(sizeof(Rect) == 32 && offsetof(Rect, height) == 24);
+static_assert(sizeof(Transform) == 48 && offsetof(Transform, dy) == 40);
+static_assert(sizeof(Color) == 8 && offsetof(Color, alpha) == 6);
+static_assert(sizeof(PathVerb) == 1);
+static_assert(sizeof(PathElement) == 56
+              && offsetof(PathElement, verb) == 0
+              && offsetof(PathElement, points) == 8);
 
 ffi::Stroke ffiStroke(StrokeStyle value)
 {
@@ -74,54 +55,24 @@ ffi::Stroke ffiStroke(StrokeStyle value)
 	return out;
 }
 
-std::uint8_t ffiFillRule(FillRule value)
-{
-	return value == FillRule::OddEven ? 0 : 1;
-}
-
-std::uint8_t ffiBlend(BlendMode value)
-{
-	return value == BlendMode::Multiply ? 1 : 0;
-}
-
 template<typename T>
 rust::Slice<const T> slice(const std::vector<T>& values)
 {
 	return { values.data(), values.size() };
 }
 
-class PathCache
+/** The path's own elements, or none for a null path. */
+rust::Slice<const PathElement> elements(const PathPtr& path)
 {
-public:
-	const std::vector<ffi::PathElement>& get(const PathPtr& path)
-	{
-		if (!path)
-			return empty_;
-		auto const found = paths_.find(path.get());
-		if (found != paths_.end())
-			return found->second;
+	if (!path)
+		return {};
+	return slice(path->elements());
+}
 
-		std::vector<ffi::PathElement> elements;
-		elements.reserve(path->elements().size());
-		for (auto const& source : path->elements())
-		{
-			ffi::PathElement element;
-			element.verb = std::uint8_t(source.verb);
-			element.x1 = source.points[0].x;
-			element.y1 = source.points[0].y;
-			element.x2 = source.points[1].x;
-			element.y2 = source.points[1].y;
-			element.x3 = source.points[2].x;
-			element.y3 = source.points[2].y;
-			elements.push_back(element);
-		}
-		return paths_.emplace(path.get(), std::move(elements)).first->second;
-	}
-
-private:
-	std::unordered_map<const Path*, std::vector<ffi::PathElement>> paths_;
-	std::vector<ffi::PathElement> empty_;
-};
+FillRule fillRule(const PathPtr& path)
+{
+	return path ? path->fillRule() : FillRule::OddEven;
+}
 
 /** The inverse map, or nullopt for a (nearly) singular transform. */
 std::optional<Transform> inverted(const Transform& transform)
@@ -317,15 +268,14 @@ public:
 			scenes.erase(found);
 		}
 
-		auto builder = ffi::begin_scene(ir->revision, ffiRect(ir->world_bounds), ir->scale_hint);
-		PathCache paths;
+		auto builder = ffi::begin_scene(ir->revision, ir->world_bounds, ir->scale_hint);
 		for (auto const& command : ir->commands)
 		{
 			std::visit([&](auto const& op) {
 				using T = std::decay_t<decltype(op)>;
 				if constexpr (std::is_same_v<T, PushTransform>)
 				{
-					ffi::scene_push_transform(*builder, ffiTransform(op.transform));
+					ffi::scene_push_transform(*builder, op.transform);
 				}
 				else if constexpr (std::is_same_v<T, PopTransform>)
 				{
@@ -333,10 +283,7 @@ public:
 				}
 				else if constexpr (std::is_same_v<T, PushClip>)
 				{
-					auto const& elements = paths.get(op.path);
-					ffi::scene_push_clip(*builder,
-					                     op.path ? ffiFillRule(op.path->fillRule()) : 0,
-					                     slice(elements));
+					ffi::scene_push_clip(*builder, fillRule(op.path), elements(op.path));
 				}
 				else if constexpr (std::is_same_v<T, PopClip>)
 				{
@@ -344,7 +291,7 @@ public:
 				}
 				else if constexpr (std::is_same_v<T, PushLayer>)
 				{
-					ffi::scene_push_layer(*builder, op.opacity, ffiBlend(op.blend));
+					ffi::scene_push_layer(*builder, op.opacity, op.blend);
 				}
 				else if constexpr (std::is_same_v<T, PopLayer>)
 				{
@@ -352,54 +299,43 @@ public:
 				}
 				else if constexpr (std::is_same_v<T, FillPath>)
 				{
-					auto const& elements = paths.get(op.path);
-					ffi::scene_fill_path(*builder,
-					                    op.path ? ffiFillRule(op.path->fillRule()) : 0,
-					                    slice(elements), ffiColor(op.color));
+					ffi::scene_fill_path(*builder, fillRule(op.path), elements(op.path), op.color);
 				}
 				else if constexpr (std::is_same_v<T, StrokePath>)
 				{
-					auto const& elements = paths.get(op.path);
 					ffi::scene_stroke_path(
-						*builder, slice(elements), ffiColor(op.color), ffiStroke(op.style),
+						*builder, elements(op.path), op.color, ffiStroke(op.style),
 						slice(op.style.dash_pattern), op.style.dash_offset
 					);
 				}
 				else if constexpr (std::is_same_v<T, FillEllipse>)
 				{
-					ffi::scene_fill_ellipse(*builder, ffiRect(op.bounds), ffiColor(op.color));
+					ffi::scene_fill_ellipse(*builder, op.bounds, op.color);
 				}
 				else if constexpr (std::is_same_v<T, StrokeEllipse>)
 				{
-					ffi::scene_stroke_ellipse(
-						*builder, ffiRect(op.bounds), ffiColor(op.color), ffiStroke(op.style)
-					);
+					ffi::scene_stroke_ellipse(*builder, op.bounds, op.color, ffiStroke(op.style));
 				}
 				else if constexpr (std::is_same_v<T, DrawImage>)
 				{
 					if (!op.image || op.image->bytes().empty())
 						throw std::logic_error("Vello received invalid immutable image data");
 					auto const image = retainImage(op.image);
-					auto const accepted = ffi::scene_draw_image(
-						*builder, *image->image, ffiRect(op.source),
-						ffiTransform(op.image_to_scene), op.opacity
+					// Throws rust::Error with Vello's reason.
+					ffi::scene_draw_image(
+						*builder, *image->image, op.source, op.image_to_scene, op.opacity
 					);
-					if (!accepted)
-						throw std::logic_error("Vello rejected immutable image data");
 				}
 				else if constexpr (std::is_same_v<T, DrawLinePattern>)
 				{
-					auto const& elements = paths.get(op.outline);
 					ffi::LinePatternStyle style;
-					style.color = ffiColor(op.color);
+					style.color = op.color;
 					style.angle = op.angle;
 					style.spacing = op.spacing;
 					style.offset = op.offset;
 					style.line_width = op.line_width;
 					ffi::scene_draw_line_pattern(
-						*builder,
-						op.outline ? ffiFillRule(op.outline->fillRule()) : 0,
-						slice(elements), style
+						*builder, fillRule(op.outline), elements(op.outline), style
 					);
 				}
 			}, command);
@@ -468,15 +404,14 @@ public:
 		header.surface_sequence = submission.surface.sequence;
 		header.width = submission.surface.physical_width;
 		header.height = submission.surface.physical_height;
-		header.world_to_surface = ffiTransform(world_transform);
-		header.background = ffiColor(submission.background);
+		header.world_to_surface = world_transform;
+		header.background = submission.background;
 		auto request = ffi::new_frame(header);
 		for (auto const& pass : generation.passes)
 		{
 			ffi::frame_add_pass(
-				*request, *pass.scene->scene, ffiBlend(pass.blend), pass.opacity, pass.isolated,
-				ffiTransform(pass.space == VectorPass::Space::World
-				             ? world_transform : viewport_transform)
+				*request, *pass.scene->scene, pass.blend, pass.opacity, pass.isolated,
+				pass.space == VectorPass::Space::World ? world_transform : viewport_transform
 			);
 		}
 		return request;
@@ -744,15 +679,25 @@ std::optional<VelloImage> VelloRenderer::renderOffscreen(
 		auto generation = impl_->encodeGeneration(frame);
 		return impl_->buildFrame(*generation, view);
 	}();
-	auto pixels = ffi::renderer_render_offscreen(*impl_->renderer, std::move(request));
-	auto const expected_size = std::size_t(width) * std::size_t(height) * 4;
-	if (pixels.size() != expected_size)
-		return std::nullopt;
-	return VelloImage {
+	auto image = VelloImage {
 		width,
 		height,
-		{ pixels.begin(), pixels.end() },
+		std::vector<std::uint8_t>(std::size_t(width) * std::size_t(height) * 4),
 	};
+	try
+	{
+		// Vello writes the rows straight into the image; lastError() keeps
+		// the reason for a failure.
+		ffi::renderer_render_offscreen(
+			*impl_->renderer, std::move(request),
+			rust::Slice<std::uint8_t> { image.rgba8.data(), image.rgba8.size() }
+		);
+	}
+	catch (const std::exception&)  // rust::Error
+	{
+		return std::nullopt;
+	}
+	return image;
 }
 
 std::optional<VelloFrameResult> VelloRenderer::takeResult()
@@ -779,6 +724,11 @@ std::string VelloRenderer::lastError() const
 	}
 	auto const error = ffi::renderer_last_error(*impl_->renderer);
 	return { error.data(), error.size() };
+}
+
+void VelloRenderer::setPipelineCacheDirectory(const std::string& directory)
+{
+	ffi::set_pipeline_cache_dir(rust::Str { directory.data(), directory.size() });
 }
 
 void VelloRenderer::injectFrameFailuresForTesting(unsigned count)

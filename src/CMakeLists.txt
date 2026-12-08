@@ -71,6 +71,8 @@ add_library(Mapper::RenderIR ALIAS mapper-render-ir)
 mapper_target_defaults(mapper-render-ir)
 target_include_directories(mapper-render-ir PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 set_target_properties(mapper-render-ir PROPERTIES AUTOMOC OFF AUTOUIC OFF)
+# The Rust bridge binds the IR's value types directly (render/render_ir.h).
+target_link_libraries(mapper-vello-cxx PUBLIC Mapper::RenderIR)
 
 # The production screen backend is a replaceable consumer of immutable frame
 # packets. Keep it out of the application library so a future backend can

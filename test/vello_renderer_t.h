@@ -17,8 +17,12 @@ private slots:
 	void initTestCase();
 	void typedEncoderRetainsImmutableScenes();
 	void contentEncodingIsAsynchronous();
+	void invalidImageReportsVelloReason();
+	void offscreenOutputIsTightlyPacked();
 	void missingNativeTargetIsRetriable();
 	void offscreenGpuMatchesReference();
+	void irValueTypesCrossTheBridgeIntact();
+	void groupCompositionIsExactAcrossBatches();
 	void cubicBezierRemainsCurvedOnGpu();
 	void affineImageSourceCropMatchesReference();
 	void premultipliedImageMatchesReference();

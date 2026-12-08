@@ -3,6 +3,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use flume::{Receiver, Sender, TryRecvError, TrySendError};
 use raw_window_handle::{
@@ -11,13 +12,12 @@ use raw_window_handle::{
     WaylandWindowHandle, Win32WindowHandle, WindowsDisplayHandle, XcbDisplayHandle,
     XcbWindowHandle,
 };
-use vello::kurbo::{Affine, BezPath, Cap, Ellipse, Join, Rect, Stroke};
+use vello::kurbo::{Affine, BezPath, Cap, Ellipse, Join, Rect, Shape, Stroke};
 use vello::peniko::{
     BlendMode, Blob, Color, ColorStop, Compose, Extend, Fill, Gradient, ImageAlphaType, ImageBrush,
     ImageData, ImageFormat, ImageQuality, ImageSampler, Mix,
 };
 use vello::wgpu;
-use vello::wgpu::util::TextureBlitter;
 use vello::{AaConfig, AaSupport, RenderParams, Renderer as VelloRenderer};
 use vello::{RendererOptions, Scene};
 
@@ -34,41 +34,35 @@ mod ffi {
         height: u32,
     }
 
-    #[derive(Clone, Copy, Default)]
-    struct Transform {
-        m11: f64,
-        m12: f64,
-        m21: f64,
-        m22: f64,
-        dx: f64,
-        dy: f64,
+    /// `render::FillRule` (render_ir.h); cxx asserts the values match.
+    #[namespace = "OpenOrienteering::render"]
+    #[derive(Debug)]
+    #[repr(u8)]
+    enum FillRule {
+        OddEven,
+        Winding,
     }
 
-    #[derive(Clone, Copy, Default)]
-    struct Rect {
-        x: f64,
-        y: f64,
-        width: f64,
-        height: f64,
+    /// `render::BlendMode` (render_ir.h); cxx asserts the values match.
+    #[namespace = "OpenOrienteering::render"]
+    #[derive(Debug)]
+    #[repr(u8)]
+    enum BlendMode {
+        SourceOver,
+        Multiply,
     }
 
-    #[derive(Clone, Copy, Default)]
-    struct Color {
-        red: u16,
-        green: u16,
-        blue: u16,
-        alpha: u16,
-    }
-
-    #[derive(Clone, Copy, Default)]
-    struct PathElement {
-        verb: u8,
-        x1: f64,
-        y1: f64,
-        x2: f64,
-        y2: f64,
-        x3: f64,
-        y3: f64,
+    // The RenderIR value types themselves cross the bridge, so paths pass as
+    // slices of the C++ IR's own elements without conversion.
+    #[namespace = "OpenOrienteering::render"]
+    unsafe extern "C++" {
+        include!("render/render_ir.h");
+        type FillRule;
+        type BlendMode;
+        type Transform = crate::render_ir::Transform;
+        type Rect = crate::render_ir::Rect;
+        type Color = crate::render_ir::Color;
+        type PathElement = crate::render_ir::PathElement;
     }
 
     #[derive(Clone, Copy, Default)]
@@ -118,13 +112,13 @@ mod ffi {
         fn begin_scene(revision: u64, world_bounds: Rect, scale_hint: f64) -> Box<SceneBuilder>;
         fn scene_push_transform(scene: &mut SceneBuilder, transform: Transform);
         fn scene_pop_transform(scene: &mut SceneBuilder);
-        fn scene_push_clip(scene: &mut SceneBuilder, fill_rule: u8, path: &[PathElement]);
+        fn scene_push_clip(scene: &mut SceneBuilder, fill_rule: FillRule, path: &[PathElement]);
         fn scene_pop_clip(scene: &mut SceneBuilder);
-        fn scene_push_layer(scene: &mut SceneBuilder, opacity: f64, blend: u8);
+        fn scene_push_layer(scene: &mut SceneBuilder, opacity: f64, blend: BlendMode);
         fn scene_pop_layer(scene: &mut SceneBuilder);
         fn scene_fill_path(
             scene: &mut SceneBuilder,
-            fill_rule: u8,
+            fill_rule: FillRule,
             path: &[PathElement],
             color: Color,
         );
@@ -149,17 +143,17 @@ mod ffi {
             height: u32,
             stride: u32,
             alpha_type: u8,
-        ) -> Box<RetainedImage>;
+        ) -> Result<Box<RetainedImage>>;
         fn scene_draw_image(
             scene: &mut SceneBuilder,
             image: &RetainedImage,
             source: Rect,
             image_to_scene: Transform,
             opacity: f64,
-        ) -> bool;
+        ) -> Result<()>;
         fn scene_draw_line_pattern(
             scene: &mut SceneBuilder,
-            fill_rule: u8,
+            fill_rule: FillRule,
             outline: &[PathElement],
             style: LinePatternStyle,
         );
@@ -171,21 +165,115 @@ mod ffi {
         fn frame_add_pass(
             frame: &mut FrameBuilder,
             scene: &RetainedScene,
-            blend: u8,
+            blend: BlendMode,
             opacity: f64,
             isolated: bool,
             transform: Transform,
         );
 
+        fn set_pipeline_cache_dir(dir: &str);
         fn new_renderer() -> Box<Renderer>;
         fn renderer_set_surface(renderer: &Renderer, state: SurfaceState) -> bool;
         fn renderer_submit(renderer: &Renderer, frame: Box<FrameBuilder>) -> bool;
-        fn renderer_render_offscreen(renderer: &Renderer, frame: Box<FrameBuilder>) -> Vec<u8>;
+        fn renderer_render_offscreen(
+            renderer: &Renderer,
+            frame: Box<FrameBuilder>,
+            out: &mut [u8],
+        ) -> Result<()>;
         fn renderer_try_take_result(renderer: &Renderer) -> FrameResult;
         fn renderer_last_error(renderer: &Renderer) -> String;
         fn inject_frame_failures(count: u32);
         fn inject_surface_target_failures(count: u32);
         fn inject_surface_configure_failures(count: u32);
+    }
+}
+
+/// Rust mirrors of the RenderIR value types in render/render_ir.h, bound to
+/// the C++ types through cxx (`ExternType`, trivial: C++ asserts that each is
+/// trivially movable and destructible). cxx does not compare field layouts,
+/// so both sides assert sizes and offsets.
+mod render_ir {
+    use cxx::{ExternType, kind::Trivial, type_id};
+    use std::mem::offset_of;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct Point {
+        pub x: f64,
+        pub y: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct Rect {
+        pub x: f64,
+        pub y: f64,
+        pub width: f64,
+        pub height: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct Transform {
+        pub m11: f64,
+        pub m12: f64,
+        pub m21: f64,
+        pub m22: f64,
+        pub dx: f64,
+        pub dy: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Color {
+        pub red: u16,
+        pub green: u16,
+        pub blue: u16,
+        pub alpha: u16,
+    }
+
+    /// `render::PathElement`. The verb stays a plain byte (`PathVerb`
+    /// values below), so no bit pattern from C++ is invalid in Rust.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct PathElement {
+        pub verb: u8,
+        pub points: [Point; 3],
+    }
+
+    pub const VERB_MOVE_TO: u8 = 0;
+    pub const VERB_LINE_TO: u8 = 1;
+    pub const VERB_CUBIC_TO: u8 = 2;
+    pub const VERB_CLOSE: u8 = 3;
+
+    const _: () = assert!(size_of::<Point>() == 16 && offset_of!(Point, y) == 8);
+    const _: () = assert!(size_of::<Rect>() == 32 && offset_of!(Rect, height) == 24);
+    const _: () = assert!(size_of::<Transform>() == 48 && offset_of!(Transform, dy) == 40);
+    const _: () = assert!(size_of::<Color>() == 8 && offset_of!(Color, alpha) == 6);
+    const _: () = assert!(
+        size_of::<PathElement>() == 56
+            && offset_of!(PathElement, verb) == 0
+            && offset_of!(PathElement, points) == 8
+    );
+
+    unsafe impl ExternType for Rect {
+        type Id = type_id!("OpenOrienteering::render::Rect");
+        type Kind = Trivial;
+    }
+
+    unsafe impl ExternType for Transform {
+        type Id = type_id!("OpenOrienteering::render::Transform");
+        type Kind = Trivial;
+    }
+
+    unsafe impl ExternType for Color {
+        type Id = type_id!("OpenOrienteering::render::Color");
+        type Kind = Trivial;
+    }
+
+    unsafe impl ExternType for PathElement {
+        type Id = type_id!("OpenOrienteering::render::PathElement");
+        type Kind = Trivial;
     }
 }
 
@@ -236,7 +324,7 @@ pub struct RetainedScene {
 }
 
 pub struct RetainedImage {
-    image: Option<ImageData>,
+    image: ImageData,
 }
 
 pub struct FrameBuilder {
@@ -246,15 +334,35 @@ pub struct FrameBuilder {
 
 struct FramePass {
     scenes: Arc<Vec<SubScene>>,
-    blend: u8,
+    blend: ffi::BlendMode,
     opacity: f32,
     isolated: bool,
     transform: Affine,
 }
 
+/// The caller's output buffer for one offscreen render. The caller blocks
+/// until the render thread answers the request, and the render thread only
+/// touches the buffer while handling it, so the borrow outlives every use.
+struct OffscreenOutput {
+    data: *mut u8,
+    len: usize,
+}
+
+// SAFETY: see the type documentation; the buffer is used by one thread at a
+// time.
+unsafe impl Send for OffscreenOutput {}
+
+impl OffscreenOutput {
+    /// SAFETY: only while the request owning this output is being handled.
+    unsafe fn as_mut_slice(&mut self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.data, self.len) }
+    }
+}
+
 struct OffscreenRequest {
     frame: Box<FrameBuilder>,
-    response: Sender<Result<Vec<u8>, String>>,
+    output: OffscreenOutput,
+    response: Sender<Result<(), String>>,
 }
 
 fn finite_transform(value: ffi::Transform) -> Option<Affine> {
@@ -288,37 +396,35 @@ fn rect(value: ffi::Rect) -> Option<Rect> {
 fn path(elements: &[ffi::PathElement]) -> Option<BezPath> {
     let mut path = BezPath::new();
     for element in elements {
-        let coordinates = [
-            element.x1, element.y1, element.x2, element.y2, element.x3, element.y3,
-        ];
-        if !coordinates.iter().all(|value| value.is_finite()) {
+        if !element
+            .points
+            .iter()
+            .all(|point| point.x.is_finite() && point.y.is_finite())
+        {
             return None;
         }
+        let [p1, p2, p3] = element.points.map(|point| (point.x, point.y));
         match element.verb {
-            0 => path.move_to((element.x1, element.y1)),
-            1 => path.line_to((element.x1, element.y1)),
-            2 => path.curve_to(
-                (element.x1, element.y1),
-                (element.x2, element.y2),
-                (element.x3, element.y3),
-            ),
-            3 => path.close_path(),
+            render_ir::VERB_MOVE_TO => path.move_to(p1),
+            render_ir::VERB_LINE_TO => path.line_to(p1),
+            render_ir::VERB_CUBIC_TO => path.curve_to(p1, p2, p3),
+            render_ir::VERB_CLOSE => path.close_path(),
             _ => return None,
         }
     }
     Some(path)
 }
 
-fn fill_rule(value: u8) -> Fill {
-    if value == 0 {
+fn fill_rule(value: ffi::FillRule) -> Fill {
+    if value == ffi::FillRule::OddEven {
         Fill::EvenOdd
     } else {
         Fill::NonZero
     }
 }
 
-fn blend_mode(value: u8) -> BlendMode {
-    if value == 1 {
+fn blend_mode(value: ffi::BlendMode) -> BlendMode {
+    if value == ffi::BlendMode::Multiply {
         BlendMode::new(Mix::Multiply, Compose::SrcOver)
     } else {
         BlendMode::new(Mix::Normal, Compose::SrcOver)
@@ -387,11 +493,21 @@ fn affine_scale(transform: Affine) -> f64 {
 /// `flat_units` is the Manhattan length of drawn geometry, from which tile
 /// crossings follow as at most `d / 16 + 2` per line of device Manhattan
 /// length `d`.
+///
+/// The `tiles` buffer receives one entry per 16×16 pixel tile of every draw
+/// object's bounding box, clamped to the render target. `bbox_area`,
+/// `bbox_span` (summed width plus height) and `draws` tally those boxes in
+/// scene units, clamped to the recorded world bounds; at display scale `s` a
+/// box of `w × h` covers about `(w·s/16 + 1)·(h·s/16 + 1)` tiles, and never
+/// more than the whole target.
 #[derive(Clone, Copy, Default)]
 struct LoadTally {
     lines: f64,
     curve_subdivisions: f64,
     flat_units: f64,
+    bbox_area: f64,
+    bbox_span: f64,
+    draws: f64,
 }
 
 /// Estimated bump-buffer element use of content at one display scale.
@@ -399,6 +515,7 @@ struct LoadTally {
 struct BumpUse {
     lines: u64,
     crossings: u64,
+    tiles: u64,
 }
 
 impl LoadTally {
@@ -406,9 +523,24 @@ impl LoadTally {
         self.lines += other.lines;
         self.curve_subdivisions += other.curve_subdivisions;
         self.flat_units += other.flat_units;
+        self.bbox_area += other.bbox_area;
+        self.bbox_span += other.bbox_span;
+        self.draws += other.draws;
     }
 
-    fn estimate(&self, scale: f64) -> BumpUse {
+    /// Counts one draw object whose bounding box in scene units is `bounds`.
+    fn add_draw(&mut self, bounds: Rect) {
+        let (width, height) = (bounds.width().max(0.0), bounds.height().max(0.0));
+        if width.is_finite() && height.is_finite() {
+            self.bbox_area += width * height;
+            self.bbox_span += width + height;
+        }
+        self.draws += 1.0;
+    }
+
+    /// The load at display scale `scale`; with `target_tiles`, each draw's
+    /// tile count is capped at the target's.
+    fn estimate(&self, scale: f64, target_tiles: Option<u64>) -> BumpUse {
         let scale = if scale.is_finite() && scale > 0.0 {
             scale
         } else {
@@ -416,9 +548,15 @@ impl LoadTally {
         };
         let lines = self.lines + self.curve_subdivisions * scale.sqrt();
         let crossings = 2.0 * lines + self.flat_units * scale * 0.0625;
+        let mut tiles =
+            self.bbox_area * scale * scale / 256.0 + self.bbox_span * scale / 16.0 + self.draws;
+        if let Some(target_tiles) = target_tiles {
+            tiles = tiles.min(self.draws * target_tiles as f64);
+        }
         BumpUse {
             lines: lines.min(u64::MAX as f64) as u64,
             crossings: crossings.min(u64::MAX as f64) as u64,
+            tiles: tiles.min(u64::MAX as f64) as u64,
         }
     }
 }
@@ -456,25 +594,22 @@ fn measure_path(elements: &[ffi::PathElement], scale: f64) -> PathMeasure {
     let mut last = (0.0, 0.0);
     let mut open = false;
     for element in elements {
+        let [p1, p2, p3] = element.points.map(|point| (point.x, point.y));
         match element.verb {
-            0 => {
+            render_ir::VERB_MOVE_TO => {
                 if open {
                     measure.line(last, first, scale);
                 }
-                first = (element.x1, element.y1);
+                first = p1;
                 last = first;
                 open = false;
             }
-            1 => {
-                let to = (element.x1, element.y1);
-                measure.line(last, to, scale);
-                last = to;
+            render_ir::VERB_LINE_TO => {
+                measure.line(last, p1, scale);
+                last = p1;
                 open = true;
             }
-            2 => {
-                let p1 = (element.x1, element.y1);
-                let p2 = (element.x2, element.y2);
-                let p3 = (element.x3, element.y3);
+            render_ir::VERB_CUBIC_TO => {
                 let control = (p1.0 - last.0).abs()
                     + (p1.1 - last.1).abs()
                     + (p2.0 - p1.0).abs()
@@ -485,7 +620,7 @@ fn measure_path(elements: &[ffi::PathElement], scale: f64) -> PathMeasure {
                 last = p3;
                 open = true;
             }
-            3 => {
+            render_ir::VERB_CLOSE => {
                 measure.line(last, first, scale);
                 last = first;
                 open = false;
@@ -514,6 +649,14 @@ impl SceneBuilder {
         affine_scale(self.transform())
     }
 
+    /// Tallies one draw object with local bounds `bounds` under the current
+    /// recording transform, as far as it lies within the world bounds.
+    fn add_draw(&mut self, bounds: Rect) {
+        let scene_bounds = self.transform().transform_rect_bbox(bounds);
+        self.load
+            .add_draw(scene_bounds.intersect(self.world_bounds));
+    }
+
     /// Seals the current sub-scene once it reaches the bump-safe encoding
     /// budget — by encoded segment count, or by estimated bump-buffer load
     /// at the scale this scene was recorded for (flattened lines and tile
@@ -531,8 +674,11 @@ impl SceneBuilder {
             return;
         }
         let seal = u64::from(self.scene.encoding().n_path_segments) >= batch_segment_budget() || {
-            let bump = self.load.estimate(self.scale_hint);
-            bump.lines >= BUMP_LINES_CAPACITY / 8 || bump.crossings >= BUMP_SEGMENTS_CAPACITY / 8
+            let capacities = BumpCapacities::size_independent();
+            let bump = self.load.estimate(self.scale_hint, None);
+            bump.lines >= capacities.lines / 8
+                || bump.crossings >= capacities.segments / 8
+                || bump.tiles >= capacities.tiles / 8
         };
         if seal {
             self.scenes.push(SubScene {
@@ -576,7 +722,7 @@ fn scene_pop_transform(scene: &mut SceneBuilder) {
     }
 }
 
-fn scene_push_clip(scene: &mut SceneBuilder, rule: u8, elements: &[ffi::PathElement]) {
+fn scene_push_clip(scene: &mut SceneBuilder, rule: ffi::FillRule, elements: &[ffi::PathElement]) {
     scene.command_count += 1;
     scene.split_before_append();
     if let Some(path) = path(elements) {
@@ -585,11 +731,14 @@ fn scene_push_clip(scene: &mut SceneBuilder, rule: u8, elements: &[ffi::PathElem
             lines: measure.lines,
             curve_subdivisions: measure.curve_subdivisions,
             flat_units: measure.flat_units,
+            ..LoadTally::default()
         });
+        scene.add_draw(path.bounding_box());
         scene
             .scene
             .push_clip_layer(fill_rule(rule), scene.transform(), &path);
     } else {
+        scene.load.add_draw(Rect::ZERO);
         let empty = BezPath::new();
         scene
             .scene
@@ -602,7 +751,7 @@ fn scene_pop_clip(scene: &mut SceneBuilder) {
     scene.scene.pop_layer();
 }
 
-fn scene_push_layer(scene: &mut SceneBuilder, opacity: f64, blend: u8) {
+fn scene_push_layer(scene: &mut SceneBuilder, opacity: f64, blend: ffi::BlendMode) {
     scene.command_count += 1;
     scene.split_before_append();
     scene.load.add(LoadTally {
@@ -610,6 +759,7 @@ fn scene_push_layer(scene: &mut SceneBuilder, opacity: f64, blend: u8) {
         ..LoadTally::default()
     });
     let clip = scene.viewport();
+    scene.load.add_draw(clip);
     scene.scene.push_layer(
         Fill::NonZero,
         blend_mode(blend),
@@ -626,7 +776,7 @@ fn scene_pop_layer(scene: &mut SceneBuilder) {
 
 fn scene_fill_path(
     scene: &mut SceneBuilder,
-    rule: u8,
+    rule: ffi::FillRule,
     elements: &[ffi::PathElement],
     brush: ffi::Color,
 ) {
@@ -638,7 +788,9 @@ fn scene_fill_path(
             lines: measure.lines,
             curve_subdivisions: measure.curve_subdivisions,
             flat_units: measure.flat_units,
+            ..LoadTally::default()
         });
+        scene.add_draw(path.bounding_box());
         scene.scene.fill(
             fill_rule(rule),
             scene.transform(),
@@ -681,7 +833,17 @@ fn scene_stroke_path(
             curve_subdivisions: 2.0 * measure.curve_subdivisions,
             flat_units: 2.0 * measure.flat_units
                 + (3.0 * measure.lines + 2.0 * dash_pieces) * width,
+            ..LoadTally::default()
         });
+        // Miter joins reach out to half the width times the miter limit.
+        let reach = 0.5
+            * style.width
+            * if stroke.join == Join::Miter {
+                stroke.miter_limit.max(std::f64::consts::SQRT_2)
+            } else {
+                std::f64::consts::SQRT_2
+            };
+        scene.add_draw(path.bounding_box().inflate(reach, reach));
         stroke.dash_pattern.extend_from_slice(dashes);
         stroke.dash_offset = dash_offset;
         scene
@@ -699,7 +861,9 @@ fn scene_fill_ellipse(scene: &mut SceneBuilder, bounds: ffi::Rect, brush: ffi::C
             lines: 4.0,
             curve_subdivisions: 4.0 * perimeter.max(0.0).sqrt(),
             flat_units: perimeter,
+            ..LoadTally::default()
         });
+        scene.add_draw(bounds);
         scene.scene.fill(
             Fill::NonZero,
             scene.transform(),
@@ -725,7 +889,9 @@ fn scene_stroke_ellipse(
             lines: 8.0,
             curve_subdivisions: 8.0 * perimeter.max(0.0).sqrt(),
             flat_units: 2.0 * perimeter + 4.0 * style.width * scale,
+            ..LoadTally::default()
         });
+        scene.add_draw(bounds.inflate(0.5 * style.width, 0.5 * style.width));
         scene.scene.stroke(
             &stroke,
             scene.transform(),
@@ -742,26 +908,21 @@ fn new_retained_image(
     height: u32,
     stride: u32,
     alpha_type: u8,
-) -> Box<RetainedImage> {
-    let Some(row_bytes) = width.checked_mul(4) else {
-        return Box::new(RetainedImage { image: None });
-    };
-    let Some(required) = usize::try_from(stride)
+) -> Result<Box<RetainedImage>, String> {
+    let invalid = || format!("Vello rejected a {width}x{height} image with {stride} bytes per row");
+    let row_bytes = width.checked_mul(4).ok_or_else(invalid)?;
+    let required = usize::try_from(stride)
         .ok()
         .and_then(|stride| stride.checked_mul(usize::try_from(height).ok()?))
-    else {
-        return Box::new(RetainedImage { image: None });
-    };
+        .ok_or_else(invalid)?;
     if width == 0 || height == 0 || stride < row_bytes || required > image_bytes.len() {
-        return Box::new(RetainedImage { image: None });
+        return Err(invalid());
     }
 
     let tight_length = usize::try_from(row_bytes)
         .ok()
-        .and_then(|row| row.checked_mul(usize::try_from(height).ok()?));
-    let Some(tight_length) = tight_length else {
-        return Box::new(RetainedImage { image: None });
-    };
+        .and_then(|row| row.checked_mul(usize::try_from(height).ok()?))
+        .ok_or_else(invalid)?;
     let mut pixels = Vec::with_capacity(tight_length);
     let stride = stride as usize;
     let row_bytes = row_bytes as usize;
@@ -770,8 +931,8 @@ fn new_retained_image(
         pixels.extend_from_slice(&image_bytes[start..start + row_bytes]);
     }
 
-    Box::new(RetainedImage {
-        image: Some(ImageData {
+    Ok(Box::new(RetainedImage {
+        image: ImageData {
             data: Blob::from(pixels),
             format: ImageFormat::Rgba8,
             alpha_type: if alpha_type == 1 {
@@ -781,8 +942,8 @@ fn new_retained_image(
             },
             width,
             height,
-        }),
-    })
+        },
+    }))
 }
 
 fn scene_draw_image(
@@ -791,21 +952,16 @@ fn scene_draw_image(
     source: ffi::Rect,
     image_to_scene: ffi::Transform,
     opacity: f64,
-) -> bool {
+) -> Result<(), String> {
     scene.command_count += 1;
     scene.split_before_append();
-    let Some(source) = rect(source) else {
-        return false;
-    };
-    let Some(image_to_scene) = finite_transform(image_to_scene) else {
-        return false;
-    };
-    let Some(image) = retained.image.clone() else {
-        return false;
-    };
+    let source = rect(source).ok_or("Vello rejected an image source rectangle")?;
+    let image_to_scene =
+        finite_transform(image_to_scene).ok_or("Vello rejected a non-finite image transform")?;
     if !opacity.is_finite() {
-        return false;
+        return Err("Vello rejected a non-finite image opacity".to_owned());
     }
+    let image = retained.image.clone();
     let width = image.width;
     let height = image.height;
     let source = Rect::new(
@@ -815,14 +971,16 @@ fn scene_draw_image(
         source.y1.min(f64::from(height)),
     );
     if source.width() <= 0.0 || source.height() <= 0.0 {
-        return false;
+        return Err("Vello rejected an image source rectangle outside the image".to_owned());
     }
     let image_scale = affine_scale(scene.transform() * image_to_scene);
     scene.load.add(LoadTally {
         lines: 4.0,
         curve_subdivisions: 0.0,
         flat_units: 2.0 * (source.width() + source.height()) * image_scale,
+        ..LoadTally::default()
     });
+    scene.add_draw(image_to_scene.transform_rect_bbox(source));
     let brush = ImageBrush {
         image,
         sampler: ImageSampler {
@@ -839,12 +997,12 @@ fn scene_draw_image(
         None,
         &source,
     );
-    true
+    Ok(())
 }
 
 fn scene_draw_line_pattern(
     scene: &mut SceneBuilder,
-    rule: u8,
+    rule: ffi::FillRule,
     outline: &[ffi::PathElement],
     style: ffi::LinePatternStyle,
 ) {
@@ -867,7 +1025,9 @@ fn scene_draw_line_pattern(
         lines: measure.lines,
         curve_subdivisions: measure.curve_subdivisions,
         flat_units: measure.flat_units,
+        ..LoadTally::default()
     });
+    scene.add_draw(path.bounding_box());
     if style.line_width >= style.spacing {
         scene.scene.fill(
             fill_rule(rule),
@@ -949,7 +1109,7 @@ fn new_frame(header: ffi::FrameHeader) -> Box<FrameBuilder> {
 fn frame_add_pass(
     frame: &mut FrameBuilder,
     scene: &RetainedScene,
-    blend: u8,
+    blend: ffi::BlendMode,
     opacity: f64,
     isolated: bool,
     transform: ffi::Transform,
@@ -987,6 +1147,8 @@ enum Control {
 struct RenderTexture {
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
+    /// `view` bound for compositing (GroupCompositor::bind_content).
+    content: wgpu::BindGroup,
     width: u32,
     height: u32,
 }
@@ -1036,6 +1198,96 @@ fn install_fault_handlers(device: &wgpu::Device) -> Arc<GpuFault> {
         on_lost.record(format!("wgpu device lost ({reason:?}): {message}"));
     });
     fault
+}
+
+/// The directory for persisted GPU pipeline caches, set once by the
+/// presentation layer (Qt's cache location). Without it, no cache is used.
+static PIPELINE_CACHE_DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+fn set_pipeline_cache_dir(dir: &str) {
+    if let Ok(mut current) = PIPELINE_CACHE_DIR.lock() {
+        *current = (!dir.is_empty()).then(|| std::path::PathBuf::from(dir));
+    }
+}
+
+fn pipeline_cache_dir() -> Option<std::path::PathBuf> {
+    PIPELINE_CACHE_DIR.lock().ok()?.clone()
+}
+
+/// A wgpu pipeline cache persisted across runs (`Features::PIPELINE_CACHE`,
+/// Vulkan only; Android drivers in particular leave caching to the app).
+///
+/// The blob is loaded from `<cache dir>/<wgpu pipeline_cache_key>` and
+/// written back atomically after the first successful frame and when the
+/// target is dropped, unless the device faulted.
+struct PipelineCacheFile {
+    cache: wgpu::PipelineCache,
+    path: std::path::PathBuf,
+    saved: bool,
+    faulted: bool,
+}
+
+impl PipelineCacheFile {
+    fn open(adapter_info: &wgpu::AdapterInfo, device: &wgpu::Device) -> Option<Self> {
+        if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
+            return None;
+        }
+        let path = pipeline_cache_dir()?.join(wgpu::util::pipeline_cache_key(adapter_info)?);
+        let data = std::fs::read(&path).ok();
+        // SAFETY: the data was written by `save` from `get_data` for an
+        // adapter with the same `pipeline_cache_key`, the workflow wgpu
+        // documents; wgpu validates the blob's header and, with `fallback`,
+        // starts an empty cache instead of failing on a mismatch.
+        let cache = unsafe {
+            device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+                label: Some("Mapper Vello pipeline cache"),
+                data: data.as_deref(),
+                fallback: true,
+            })
+        };
+        Some(Self {
+            cache,
+            path,
+            saved: false,
+            faulted: false,
+        })
+    }
+
+    fn after_frame(&mut self, succeeded: bool, faulted: bool) {
+        self.faulted |= faulted;
+        if succeeded && !self.saved && !self.faulted {
+            self.saved = true;
+            self.save();
+        }
+    }
+
+    /// Writes the cache to a temporary file and renames it over the old
+    /// one, so a reader never sees a partial blob.
+    fn save(&self) {
+        let Some(data) = self.cache.get_data() else {
+            return;
+        };
+        let Some(dir) = self.path.parent() else {
+            return;
+        };
+        let temporary = self
+            .path
+            .with_extension(format!("tmp{}", std::process::id()));
+        let written = std::fs::create_dir_all(dir)
+            .and_then(|()| std::fs::write(&temporary, &data))
+            .and_then(|()| std::fs::rename(&temporary, &self.path));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+    }
+}
+
+impl Drop for PipelineCacheFile {
+    fn drop(&mut self) {
+        if !self.faulted {
+            self.save();
+        }
+    }
 }
 
 /// Test hook: the number of upcoming on-screen frames to fail as if the GPU
@@ -1097,9 +1349,9 @@ struct SurfaceTarget {
     fault: Arc<GpuFault>,
     queue: wgpu::Queue,
     renderer: VelloRenderer,
-    blitter: TextureBlitter,
-    blend_blitter: TextureBlitter,
     compositor: GroupCompositor,
+    timer: Option<GpuTimer>,
+    pipeline_cache: Option<PipelineCacheFile>,
     config: wgpu::SurfaceConfiguration,
     /// Whether the last surface configuration succeeded. A window on a locked
     /// desktop, or one being minimized, can refuse it for a while; such a
@@ -1117,9 +1369,9 @@ struct OffscreenTarget {
     fault: Arc<GpuFault>,
     queue: wgpu::Queue,
     renderer: VelloRenderer,
-    blitter: TextureBlitter,
-    blend_blitter: TextureBlitter,
     compositor: GroupCompositor,
+    timer: Option<GpuTimer>,
+    pipeline_cache: Option<PipelineCacheFile>,
     resources: Option<OffscreenResources>,
 }
 
@@ -1132,6 +1384,11 @@ fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
     let x = f32(i32(index & 1u) * 4 - 1);
     let y = f32(i32(index >> 1u) * 4 - 1);
     return vec4<f32>(x, y, 0.0, 1.0);
+}
+
+@fragment
+fn fs_copy(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureLoad(content, vec2<i32>(position.xy), 0);
 }
 
 @fragment
@@ -1148,8 +1405,17 @@ struct GroupTexture {
     height: u32,
 }
 
-/// Applies a split pass's blend mode and opacity while compositing its
-/// accumulated intermediate texture onto the frame.
+/// Composites vello output onto the frame, and applies a split pass's blend
+/// mode and opacity while compositing its accumulated intermediate texture
+/// onto the frame.
+///
+/// vello's fine stage stores straight (unpremultiplied) alpha. A batch
+/// carrying the frame background replaces the frame pixels; any other batch
+/// blends with straight-alpha source factors, onto the frame or into a group
+/// texture, where the result accumulates as premultiplied color. Every pass
+/// samples its source with `textureLoad` at the target pixel (sources and
+/// targets have the same size), and the first pass onto a target clears it
+/// in its load operation instead of in a separate pass.
 ///
 /// A pass recorded as a single sub-scene applies blend and opacity in a
 /// vello layer. Once recording splits a pass, that layer cannot span the
@@ -1167,6 +1433,8 @@ struct GroupTexture {
 struct GroupCompositor {
     format: wgpu::TextureFormat,
     layout: wgpu::BindGroupLayout,
+    replace: wgpu::RenderPipeline,
+    accumulate: wgpu::RenderPipeline,
     source_over: wgpu::RenderPipeline,
     multiply_backdrop: wgpu::RenderPipeline,
     multiply_source: wgpu::RenderPipeline,
@@ -1175,7 +1443,11 @@ struct GroupCompositor {
 }
 
 impl GroupCompositor {
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Mapper Vello group composite"),
             source: wgpu::ShaderSource::Wgsl(GROUP_COMPOSITE_SHADER.into()),
@@ -1210,36 +1482,44 @@ impl GroupCompositor {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |label: &'static str, blend: wgpu::BlendState| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[],
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: Some(blend),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
+        let pipeline =
+            |label: &'static str, fragment_entry: &'static str, blend: Option<wgpu::BlendState>| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vs_main"),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        buffers: &[],
+                    },
+                    primitive: wgpu::PrimitiveState::default(),
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some(fragment_entry),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format,
+                            blend,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview_mask: None,
+                    cache,
+                })
+            };
+        let replace = pipeline("Mapper Vello batch replace", "fs_copy", None);
+        let accumulate = pipeline(
+            "Mapper Vello batch accumulate",
+            "fs_copy",
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+        );
         let source_over = pipeline(
             "Mapper Vello group source-over",
-            wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+            "fs_main",
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
         );
         let backdrop_blend = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::Dst,
@@ -1248,10 +1528,11 @@ impl GroupCompositor {
         };
         let multiply_backdrop = pipeline(
             "Mapper Vello group multiply backdrop",
-            wgpu::BlendState {
+            "fs_main",
+            Some(wgpu::BlendState {
                 color: backdrop_blend,
                 alpha: backdrop_blend,
-            },
+            }),
         );
         let source_blend = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
@@ -1260,10 +1541,11 @@ impl GroupCompositor {
         };
         let multiply_source = pipeline(
             "Mapper Vello group multiply source",
-            wgpu::BlendState {
+            "fs_main",
+            Some(wgpu::BlendState {
                 color: source_blend,
                 alpha: source_blend,
-            },
+            }),
         );
         let opacity = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Mapper Vello group opacity"),
@@ -1274,6 +1556,8 @@ impl GroupCompositor {
         Self {
             format,
             layout,
+            replace,
+            accumulate,
             source_over,
             multiply_backdrop,
             multiply_source,
@@ -1305,20 +1589,7 @@ impl GroupCompositor {
                 texture_binding_view_dimension: None,
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Mapper Vello group composite"),
-                layout: &self.layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: self.opacity.as_entire_binding(),
-                    },
-                ],
-            });
+            let bind_group = self.bind_content(device, &view);
             self.target = Some(GroupTexture {
                 _texture: texture,
                 view,
@@ -1334,46 +1605,126 @@ impl GroupCompositor {
             .clone()
     }
 
+    /// Binds a same-size source texture (vello output or a group texture)
+    /// for compositing.
+    fn bind_content(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Mapper Vello composite source"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.opacity.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    /// Composites a vello batch (`content`, straight alpha) onto `output`:
+    /// replacing its pixels when the batch carries the frame background,
+    /// blending source-over otherwise.
+    #[allow(clippy::too_many_arguments)]
+    fn composite_batch(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        content: &wgpu::BindGroup,
+        output: &wgpu::TextureView,
+        load: wgpu::LoadOp<wgpu::Color>,
+        replace: bool,
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) {
+        let pipeline = if replace {
+            &self.replace
+        } else {
+            &self.accumulate
+        };
+        self.draw(
+            device,
+            queue,
+            "Mapper Vello batch composite",
+            output,
+            load,
+            content,
+            &[pipeline],
+            timestamp_writes,
+        );
+    }
+
+    /// Composites the group texture onto `output` with the pass blend mode
+    /// and opacity.
+    #[allow(clippy::too_many_arguments)]
     fn composite(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         output: &wgpu::TextureView,
-        blend: u8,
+        load: wgpu::LoadOp<wgpu::Color>,
+        blend: ffi::BlendMode,
         opacity: f32,
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
         let target = self.target.as_ref().expect("group target exists");
         let mut opacity_data = [0u8; 16];
         opacity_data[..4].copy_from_slice(&opacity.clamp(0.0, 1.0).to_le_bytes());
         queue.write_buffer(&self.opacity, 0, &opacity_data);
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Mapper Vello group composite"),
-        });
+        let pipelines: &[&wgpu::RenderPipeline] = if blend == ffi::BlendMode::Multiply {
+            &[&self.multiply_backdrop, &self.multiply_source]
+        } else {
+            &[&self.source_over]
+        };
+        self.draw(
+            device,
+            queue,
+            "Mapper Vello group composite",
+            output,
+            load,
+            &target.bind_group,
+            pipelines,
+            timestamp_writes,
+        );
+    }
+
+    /// Submits one render pass over `output` drawing `content` once per
+    /// pipeline.
+    #[allow(clippy::too_many_arguments)]
+    fn draw(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        label: &'static str,
+        output: &wgpu::TextureView,
+        load: wgpu::LoadOp<wgpu::Color>,
+        content: &wgpu::BindGroup,
+        pipelines: &[&wgpu::RenderPipeline],
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) {
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Mapper Vello group composite"),
+                label: Some(label),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: output,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
+                        load,
                         store: wgpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            let pipelines: &[&wgpu::RenderPipeline] = if blend == 1 {
-                &[&self.multiply_backdrop, &self.multiply_source]
-            } else {
-                &[&self.source_over]
-            };
+            pass.set_bind_group(0, content, &[]);
             for pipeline in pipelines {
                 pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, &target.bind_group, &[]);
                 pass.draw(0..3, 0..1);
             }
         }
@@ -1386,6 +1737,7 @@ struct OffscreenResources {
     view: wgpu::TextureView,
     _render_texture: wgpu::Texture,
     render_view: wgpu::TextureView,
+    render_content: wgpu::BindGroup,
     buffer: wgpu::Buffer,
     width: u32,
     height: u32,
@@ -1501,9 +1853,19 @@ fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static>
     required_limits.max_inter_stage_shader_variables = required_limits
         .max_inter_stage_shader_variables
         .min(adapter_limits.max_inter_stage_shader_variables);
+    // Pass timestamps only: TIMESTAMP_QUERY_INSIDE_ENCODERS is unavailable
+    // on Apple GPUs, and the default device requests no optional feature.
+    let mut required_features = wgpu::Features::empty();
+    if gpu_timing_requested() && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+        required_features |= wgpu::Features::TIMESTAMP_QUERY;
+    }
+    if pipeline_cache_dir().is_some() && adapter.features().contains(wgpu::Features::PIPELINE_CACHE)
+    {
+        required_features |= wgpu::Features::PIPELINE_CACHE;
+    }
     wgpu::DeviceDescriptor {
         label: Some("Mapper Vello device"),
-        required_features: wgpu::Features::empty(),
+        required_features,
         required_limits,
         experimental_features: wgpu::ExperimentalFeatures::disabled(),
         memory_hints: wgpu::MemoryHints::Performance,
@@ -1554,6 +1916,7 @@ fn create_surface_target(
             )
         })?;
     let fault = install_fault_handlers(&device);
+    let pipeline_cache = PipelineCacheFile::open(&adapter_info, &device);
     let capabilities = surface.get_capabilities(&adapter);
     let format = presentation_format(&capabilities.formats)
         .ok_or("wgpu surface has no supported non-sRGB 8-bit presentation format")?;
@@ -1580,18 +1943,17 @@ fn create_surface_target(
         &device,
         RendererOptions {
             antialiasing_support: AaSupport::area_only(),
+            pipeline_cache: pipeline_cache.as_ref().map(|file| file.cache.clone()),
             ..RendererOptions::default()
         },
     )
     .map_err(|error| format!("Vello renderer creation failed: {error}"))?;
-    let blitter = TextureBlitter::new(&device, config.format);
-    // vello's fine stage stores straight (unpremultiplied) alpha, so batch
-    // accumulation must blend with straight-alpha source factors; the result
-    // accumulates as premultiplied color.
-    let blend_blitter = wgpu::util::TextureBlitterBuilder::new(&device, config.format)
-        .blend_state(wgpu::BlendState::ALPHA_BLENDING)
-        .build();
-    let compositor = GroupCompositor::new(&device, config.format);
+    let compositor = GroupCompositor::new(
+        &device,
+        config.format,
+        pipeline_cache.as_ref().map(|file| &file.cache),
+    );
+    let timer = GpuTimer::new(&device, &queue, "surface", Duration::from_secs(1));
     Ok(SurfaceTarget {
         _instance: instance,
         surface,
@@ -1599,9 +1961,9 @@ fn create_surface_target(
         fault,
         queue,
         renderer,
-        blitter,
-        blend_blitter,
         compositor,
+        timer,
+        pipeline_cache,
         config,
         configured,
         render_texture: None,
@@ -1624,30 +1986,31 @@ fn create_offscreen_target() -> Result<OffscreenTarget, String> {
             )
         })?;
     let fault = install_fault_handlers(&device);
+    let pipeline_cache = PipelineCacheFile::open(&adapter_info, &device);
     let renderer = VelloRenderer::new(
         &device,
         RendererOptions {
             antialiasing_support: AaSupport::area_only(),
+            pipeline_cache: pipeline_cache.as_ref().map(|file| file.cache.clone()),
             ..RendererOptions::default()
         },
     )
     .map_err(|error| format!("headless Vello renderer creation failed: {error}"))?;
-    let blitter = TextureBlitter::new(&device, wgpu::TextureFormat::Rgba8Unorm);
-    // Straight-alpha source blending; see create_surface_target.
-    let blend_blitter =
-        wgpu::util::TextureBlitterBuilder::new(&device, wgpu::TextureFormat::Rgba8Unorm)
-            .blend_state(wgpu::BlendState::ALPHA_BLENDING)
-            .build();
-    let compositor = GroupCompositor::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+    let compositor = GroupCompositor::new(
+        &device,
+        wgpu::TextureFormat::Rgba8Unorm,
+        pipeline_cache.as_ref().map(|file| &file.cache),
+    );
+    let timer = GpuTimer::new(&device, &queue, "offscreen", Duration::ZERO);
     Ok(OffscreenTarget {
         _instance: instance,
         device,
         fault,
         queue,
         renderer,
-        blitter,
-        blend_blitter,
         compositor,
+        timer,
+        pipeline_cache,
         resources: None,
     })
 }
@@ -1678,7 +2041,7 @@ impl SurfaceTarget {
         self.configured
     }
 
-    fn render_texture(&mut self, width: u32, height: u32) -> &wgpu::TextureView {
+    fn render_texture(&mut self, width: u32, height: u32) -> &RenderTexture {
         let recreate = self
             .render_texture
             .as_ref()
@@ -1701,18 +2064,16 @@ impl SurfaceTarget {
                 texture_binding_view_dimension: None,
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let content = self.compositor.bind_content(&self.device, &view);
             self.render_texture = Some(RenderTexture {
                 _texture: texture,
                 view,
+                content,
                 width,
                 height,
             });
         }
-        &self
-            .render_texture
-            .as_ref()
-            .expect("frame target exists")
-            .view
+        self.render_texture.as_ref().expect("frame target exists")
     }
 }
 
@@ -1789,15 +2150,88 @@ enum RenderStep {
     Batch(Box<Scene>),
     Group {
         batches: Vec<Scene>,
-        blend: u8,
+        blend: ffi::BlendMode,
         opacity: f32,
     },
 }
 
-/// Fixed bump-buffer capacities from vello_encoding config.rs
-/// (`BufferSizes::new`, "hand picked to accommodate the vello test scenes").
-const BUMP_LINES_CAPACITY: u64 = 1 << 21;
-const BUMP_SEGMENTS_CAPACITY: u64 = 1 << 21;
+/// Words of vello's per-tile command list (`ptcl`) reserved up front for
+/// every target tile (`PTCL_INITIAL_ALLOC` in vello_shaders
+/// shader/shared/ptcl.wgsl); only the remainder of the buffer serves the
+/// tiles whose commands overflow that reservation.
+const PTCL_INITIAL_ALLOC: u64 = 64;
+
+/// Estimated ptcl words per tile a draw object covers: a fill command takes
+/// four words, a color two, and clips and spill jumps add more.
+const PTCL_WORDS_PER_DRAW_TILE: u64 = 6;
+
+/// vello's bump-buffer capacities for one render target, read from vello's
+/// own render configuration (`BufferSizes::new`, "hand picked to accommodate
+/// the vello test scenes") instead of copies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BumpCapacities {
+    lines: u64,
+    segments: u64,
+    tiles: u64,
+    /// The number of 16×16 pixel tiles of the target.
+    target_tiles: u64,
+    /// The ptcl words left for overflowing tiles after the per-tile
+    /// reservation; zero when the target alone exhausts the buffer.
+    ptcl_dynamic: u64,
+}
+
+impl BumpCapacities {
+    fn for_target(width: u32, height: u32) -> Self {
+        use vello::low_level::vello_encoding::{Layout, RenderConfig};
+        let config = RenderConfig::new(
+            &Layout::default(),
+            width.max(1),
+            height.max(1),
+            &Color::TRANSPARENT,
+        );
+        let sizes = &config.buffer_sizes;
+        let target_tiles =
+            u64::from(config.gpu.width_in_tiles) * u64::from(config.gpu.height_in_tiles);
+        Self {
+            lines: u64::from(sizes.lines.len()),
+            segments: u64::from(sizes.segments.len()),
+            tiles: u64::from(sizes.tiles.len()),
+            target_tiles,
+            ptcl_dynamic: u64::from(sizes.ptcl.len())
+                .saturating_sub(target_tiles.saturating_mul(PTCL_INITIAL_ALLOC)),
+        }
+    }
+
+    /// The capacities which do not depend on the target size, for
+    /// record-time splitting.
+    fn size_independent() -> Self {
+        use std::sync::OnceLock;
+        static CAPACITIES: OnceLock<BumpCapacities> = OnceLock::new();
+        *CAPACITIES.get_or_init(|| Self::for_target(1, 1))
+    }
+
+    /// The ptcl budget for content. A target whose per-tile reservation
+    /// alone exhausts the buffer cannot be helped by smaller batches, so
+    /// the term is dropped (with a warning) rather than splitting every
+    /// sub-scene into its own submission.
+    fn ptcl_budget(&self) -> u64 {
+        if self.ptcl_dynamic == 0 {
+            u64::MAX
+        } else {
+            self.ptcl_dynamic
+        }
+    }
+}
+
+fn warn_oversized_target(width: u32, height: u32) {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        eprintln!(
+            "Mapper Vello: a {width}x{height} render target needs more per-tile command \
+             space than vello allocates; its render may be silently incomplete"
+        );
+    }
+}
 
 /// Bump-buffer load of one prospective vello submission.
 ///
@@ -1810,58 +2244,89 @@ struct BatchLoad {
     encoded_segments: u64,
     lines: u64,
     crossings: u64,
+    tiles: u64,
+    ptcl: u64,
 }
 
 impl BatchLoad {
-    fn of(sub_scene: &SubScene, transform: Affine) -> Self {
-        let bump = sub_scene.load.estimate(affine_scale(transform));
+    fn of(sub_scene: &SubScene, transform: Affine, capacities: &BumpCapacities) -> Self {
+        let bump = sub_scene
+            .load
+            .estimate(affine_scale(transform), Some(capacities.target_tiles));
         Self {
             encoded_segments: u64::from(sub_scene.scene.encoding().n_path_segments),
             lines: bump.lines,
             crossings: bump.crossings,
+            tiles: bump.tiles,
+            ptcl: bump.tiles.saturating_mul(PTCL_WORDS_PER_DRAW_TILE),
         }
+    }
+
+    /// Adds a compose-time layer covering the whole target.
+    fn add_viewport_layer(&mut self, capacities: &BumpCapacities) {
+        self.tiles = self.tiles.saturating_add(capacities.target_tiles);
+        self.ptcl = self.ptcl.saturating_add(
+            capacities
+                .target_tiles
+                .saturating_mul(PTCL_WORDS_PER_DRAW_TILE),
+        );
     }
 
     fn add(&mut self, other: Self) {
         self.encoded_segments += other.encoded_segments;
         self.lines += other.lines;
         self.crossings += other.crossings;
+        self.tiles = self.tiles.saturating_add(other.tiles);
+        self.ptcl = self.ptcl.saturating_add(other.ptcl);
     }
 
     /// Whether adding `other` would push one submission beyond the safe
     /// share of any bump buffer.
-    fn saturated_by(&self, other: Self) -> bool {
+    fn saturated_by(&self, other: Self, capacities: &BumpCapacities) -> bool {
         self.encoded_segments + other.encoded_segments > batch_segment_budget()
-            || self.lines + other.lines > BUMP_LINES_CAPACITY / 2
-            || self.crossings + other.crossings > BUMP_SEGMENTS_CAPACITY / 2
+            || self.lines + other.lines > capacities.lines / 2
+            || self.crossings + other.crossings > capacities.segments / 2
+            || self.tiles.saturating_add(other.tiles) > capacities.tiles / 2
+            || self.ptcl.saturating_add(other.ptcl) > capacities.ptcl_budget() / 2
     }
 
     /// Whether this load alone risks the silent overflow. Only an
     /// indivisible unit — a single draw or one clip/blend group — reaches
     /// this despite the record-time split.
-    fn over_capacity(&self) -> bool {
+    fn over_capacity(&self, capacities: &BumpCapacities) -> bool {
         self.encoded_segments > 2 * batch_segment_budget()
-            || self.lines > BUMP_LINES_CAPACITY
-            || self.crossings > BUMP_SEGMENTS_CAPACITY
+            || self.lines > capacities.lines
+            || self.crossings > capacities.segments
+            || self.tiles > capacities.tiles
+            || self.ptcl > capacities.ptcl_budget()
     }
 }
 
 fn warn_over_capacity_scene(load: BatchLoad) {
     use std::sync::atomic::{AtomicU64, Ordering};
     static MAX_WARNED: AtomicU64 = AtomicU64::new(0);
-    let worst = load.encoded_segments.max(load.lines).max(load.crossings);
+    let worst = load
+        .encoded_segments
+        .max(load.lines)
+        .max(load.crossings)
+        .max(load.tiles);
     if worst > MAX_WARNED.fetch_max(worst, Ordering::Relaxed) {
         eprintln!(
             "Mapper Vello: an indivisible scene unit ({} encoded path segments, \
-             estimated {} lines and {} tile crossings at the current zoom) exceeds \
-             a fixed GPU bump capacity; its render may be silently incomplete",
-            load.encoded_segments, load.lines, load.crossings,
+             estimated {} lines, {} tile crossings and {} bounding-box tiles at the \
+             current zoom) exceeds a fixed GPU bump capacity; its render may be \
+             silently incomplete",
+            load.encoded_segments, load.lines, load.crossings, load.tiles,
         );
     }
 }
 
 fn compose_steps(frame: &FrameBuilder) -> Result<Vec<RenderStep>, &'static str> {
     finite_transform(frame.header.world_to_surface).ok_or("frame camera is not finite")?;
+    let capacities = BumpCapacities::for_target(frame.header.width, frame.header.height);
+    if capacities.ptcl_dynamic == 0 {
+        warn_oversized_target(frame.header.width, frame.header.height);
+    }
     let viewport = Rect::new(
         0.0,
         0.0,
@@ -1877,7 +2342,8 @@ fn compose_steps(frame: &FrameBuilder) -> Result<Vec<RenderStep>, &'static str> 
         // whole accumulated frame — inside a batch it would only see the
         // content of that batch. Opacity applies to the pass content as a
         // whole, so it stays inline only while the content is one scene.
-        let composited = pass.blend != 0 || (pass.opacity < 1.0 && pass.scenes.len() > 1);
+        let composited = pass.blend != ffi::BlendMode::SourceOver
+            || (pass.opacity < 1.0 && pass.scenes.len() > 1);
         if composited {
             if batch_appends > 0 {
                 steps.push(RenderStep::Batch(Box::new(std::mem::replace(
@@ -1892,11 +2358,11 @@ fn compose_steps(frame: &FrameBuilder) -> Result<Vec<RenderStep>, &'static str> 
             let mut group_load = BatchLoad::default();
             let mut group_appends: usize = 0;
             for sub_scene in pass.scenes.iter() {
-                let load = BatchLoad::of(sub_scene, pass.transform);
-                if load.over_capacity() {
+                let load = BatchLoad::of(sub_scene, pass.transform, &capacities);
+                if load.over_capacity(&capacities) {
                     warn_over_capacity_scene(load);
                 }
-                if group_appends > 0 && group_load.saturated_by(load) {
+                if group_appends > 0 && group_load.saturated_by(load, &capacities) {
                     batches.push(std::mem::replace(&mut group_scene, Scene::new()));
                     group_load = BatchLoad::default();
                     group_appends = 0;
@@ -1919,11 +2385,14 @@ fn compose_steps(frame: &FrameBuilder) -> Result<Vec<RenderStep>, &'static str> 
         // so sub-scenes of such a pass may flatten into shared batches.
         let wrap = pass.isolated || pass.opacity < 1.0;
         for sub_scene in pass.scenes.iter() {
-            let load = BatchLoad::of(sub_scene, pass.transform);
-            if load.over_capacity() {
+            let mut load = BatchLoad::of(sub_scene, pass.transform, &capacities);
+            if wrap {
+                load.add_viewport_layer(&capacities);
+            }
+            if load.over_capacity(&capacities) {
                 warn_over_capacity_scene(load);
             }
-            if batch_appends > 0 && batch_load.saturated_by(load) {
+            if batch_appends > 0 && batch_load.saturated_by(load, &capacities) {
                 steps.push(RenderStep::Batch(Box::new(std::mem::replace(
                     &mut scene,
                     Scene::new(),
@@ -1987,14 +2456,529 @@ fn clear_color(value: ffi::Color) -> wgpu::Color {
     }
 }
 
+/// Whether `MAPPER_GPU_TIMING` asks for GPU timestamp logging. Read once;
+/// without it, devices request no timestamp feature and no timer exists.
+fn gpu_timing_requested() -> bool {
+    use std::sync::OnceLock;
+    static REQUESTED: OnceLock<bool> = OnceLock::new();
+    *REQUESTED.get_or_init(|| {
+        std::env::var_os("MAPPER_GPU_TIMING").is_some_and(|value| !value.is_empty() && value != "0")
+    })
+}
+
+/// What the GPU did between one timestamp and the previous one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TimingSpan {
+    /// The first timestamp of a frame.
+    Start,
+    /// A vello `render_to_texture` submission (including any GPU idle time
+    /// while the CPU encoded it).
+    Vello,
+    /// Nothing recorded: gaps between our own passes.
+    Gap,
+    /// A background or group clear pass.
+    Clear,
+    /// Compositing a vello batch or a group onto its destination.
+    Composite,
+}
+
+/// Per-frame GPU time per span kind, from resolved timestamps.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct TimingSummary {
+    total_ms: f64,
+    vello_ms: Vec<f64>,
+    clear_ms: f64,
+    composite_ms: f64,
+    gap_ms: f64,
+    /// Timestamps earlier than their predecessor; their spans count as zero.
+    non_monotonic: usize,
+}
+
+/// Splits resolved timestamp ticks into spans: `spans[i]` names the work
+/// between timestamp `i - 1` and timestamp `i`.
+fn summarize_timestamps(spans: &[TimingSpan], ticks: &[u64], period_ns: f64) -> TimingSummary {
+    let count = spans.len().min(ticks.len());
+    let mut summary = TimingSummary::default();
+    let to_ms = |ticks: u64| ticks as f64 * period_ns / 1.0e6;
+    for index in 1..count {
+        let (from, to) = (ticks[index - 1], ticks[index]);
+        if to < from {
+            summary.non_monotonic += 1;
+        }
+        let delta = to_ms(to.saturating_sub(from));
+        match spans[index] {
+            TimingSpan::Vello => summary.vello_ms.push(delta),
+            TimingSpan::Clear => summary.clear_ms += delta,
+            TimingSpan::Composite => summary.composite_ms += delta,
+            TimingSpan::Gap | TimingSpan::Start => summary.gap_ms += delta,
+        }
+    }
+    if count >= 2 {
+        summary.total_ms = to_ms(ticks[count - 1].saturating_sub(ticks[0]));
+    }
+    summary
+}
+
+/// Batching shape of one frame, logged with its GPU time.
+#[derive(Clone, Copy, Debug, Default)]
+struct FrameShape {
+    width: u32,
+    height: u32,
+    sub_scenes: usize,
+    batches: usize,
+    groups: usize,
+    group_batches: usize,
+}
+
+impl FrameShape {
+    fn of(frame: &FrameBuilder, steps: &[RenderStep], width: u32, height: u32) -> Self {
+        let mut shape = Self {
+            width,
+            height,
+            sub_scenes: frame.passes.iter().map(|pass| pass.scenes.len()).sum(),
+            ..Self::default()
+        };
+        for step in steps {
+            match step {
+                RenderStep::Batch(_) => shape.batches += 1,
+                RenderStep::Group { batches, .. } => {
+                    shape.groups += 1;
+                    shape.group_batches += batches.len();
+                }
+            }
+        }
+        shape
+    }
+
+    /// An upper bound on the timestamps one frame of this shape writes: a
+    /// start marker, then two per pass (a background clear for a frame
+    /// without steps; per batch one composite; per group one accumulation
+    /// per batch and the composite).
+    fn timestamp_count(&self) -> u32 {
+        let passes = 1 + self.batches + self.groups + self.group_batches;
+        u32::try_from(1 + 2 * passes).unwrap_or(u32::MAX)
+    }
+}
+
+struct TimingSample {
+    spans: Vec<TimingSpan>,
+    shape: FrameShape,
+    vello_cpu: Duration,
+    mapped: Arc<Mutex<Option<Result<(), wgpu::BufferAsyncError>>>>,
+}
+
+struct TimingQueries {
+    set: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    readback: wgpu::Buffer,
+    capacity: u32,
+}
+
+/// Debug-only GPU timing (`MAPPER_GPU_TIMING`): on-screen at most one frame
+/// per second, offscreen every frame, writes pass timestamps around vello
+/// submissions and our composite passes; the resolved result is read back
+/// without blocking a later frame and logged as one line.
+///
+/// Only `Features::TIMESTAMP_QUERY` is used (pass boundaries), which Apple
+/// GPUs support. A vello submission's own compute passes are not ours, so
+/// its time is the span between the end of the preceding timestamped pass
+/// (or the frame's start marker) and the start of the composite pass that
+/// reads its output; the log line also gives the CPU time of
+/// `render_to_texture` so that GPU idle time can be told apart.
+struct GpuTimer {
+    target: &'static str,
+    interval: Duration,
+    period_ns: f64,
+    marker: TimingMarker,
+    queries: Option<TimingQueries>,
+    active: bool,
+    spans: Vec<TimingSpan>,
+    vello_pending: bool,
+    vello_cpu: Duration,
+    shape: FrameShape,
+    pending: Option<TimingSample>,
+    last_sample: Option<Instant>,
+}
+
+/// A 1x1 render target and a pipeline drawing one triangle into it. Metal
+/// writes no timestamps for a pass without work (an empty compute pass
+/// reads back as zero), so the frame start marker is a pass with a draw.
+struct TimingMarker {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    pipeline: wgpu::RenderPipeline,
+}
+
+const TIMING_MARKER_SHADER: &str = "\
+@vertex
+fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    let x = f32(i32(index & 1u) * 4 - 1);
+    let y = f32(i32(index >> 1u) * 4 - 1);
+    return vec4<f32>(x, y, 0.0, 1.0);
+}
+
+@fragment
+fn fs_main() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
+}
+";
+
+impl TimingMarker {
+    fn new(device: &wgpu::Device) -> Self {
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Mapper Vello GPU timing marker"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Mapper Vello GPU timing marker"),
+            source: wgpu::ShaderSource::Wgsl(TIMING_MARKER_SHADER.into()),
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Mapper Vello GPU timing marker"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self {
+            _texture: texture,
+            view,
+            pipeline,
+        }
+    }
+}
+
+impl GpuTimer {
+    fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: &'static str,
+        interval: Duration,
+    ) -> Option<Self> {
+        if !gpu_timing_requested() {
+            return None;
+        }
+        if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            eprintln!(
+                "Mapper Vello: MAPPER_GPU_TIMING is set, but the {target} GPU has no timestamp queries"
+            );
+            return None;
+        }
+        let period_ns = f64::from(queue.get_timestamp_period());
+        if !(period_ns.is_finite() && period_ns > 0.0) {
+            return None;
+        }
+        Some(Self {
+            target,
+            interval,
+            period_ns,
+            marker: TimingMarker::new(device),
+            queries: None,
+            active: false,
+            spans: Vec::new(),
+            vello_pending: false,
+            vello_cpu: Duration::ZERO,
+            shape: FrameShape::default(),
+            pending: None,
+            last_sample: None,
+        })
+    }
+
+    /// Logs a completed sample and decides whether this frame is sampled.
+    fn begin_frame(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &FrameBuilder,
+        steps: &[RenderStep],
+        width: u32,
+        height: u32,
+    ) {
+        self.collect(device);
+        self.active = false;
+        if self.pending.is_some()
+            || self
+                .last_sample
+                .is_some_and(|last| last.elapsed() < self.interval)
+        {
+            return;
+        }
+        let shape = FrameShape::of(frame, steps, width, height);
+        let needed = shape.timestamp_count().min(wgpu::QUERY_SET_MAX_QUERIES);
+        if self
+            .queries
+            .as_ref()
+            .is_none_or(|queries| queries.capacity < needed)
+        {
+            let capacity = needed.next_power_of_two().min(wgpu::QUERY_SET_MAX_QUERIES);
+            let bytes = u64::from(capacity) * u64::from(wgpu::QUERY_SIZE);
+            self.queries = Some(TimingQueries {
+                set: device.create_query_set(&wgpu::QuerySetDescriptor {
+                    label: Some("Mapper Vello GPU timing"),
+                    ty: wgpu::QueryType::Timestamp,
+                    count: capacity,
+                }),
+                resolve: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Mapper Vello GPU timing resolve"),
+                    size: bytes,
+                    usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: false,
+                }),
+                readback: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Mapper Vello GPU timing readback"),
+                    size: bytes,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                }),
+                capacity,
+            });
+        }
+        self.active = true;
+        self.last_sample = Some(Instant::now());
+        self.spans.clear();
+        self.vello_pending = false;
+        self.vello_cpu = Duration::ZERO;
+        self.shape = shape;
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Mapper Vello GPU timing start"),
+        });
+        self.marker(&mut encoder, TimingSpan::Start);
+        queue.submit(Some(encoder.finish()));
+    }
+
+    fn has_room(&self, count: usize) -> bool {
+        self.active
+            && self
+                .queries
+                .as_ref()
+                .is_some_and(|queries| self.spans.len() + count <= queries.capacity as usize)
+    }
+
+    /// The span closed by a pass or marker starting now.
+    fn leading_span(&mut self) -> TimingSpan {
+        if std::mem::take(&mut self.vello_pending) {
+            TimingSpan::Vello
+        } else {
+            TimingSpan::Gap
+        }
+    }
+
+    /// Begin and end timestamps for one of our render passes doing `span`.
+    fn pass_writes(&mut self, span: TimingSpan) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+        if !self.has_room(2) {
+            return None;
+        }
+        let begin = self.spans.len() as u32;
+        let leading = self.leading_span();
+        self.spans.push(leading);
+        self.spans.push(span);
+        Some(wgpu::RenderPassTimestampWrites {
+            query_set: &self.queries.as_ref()?.set,
+            beginning_of_pass_write_index: Some(begin),
+            end_of_pass_write_index: Some(begin + 1),
+        })
+    }
+
+    /// Writes one timestamp closing `span` from the marker pass.
+    fn marker(&mut self, encoder: &mut wgpu::CommandEncoder, span: TimingSpan) {
+        if !self.has_room(1) {
+            return;
+        }
+        let Some(queries) = self.queries.as_ref() else {
+            return;
+        };
+        let index = self.spans.len() as u32;
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Mapper Vello GPU timing marker"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.marker.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Discard,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: Some(wgpu::RenderPassTimestampWrites {
+                    query_set: &queries.set,
+                    beginning_of_pass_write_index: None,
+                    end_of_pass_write_index: Some(index),
+                }),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.marker.pipeline);
+            pass.draw(0..3, 0..1);
+        }
+        self.spans.push(span);
+    }
+
+    fn note_vello(&mut self, cpu: Duration) {
+        if self.active {
+            self.vello_pending = true;
+            self.vello_cpu += cpu;
+        }
+    }
+
+    /// Resolves this frame's timestamps and starts their readback.
+    fn finish(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if !std::mem::take(&mut self.active) {
+            return;
+        }
+        let Some(queries) = self.queries.as_ref() else {
+            return;
+        };
+        let count = self.spans.len() as u32;
+        if count < 2 {
+            return;
+        }
+        let bytes = u64::from(count) * u64::from(wgpu::QUERY_SIZE);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Mapper Vello GPU timing resolve"),
+        });
+        encoder.resolve_query_set(&queries.set, 0..count, &queries.resolve, 0);
+        encoder.copy_buffer_to_buffer(&queries.resolve, 0, &queries.readback, 0, bytes);
+        queue.submit(Some(encoder.finish()));
+        let mapped = Arc::new(Mutex::new(None));
+        let on_mapped = Arc::clone(&mapped);
+        queries
+            .readback
+            .slice(..bytes)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                if let Ok(mut slot) = on_mapped.lock() {
+                    *slot = Some(result);
+                }
+            });
+        self.pending = Some(TimingSample {
+            spans: std::mem::take(&mut self.spans),
+            shape: self.shape,
+            vello_cpu: self.vello_cpu,
+            mapped,
+        });
+    }
+
+    /// Logs the pending sample once its readback has completed.
+    fn collect(&mut self, device: &wgpu::Device) {
+        if self.pending.is_none() {
+            return;
+        }
+        let _ = device.poll(wgpu::PollType::Poll);
+        let Some(result) = self
+            .pending
+            .as_ref()
+            .and_then(|sample| sample.mapped.lock().ok()?.take())
+        else {
+            return;
+        };
+        let Some(sample) = self.pending.take() else {
+            return;
+        };
+        let Some(queries) = self.queries.as_ref() else {
+            return;
+        };
+        if result.is_err() {
+            return;
+        }
+        let bytes = sample.spans.len() as u64 * u64::from(wgpu::QUERY_SIZE);
+        let ticks: Vec<u64> = match queries.readback.slice(..bytes).get_mapped_range() {
+            Ok(view) => view
+                .chunks_exact(8)
+                .map(|chunk| u64::from_le_bytes(chunk.try_into().unwrap_or([0; 8])))
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        queries.readback.unmap();
+        if ticks.len() < sample.spans.len() {
+            return;
+        }
+        let summary = summarize_timestamps(&sample.spans, &ticks, self.period_ns);
+        let shape = sample.shape;
+        let vello_total: f64 = summary.vello_ms.iter().sum();
+        let vello_max = summary.vello_ms.iter().copied().fold(0.0, f64::max);
+        let per_submit = summary
+            .vello_ms
+            .iter()
+            .take(16)
+            .map(|ms| format!("{ms:.2}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        eprintln!(
+            "Mapper Vello GPU timing ({} {}x{}): frame {:.2} ms; vello {:.2} ms in {} submits \
+             (max {:.2}; [{}{}]), CPU encode {:.2} ms; composite {:.2} ms; clear {:.2} ms; \
+             other {:.2} ms; {} batches, {} groups of {} batches, {} sub-scenes, \
+             segment budget {}{}",
+            self.target,
+            shape.width,
+            shape.height,
+            summary.total_ms,
+            vello_total,
+            summary.vello_ms.len(),
+            vello_max,
+            per_submit,
+            if summary.vello_ms.len() > 16 {
+                " ..."
+            } else {
+                ""
+            },
+            sample.vello_cpu.as_secs_f64() * 1000.0,
+            summary.composite_ms,
+            summary.clear_ms,
+            summary.gap_ms,
+            shape.batches,
+            shape.groups,
+            shape.group_batches,
+            shape.sub_scenes,
+            batch_segment_budget(),
+            if summary.non_monotonic > 0 {
+                format!("; {} non-monotonic timestamps", summary.non_monotonic)
+            } else {
+                String::new()
+            },
+        );
+    }
+}
+
 struct StepContext<'a> {
     device: &'a wgpu::Device,
     queue: &'a wgpu::Queue,
     renderer: &'a mut VelloRenderer,
-    blitter: &'a TextureBlitter,
-    blend_blitter: &'a TextureBlitter,
     compositor: &'a mut GroupCompositor,
+    timer: Option<&'a mut GpuTimer>,
     render_view: &'a wgpu::TextureView,
+    /// `render_view` bound for compositing.
+    render_content: &'a wgpu::BindGroup,
     output_view: &'a wgpu::TextureView,
     width: u32,
     height: u32,
@@ -2002,38 +2986,20 @@ struct StepContext<'a> {
 
 fn render_steps(
     ctx: &mut StepContext,
-    background: ffi::Color,
+    frame: &FrameBuilder,
     steps: &[RenderStep],
 ) -> Result<(), vello::Error> {
-    // A leading plain batch lays down the frame background as its vello base
-    // color, compositing its content at full precision as one submission.
-    // Otherwise — the first step is a blended group — the background is
-    // cleared first so the group composites onto initialized frame pixels.
-    let first_batch_carries_background = matches!(steps.first(), Some(RenderStep::Batch(_)));
-    if !first_batch_carries_background {
-        let mut encoder = ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Mapper Vello background"),
-            });
-        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Mapper Vello background"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: ctx.output_view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(clear_color(background)),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        ctx.queue.submit(Some(encoder.finish()));
+    let background = frame.header.background;
+    if let Some(timer) = ctx.timer.as_deref_mut() {
+        timer.begin_frame(ctx.device, ctx.queue, frame, steps, ctx.width, ctx.height);
     }
+    // The first pass onto the frame clears it to the background in its load
+    // operation. A leading plain batch also lays down the background as its
+    // vello base color, compositing its content at full precision as one
+    // submission, and replaces the frame pixels. Otherwise — the first step
+    // is a blended group — the group composites onto the cleared background.
+    let first_batch_carries_background = matches!(steps.first(), Some(RenderStep::Batch(_)));
+    let mut frame_clear = Some(wgpu::LoadOp::Clear(clear_color(background)));
 
     let params = RenderParams {
         base_color: Color::TRANSPARENT,
@@ -2053,6 +3019,7 @@ fn render_steps(
                     },
                     ..params
                 };
+                let started = ctx.timer.is_some().then(Instant::now);
                 ctx.renderer.render_to_texture(
                     ctx.device,
                     ctx.queue,
@@ -2060,18 +3027,20 @@ fn render_steps(
                     ctx.render_view,
                     &batch_params,
                 )?;
-                let mut encoder =
-                    ctx.device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("Mapper Vello batch composite"),
-                        });
-                let blitter = if carries_background {
-                    ctx.blitter
-                } else {
-                    ctx.blend_blitter
-                };
-                blitter.copy(ctx.device, &mut encoder, ctx.render_view, ctx.output_view);
-                ctx.queue.submit(Some(encoder.finish()));
+                if let (Some(timer), Some(started)) = (ctx.timer.as_deref_mut(), started) {
+                    timer.note_vello(started.elapsed());
+                }
+                ctx.compositor.composite_batch(
+                    ctx.device,
+                    ctx.queue,
+                    ctx.render_content,
+                    ctx.output_view,
+                    frame_clear.take().unwrap_or(wgpu::LoadOp::Load),
+                    carries_background,
+                    ctx.timer
+                        .as_deref_mut()
+                        .and_then(|timer| timer.pass_writes(TimingSpan::Composite)),
+                );
             }
             RenderStep::Group {
                 batches,
@@ -2079,35 +3048,13 @@ fn render_steps(
                 opacity,
             } => {
                 // The group texture accumulates the pass content as
-                // premultiplied color over transparent: each batch's
-                // straight-alpha vello output blends in with straight-alpha
-                // source factors.
+                // premultiplied color over transparent: the first batch
+                // clears it.
                 let group_view = ctx
                     .compositor
                     .target_view(ctx.device, ctx.width, ctx.height);
-                let mut encoder =
-                    ctx.device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("Mapper Vello group clear"),
-                        });
-                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Mapper Vello group clear"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &group_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                ctx.queue.submit(Some(encoder.finish()));
-                for scene in batches {
+                for (batch_index, scene) in batches.iter().enumerate() {
+                    let started = ctx.timer.is_some().then(Instant::now);
                     ctx.renderer.render_to_texture(
                         ctx.device,
                         ctx.queue,
@@ -2115,19 +3062,69 @@ fn render_steps(
                         ctx.render_view,
                         &params,
                     )?;
-                    let mut encoder =
-                        ctx.device
-                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                                label: Some("Mapper Vello group accumulate"),
-                            });
-                    ctx.blend_blitter
-                        .copy(ctx.device, &mut encoder, ctx.render_view, &group_view);
-                    ctx.queue.submit(Some(encoder.finish()));
+                    if let (Some(timer), Some(started)) = (ctx.timer.as_deref_mut(), started) {
+                        timer.note_vello(started.elapsed());
+                    }
+                    ctx.compositor.composite_batch(
+                        ctx.device,
+                        ctx.queue,
+                        ctx.render_content,
+                        &group_view,
+                        if batch_index == 0 {
+                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                        } else {
+                            wgpu::LoadOp::Load
+                        },
+                        false,
+                        ctx.timer
+                            .as_deref_mut()
+                            .and_then(|timer| timer.pass_writes(TimingSpan::Composite)),
+                    );
                 }
-                ctx.compositor
-                    .composite(ctx.device, ctx.queue, ctx.output_view, *blend, *opacity);
+                ctx.compositor.composite(
+                    ctx.device,
+                    ctx.queue,
+                    ctx.output_view,
+                    frame_clear.take().unwrap_or(wgpu::LoadOp::Load),
+                    *blend,
+                    *opacity,
+                    ctx.timer
+                        .as_deref_mut()
+                        .and_then(|timer| timer.pass_writes(TimingSpan::Composite)),
+                );
             }
         }
+    }
+    // A frame without steps still shows its background.
+    if let Some(load) = frame_clear {
+        let mut encoder = ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Mapper Vello background"),
+            });
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Mapper Vello background"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: ctx.output_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: ctx
+                .timer
+                .as_deref_mut()
+                .and_then(|timer| timer.pass_writes(TimingSpan::Clear)),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        ctx.queue.submit(Some(encoder.finish()));
+    }
+    if let Some(timer) = ctx.timer.as_deref_mut() {
+        timer.finish(ctx.device, ctx.queue);
     }
     Ok(())
 }
@@ -2141,27 +3138,47 @@ fn render_frame(target: &mut SurfaceTarget, frame: &FrameBuilder) -> Result<(), 
         .texture
         .create_view(&wgpu::TextureViewDescriptor::default());
     let steps = compose_steps(frame).map_err(|_| FRAME_ERROR)?;
-    let render_view = target.render_texture(width, height).clone();
+    let (render_view, render_content) = {
+        let render = target.render_texture(width, height);
+        (render.view.clone(), render.content.clone())
+    };
     let mut ctx = StepContext {
         device: &target.device,
         queue: &target.queue,
         renderer: &mut target.renderer,
-        blitter: &target.blitter,
-        blend_blitter: &target.blend_blitter,
         compositor: &mut target.compositor,
+        timer: target.timer.as_mut(),
         render_view: &render_view,
+        render_content: &render_content,
         output_view: &output_view,
         width,
         height,
     };
-    render_steps(&mut ctx, frame.header.background, &steps).map_err(|_| FRAME_ERROR)?;
+    render_steps(&mut ctx, frame, &steps).map_err(|_| FRAME_ERROR)?;
     target.queue.present(output);
     Ok(())
 }
 
-fn render_offscreen(target: &mut OffscreenTarget, frame: &FrameBuilder) -> Result<Vec<u8>, String> {
+/// Renders `frame` and writes its tightly packed RGBA8 rows into `output`,
+/// which must hold exactly `width * height * 4` bytes.
+fn render_offscreen(
+    target: &mut OffscreenTarget,
+    frame: &FrameBuilder,
+    output: &mut [u8],
+) -> Result<(), String> {
     let width = frame.header.width.max(1);
     let height = frame.header.height.max(1);
+    let output_size = usize::try_from(width)
+        .ok()
+        .and_then(|width| width.checked_mul(usize::try_from(height).ok()?))
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or("offscreen output byte count overflow")?;
+    if output.len() != output_size {
+        return Err(format!(
+            "offscreen output holds {} bytes instead of {output_size}",
+            output.len()
+        ));
+    }
     let steps = compose_steps(frame).map_err(str::to_owned)?;
     let recreate = target
         .resources
@@ -2208,6 +3225,7 @@ fn render_offscreen(target: &mut OffscreenTarget, frame: &FrameBuilder) -> Resul
             texture_binding_view_dimension: None,
         });
         let render_view = render_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let render_content = target.compositor.bind_content(&target.device, &render_view);
         let buffer = target.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Mapper Vello offscreen readback"),
             size: buffer_size,
@@ -2219,6 +3237,7 @@ fn render_offscreen(target: &mut OffscreenTarget, frame: &FrameBuilder) -> Resul
             view,
             _render_texture: render_texture,
             render_view,
+            render_content,
             buffer,
             width,
             height,
@@ -2226,26 +3245,30 @@ fn render_offscreen(target: &mut OffscreenTarget, frame: &FrameBuilder) -> Resul
             padded_bytes_per_row,
         });
     }
-    let (render_view, output_view) = {
+    let (render_view, render_content, output_view) = {
         let resources = target
             .resources
             .as_ref()
             .expect("offscreen resources exist");
-        (resources.render_view.clone(), resources.view.clone())
+        (
+            resources.render_view.clone(),
+            resources.render_content.clone(),
+            resources.view.clone(),
+        )
     };
     let mut ctx = StepContext {
         device: &target.device,
         queue: &target.queue,
         renderer: &mut target.renderer,
-        blitter: &target.blitter,
-        blend_blitter: &target.blend_blitter,
         compositor: &mut target.compositor,
+        timer: target.timer.as_mut(),
         render_view: &render_view,
+        render_content: &render_content,
         output_view: &output_view,
         width,
         height,
     };
-    render_steps(&mut ctx, frame.header.background, &steps)
+    render_steps(&mut ctx, frame, &steps)
         .map_err(|error| format!("Vello offscreen render failed: {error}"))?;
     let resources = target
         .resources
@@ -2299,20 +3322,54 @@ fn render_offscreen(target: &mut OffscreenTarget, frame: &FrameBuilder) -> Resul
     let mapped = slice
         .get_mapped_range()
         .map_err(|error| format!("offscreen readback range failed: {error}"))?;
-    let output_size = usize::try_from(resources.unpadded_bytes_per_row)
-        .ok()
-        .and_then(|row| row.checked_mul(height as usize))
-        .ok_or("offscreen output byte count overflow")?;
-    let mut output = Vec::with_capacity(output_size);
-    for row in mapped
+    let row_bytes = resources.unpadded_bytes_per_row as usize;
+    for (source, destination) in mapped
         .chunks_exact(resources.padded_bytes_per_row as usize)
-        .take(height as usize)
+        .zip(output.chunks_exact_mut(row_bytes))
     {
-        output.extend_from_slice(&row[..resources.unpadded_bytes_per_row as usize]);
+        destination.copy_from_slice(&source[..row_bytes]);
     }
     drop(mapped);
     resources.buffer.unmap();
-    Ok(output)
+    // The readback wait above also completed this frame's timing sample.
+    if let Some(timer) = target.timer.as_mut() {
+        timer.collect(&target.device);
+    }
+    Ok(())
+}
+
+/// Renders one offscreen request on the render thread, recreating the
+/// headless device for the next request after any failure.
+fn handle_offscreen(offscreen_target: &mut Option<OffscreenTarget>, mut request: OffscreenRequest) {
+    let mut result = (|| {
+        if offscreen_target.is_none() {
+            *offscreen_target = Some(create_offscreen_target()?);
+        }
+        let target = offscreen_target.as_mut().expect("offscreen target exists");
+        // SAFETY: the caller blocks until this request is answered below.
+        let output = unsafe { request.output.as_mut_slice() };
+        panic::catch_unwind(AssertUnwindSafe(|| {
+            render_offscreen(target, &request.frame, output)
+        }))
+        .unwrap_or_else(|_| Err("Vello panicked while rendering offscreen".to_owned()))
+    })();
+    if let Some(fault) = offscreen_target
+        .as_ref()
+        .and_then(|target| target.fault.take())
+    {
+        result = Err(fault);
+    }
+    if let Some(cache) = offscreen_target
+        .as_mut()
+        .and_then(|target| target.pipeline_cache.as_mut())
+    {
+        cache.after_frame(result.is_ok(), result.is_err());
+    }
+    if result.is_err() {
+        // Recreate the headless device on the next request.
+        *offscreen_target = None;
+    }
+    let _ = request.response.send(result);
 }
 
 enum RenderEvent {
@@ -2449,6 +3506,9 @@ fn process_frame(
         error = Some(fault);
         status = FRAME_ERROR;
     }
+    if let Some(cache) = target_ref.pipeline_cache.as_mut() {
+        cache.after_frame(status == FRAME_PRESENTED, status == FRAME_ERROR);
+    }
     if status == FRAME_ERROR || status == FRAME_SURFACE_LOST {
         // After an error, the device may be lost or out of memory. Discard it
         // with all GPU resources; the next prepared surface recreates them.
@@ -2511,16 +3571,7 @@ fn render_thread(
         }
 
         if let Ok(request) = offscreen_rx.try_recv() {
-            let result = (|| {
-                if offscreen_target.is_none() {
-                    offscreen_target = Some(create_offscreen_target()?);
-                }
-                render_offscreen(
-                    offscreen_target.as_mut().expect("offscreen target exists"),
-                    &request.frame,
-                )
-            })();
-            let _ = request.response.send(result);
+            handle_offscreen(&mut offscreen_target, request);
             continue;
         }
 
@@ -2552,29 +3603,7 @@ fn render_thread(
                 &last_error,
                 &prepared_descriptor,
             ),
-            RenderEvent::Offscreen(Ok(request)) => {
-                let mut result = (|| {
-                    if offscreen_target.is_none() {
-                        offscreen_target = Some(create_offscreen_target()?);
-                    }
-                    let target = offscreen_target.as_mut().expect("offscreen target exists");
-                    panic::catch_unwind(AssertUnwindSafe(|| {
-                        render_offscreen(target, &request.frame)
-                    }))
-                    .unwrap_or_else(|_| Err("Vello panicked while rendering offscreen".to_owned()))
-                })();
-                if let Some(fault) = offscreen_target
-                    .as_ref()
-                    .and_then(|target| target.fault.take())
-                {
-                    result = Err(fault);
-                }
-                if result.is_err() {
-                    // Recreate the headless device on the next request.
-                    offscreen_target = None;
-                }
-                let _ = request.response.send(result);
-            }
+            RenderEvent::Offscreen(Ok(request)) => handle_offscreen(&mut offscreen_target, request),
         }
     }
 }
@@ -2683,36 +3712,34 @@ fn renderer_submit(renderer: &Renderer, frame: Box<FrameBuilder>) -> bool {
     accepted
 }
 
-fn renderer_render_offscreen(renderer: &Renderer, frame: Box<FrameBuilder>) -> Vec<u8> {
+fn renderer_render_offscreen(
+    renderer: &Renderer,
+    frame: Box<FrameBuilder>,
+    out: &mut [u8],
+) -> Result<(), String> {
     let (response_tx, response_rx) = flume::bounded(1);
-    if renderer
-        .offscreen_tx
-        .send(OffscreenRequest {
-            frame,
-            response: response_tx,
+    let request = OffscreenRequest {
+        frame,
+        output: OffscreenOutput {
+            data: out.as_mut_ptr(),
+            len: out.len(),
+        },
+        response: response_tx,
+    };
+    // Block until the render thread answers or drops the request: it holds
+    // a pointer into `out`.
+    let result = if renderer.offscreen_tx.send(request).is_err() {
+        Err("Vello render thread is not running".to_owned())
+    } else {
+        response_rx.recv().unwrap_or_else(|_| {
+            Err("Vello render thread stopped before offscreen rendering completed".to_owned())
         })
-        .is_err()
-    {
-        set_error(&renderer.last_error, "Vello render thread is not running");
-        return Vec::new();
-    }
-    match response_rx.recv() {
-        Ok(Ok(pixels)) => {
-            set_error(&renderer.last_error, "");
-            pixels
-        }
-        Ok(Err(error)) => {
-            set_error(&renderer.last_error, error);
-            Vec::new()
-        }
-        Err(_) => {
-            set_error(
-                &renderer.last_error,
-                "Vello render thread stopped before offscreen rendering completed",
-            );
-            Vec::new()
-        }
-    }
+    };
+    set_error(
+        &renderer.last_error,
+        result.as_ref().err().cloned().unwrap_or_default(),
+    );
+    result
 }
 
 fn renderer_try_take_result(renderer: &Renderer) -> ffi::FrameResult {
@@ -2767,6 +3794,29 @@ mod tests {
     }
 
     #[test]
+    fn pipeline_cache_needs_a_directory_and_the_feature() {
+        let dir = std::env::temp_dir().join(format!("mapper-vello-cache-{}", std::process::id()));
+        set_pipeline_cache_dir(dir.to_str().unwrap());
+        assert_eq!(pipeline_cache_dir(), Some(dir.clone()));
+        if let Ok(target) = create_offscreen_target() {
+            // Only Vulkan devices offer pipeline caches.
+            assert_eq!(
+                target.pipeline_cache.is_some(),
+                target
+                    .device
+                    .features()
+                    .contains(wgpu::Features::PIPELINE_CACHE)
+            );
+            if let Some(cache) = target.pipeline_cache.as_ref() {
+                assert!(cache.path.starts_with(&dir));
+            }
+        }
+        set_pipeline_cache_dir("");
+        assert_eq!(pipeline_cache_dir(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn injected_frame_failures_are_counted_down() {
         inject_frame_failures(2);
         assert!(take_injected_failure());
@@ -2786,18 +3836,24 @@ mod tests {
         })
     }
 
+    fn path_element(verb: u8, x: f64, y: f64) -> ffi::PathElement {
+        ffi::PathElement {
+            verb,
+            points: [
+                render_ir::Point { x, y },
+                render_ir::Point::default(),
+                render_ir::Point::default(),
+            ],
+        }
+    }
+
     fn zigzag_path(lines: usize) -> Vec<ffi::PathElement> {
         let mut elements = vec![ffi::PathElement {
             verb: 0,
             ..ffi::PathElement::default()
         }];
         for index in 0..lines {
-            elements.push(ffi::PathElement {
-                verb: 1,
-                x1: index as f64,
-                y1: (index % 2) as f64,
-                ..ffi::PathElement::default()
-            });
+            elements.push(path_element(1, index as f64, (index % 2) as f64));
         }
         elements
     }
@@ -2808,7 +3864,12 @@ mod tests {
         let mut builder = begin_scene(1, ffi::Rect::default(), scale_hint);
         let path = zigzag_path(lines_each);
         for _ in 0..fills {
-            scene_fill_path(&mut builder, 1, &path, ffi::Color::default());
+            scene_fill_path(
+                &mut builder,
+                ffi::FillRule::Winding,
+                &path,
+                ffi::Color::default(),
+            );
         }
         finish_scene(builder)
     }
@@ -2845,9 +3906,14 @@ mod tests {
         let fills = budget / lines_each + 2;
         let mut builder = begin_scene(1, ffi::Rect::default(), 1.0);
         let path = zigzag_path(lines_each);
-        scene_push_clip(&mut builder, 1, &path);
+        scene_push_clip(&mut builder, ffi::FillRule::Winding, &path);
         for _ in 0..fills {
-            scene_fill_path(&mut builder, 1, &path, ffi::Color::default());
+            scene_fill_path(
+                &mut builder,
+                ffi::FillRule::Winding,
+                &path,
+                ffi::Color::default(),
+            );
         }
         scene_pop_clip(&mut builder);
         let retained = finish_scene(builder);
@@ -2867,7 +3933,7 @@ mod tests {
         frame_add_pass(
             &mut builder,
             &small,
-            0,
+            ffi::BlendMode::SourceOver,
             1.0,
             false,
             ffi::Transform {
@@ -2879,7 +3945,7 @@ mod tests {
         frame_add_pass(
             &mut builder,
             &split,
-            1,
+            ffi::BlendMode::Multiply,
             1.0,
             true,
             ffi::Transform {
@@ -2903,7 +3969,7 @@ mod tests {
                     batches.len(),
                     split.scenes.len()
                 );
-                assert_eq!(*blend, 1);
+                assert_eq!(*blend, ffi::BlendMode::Multiply);
                 assert_eq!(*opacity, 1.0);
             }
             RenderStep::Batch(_) => panic!("split blended pass was not grouped"),
@@ -2922,7 +3988,7 @@ mod tests {
         frame_add_pass(
             &mut builder,
             &split,
-            0,
+            ffi::BlendMode::SourceOver,
             1.0,
             false,
             ffi::Transform {
@@ -2973,7 +4039,7 @@ mod tests {
             frame_add_pass(
                 &mut builder,
                 &split,
-                0,
+                ffi::BlendMode::SourceOver,
                 1.0,
                 false,
                 ffi::Transform {
@@ -2990,6 +4056,163 @@ mod tests {
             compose_at(1_000.0),
             compose_at(1.0)
         );
+    }
+
+    #[test]
+    fn bump_capacities_come_from_vello() {
+        let screen = BumpCapacities::for_target(3840, 2160);
+        assert_eq!(screen.lines, 1 << 21);
+        assert_eq!(screen.segments, 1 << 21);
+        assert_eq!(screen.tiles, 1 << 21);
+        assert_eq!(screen.target_tiles, 240 * 135);
+        assert_eq!(
+            screen.ptcl_dynamic,
+            (1 << 23) - 240 * 135 * PTCL_INITIAL_ALLOC
+        );
+        assert_eq!(screen.ptcl_budget(), screen.ptcl_dynamic);
+
+        let huge = BumpCapacities::for_target(8192, 8192);
+        assert_eq!(huge.target_tiles, 512 * 512);
+        assert_eq!(huge.ptcl_dynamic, 0);
+        assert_eq!(huge.ptcl_budget(), u64::MAX);
+
+        let any = BumpCapacities::size_independent();
+        assert_eq!(
+            (any.lines, any.segments, any.tiles),
+            (1 << 21, 1 << 21, 1 << 21)
+        );
+        assert_eq!(BumpCapacities::for_target(0, 0).target_tiles, 1);
+    }
+
+    #[test]
+    fn tile_estimate_scales_and_caps_per_draw() {
+        let mut tally = LoadTally::default();
+        tally.add_draw(Rect::new(0.0, 0.0, 160.0, 160.0));
+        // (160/16 + 1)² = 121 tiles at scale 1.
+        assert_eq!(tally.estimate(1.0, None).tiles, 121);
+        assert_eq!(tally.estimate(2.0, None).tiles, 400 + 40 + 1);
+        // Zoomed far in, the box covers at most the whole target.
+        assert_eq!(tally.estimate(100.0, Some(32_400)).tiles, 32_400);
+        tally.add_draw(Rect::ZERO);
+        assert_eq!(tally.estimate(1.0, None).tiles, 122);
+    }
+
+    fn square_path(size: f64) -> Vec<ffi::PathElement> {
+        let point = path_element;
+        vec![
+            point(0, 0.0, 0.0),
+            point(1, size, 0.0),
+            point(1, size, size),
+            point(1, 0.0, size),
+            point(3, 0.0, 0.0),
+        ]
+    }
+
+    /// Records `fills` full-world squares of 1000 scene units: few path
+    /// segments, but about 4000 bounding-box tiles each at scale 1.
+    fn recorded_large_fills(fills: usize) -> Box<RetainedScene> {
+        let bounds = ffi::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 1000.0,
+            height: 1000.0,
+        };
+        let mut builder = begin_scene(1, bounds, 1.0);
+        let path = square_path(1000.0);
+        for _ in 0..fills {
+            scene_fill_path(
+                &mut builder,
+                ffi::FillRule::Winding,
+                &path,
+                ffi::Color::default(),
+            );
+        }
+        finish_scene(builder)
+    }
+
+    #[test]
+    fn bounding_box_tiles_split_recording() {
+        assert_eq!(recorded_large_fills(50).scenes.len(), 1);
+        let split = recorded_large_fills(200);
+        assert!(split.scenes.len() >= 3, "{} sub-scenes", split.scenes.len());
+    }
+
+    #[test]
+    fn target_size_bounds_batches() {
+        let split = recorded_large_fills(300);
+        assert!(split.scenes.len() >= 4, "{} sub-scenes", split.scenes.len());
+        let compose_on = |width: u32, height: u32| {
+            let mut builder = new_frame(ffi::FrameHeader {
+                frame_id: 1,
+                revision: 1,
+                width,
+                height,
+                ..ffi::FrameHeader::default()
+            });
+            frame_add_pass(
+                &mut builder,
+                &split,
+                ffi::BlendMode::SourceOver,
+                1.0,
+                false,
+                ffi::Transform {
+                    m11: 1.0,
+                    m22: 1.0,
+                    ..ffi::Transform::default()
+                },
+            );
+            compose_steps(&builder).unwrap().len()
+        };
+        // On a one-tile target every draw covers one tile; on a 4K target
+        // the boxes' tiles and their command lists need several batches.
+        assert_eq!(compose_on(1, 1), 1);
+        assert!(
+            compose_on(3840, 2160) >= 2,
+            "{} steps",
+            compose_on(3840, 2160)
+        );
+    }
+
+    #[test]
+    fn timestamps_split_into_spans() {
+        use TimingSpan::*;
+        let spans = [Start, Vello, Composite, Gap, Clear, Vello, Composite];
+        // 2 ns per tick.
+        let ticks = [100, 1_100, 1_200, 1_250, 1_300, 3_300, 3_400];
+        let summary = summarize_timestamps(&spans, &ticks, 2.0);
+        assert_eq!(summary.vello_ms, vec![0.002, 0.004]);
+        assert!((summary.composite_ms - 0.0004).abs() < 1e-12);
+        assert!((summary.clear_ms - 0.0001).abs() < 1e-12);
+        assert!((summary.gap_ms - 0.0001).abs() < 1e-12);
+        assert!((summary.total_ms - 0.0066).abs() < 1e-12);
+        assert_eq!(summary.non_monotonic, 0);
+    }
+
+    #[test]
+    fn non_monotonic_timestamps_count_as_zero() {
+        use TimingSpan::*;
+        let summary = summarize_timestamps(&[Start, Vello, Composite], &[10, 5, 20], 1.0e6);
+        assert_eq!(summary.non_monotonic, 1);
+        assert_eq!(summary.vello_ms, vec![0.0]);
+        assert_eq!(summary.composite_ms, 15.0);
+        assert_eq!(summary.total_ms, 10.0);
+        assert_eq!(
+            summarize_timestamps(&[Start], &[7], 1.0),
+            TimingSummary::default()
+        );
+    }
+
+    #[test]
+    fn timestamp_capacity_covers_every_pass() {
+        let shape = FrameShape {
+            batches: 3,
+            groups: 2,
+            group_batches: 5,
+            ..FrameShape::default()
+        };
+        // Start marker, a background clear, 3 batch composites, 5 group
+        // accumulations and 2 group composites: 11 passes.
+        assert_eq!(shape.timestamp_count(), 1 + 2 * 11);
     }
 
     #[test]

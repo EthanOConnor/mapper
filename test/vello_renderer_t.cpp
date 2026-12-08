@@ -7,6 +7,7 @@
 #include "vello_renderer_t.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <memory>
 #include <optional>
@@ -212,6 +213,55 @@ std::optional<render::VelloFrameResult> waitForPresentedResult(
 	return {};
 }
 
+render::Color color8(int red, int green, int blue, int alpha = 255)
+{
+	return {
+		std::uint16_t(red * 257), std::uint16_t(green * 257),
+		std::uint16_t(blue * 257), std::uint16_t(alpha * 257),
+	};
+}
+
+/**
+ * An overprint-shaped frame on a colored background: an isolated multiply
+ * pass first (so the background is cleared rather than carried by a batch),
+ * a half-opacity source-over pass, a second isolated multiply pass, and a
+ * plain source-over pass last. With \a repeats above one, the two middle
+ * passes repeat their large fill often enough that recording splits them
+ * into several sub-scenes, which composite as groups of several batches.
+ */
+render::FramePacketPtr groupCompositionFrame(render::FrameId id, int repeats)
+{
+	render::Rect const bounds { 0, 0, 512, 512 };
+	render::RenderIRBuilder first(id * 10 + 1, bounds);
+	first.fillPath(rectangle(0, 0, 128, 512), color8(128, 255, 64));
+
+	render::RenderIRBuilder second(id * 10 + 2, bounds);
+	auto const red_area = rectangle(128, 0, 512, 512);
+	for (auto i = 0; i < repeats; ++i)
+		second.fillPath(red_area, color8(255, 0, 0));
+	second.fillPath(rectangle(384, 0, 512, 256), color8(0, 255, 0));
+
+	render::RenderIRBuilder third(id * 10 + 3, bounds);
+	auto const tint_area = rectangle(0, 256, 512, 512);
+	for (auto i = 0; i < repeats; ++i)
+		third.fillPath(tint_area, color8(255, 128, 255));
+	third.fillPath(rectangle(0, 384, 64, 512), color8(128, 128, 128));
+
+	render::RenderIRBuilder last(id * 10 + 4, bounds);
+	last.fillPath(rectangle(448, 448, 512, 512), color8(255, 255, 0));
+	last.fillPath(rectangle(448, 0, 512, 64), color8(255, 255, 0, 128));
+
+	auto frame = std::make_shared<render::FramePacket>();
+	frame->id = id;
+	frame->revision = id * 10 + 4;
+	frame->view = { 512, 512, 1, {} };
+	frame->vector_passes.push_back({ first.finish(), render::BlendMode::Multiply, 1, true });
+	frame->vector_passes.push_back({ second.finish(), render::BlendMode::SourceOver, 0.5 });
+	frame->vector_passes.push_back({ third.finish(), render::BlendMode::Multiply, 1, true });
+	frame->vector_passes.push_back({ last.finish() });
+	return frame;
+}
+
 }  // namespace
 
 void VelloRendererTest::initTestCase()
@@ -288,6 +338,74 @@ void VelloRendererTest::contentEncodingIsAsynchronous()
 	QVERIFY(!renderer.contentPending());
 }
 
+void VelloRendererTest::invalidImageReportsVelloReason()
+{
+	// Non-empty pixels whose row stride is too short for the width pass the
+	// C++ checks; Vello rejects them through a rust::Error with its reason.
+	auto pixels = std::make_shared<const std::vector<std::uint8_t>>(16, std::uint8_t(255));
+	auto image = std::make_shared<const render::ImageData>(render::ImageData {
+		2, 2, 4, std::move(pixels), {}
+	});
+	render::RenderIRBuilder builder(92, { 0, 0, 32, 32 });
+	builder.drawImage(std::move(image), { 0, 0, 32, 32 });
+	auto frame = std::make_shared<render::FramePacket>();
+	frame->id = 92;
+	frame->revision = 92;
+	frame->view = { 32, 32, 1, {} };
+	frame->vector_passes.push_back({ builder.finish() });
+
+	render::VelloRenderer renderer;
+	QVERIFY_THROWS_EXCEPTION(std::exception, renderer.renderOffscreen(frame));
+
+	presentation::NativeSurfaceState surface;
+	surface.sequence = 1;
+	surface.phase = presentation::SurfacePhase::Exposed;
+	surface.native.window = 1;
+	surface.physical_width = 32;
+	surface.physical_height = 32;
+	QVERIFY(renderer.setSurface(surface));
+	QVERIFY(renderer.submit(frame, surface));
+	std::optional<render::VelloFrameResult> result;
+	QElapsedTimer elapsed;
+	elapsed.start();
+	while (!result && elapsed.elapsed() < 2000)
+	{
+		result = renderer.takeResult();
+		QTest::qWait(5);
+	}
+	QVERIFY2(result, renderer.lastError().c_str());
+	QCOMPARE(result->completion.status, render::FrameStatus::Failed);
+	QVERIFY2(QString::fromStdString(renderer.lastError()).contains(
+		QStringLiteral("Vello rejected a 2x2 image")), renderer.lastError().c_str());
+}
+
+void VelloRendererTest::offscreenOutputIsTightlyPacked()
+{
+	// 33 pixels make 132 bytes per row, which wgpu pads to 256 for the copy:
+	// the output must carry exactly the unpadded rows.
+	render::RenderIRBuilder builder(93, { 0, 0, 33, 5 });
+	builder.fillPath(rectangle(0, 0, 33, 5), render::fromQColor(Qt::white));
+	builder.fillPath(rectangle(32, 0, 33, 5), render::fromQColor(Qt::red));
+	auto frame = std::make_shared<render::FramePacket>();
+	frame->id = 93;
+	frame->revision = 93;
+	frame->view = { 33, 5, 1, {} };
+	frame->vector_passes.push_back({ builder.finish() });
+
+	render::VelloRenderer renderer;
+	auto const rendered = renderer.renderOffscreen(frame);
+	QVERIFY2(rendered, renderer.lastError().c_str());
+	QCOMPARE(rendered->rgba8.size(), std::size_t(33 * 5 * 4));
+	auto const image = imageFromVello(*rendered);
+	for (auto y = 0; y < 5; ++y)
+	{
+		QCOMPARE(image.pixelColor(0, y), QColor(Qt::white));
+		QCOMPARE(image.pixelColor(31, y), QColor(Qt::white));
+		QCOMPARE(image.pixelColor(32, y), QColor(Qt::red));
+	}
+	QVERIFY(renderer.lastError().empty());
+}
+
 void VelloRendererTest::missingNativeTargetIsRetriable()
 {
 	auto const frame = completeOperationFrame(3);
@@ -338,6 +456,135 @@ void VelloRendererTest::offscreenGpuMatchesReference()
 	        << "high-delta pixels" << difference.high_delta_pixels;
 	QVERIFY(difference.mean_channel_delta < 3);
 	QVERIFY(difference.high_delta_pixels < actual.width() * actual.height() / 50);
+}
+
+void VelloRendererTest::irValueTypesCrossTheBridgeIntact()
+{
+	// Fill rules, a sheared transform, distinct color channels and a
+	// multiply pass each expose a mismatch between the IR types and their
+	// Rust-side reading (swapped enum values, transform or channel order).
+	auto ring = [](double left, render::FillRule rule) {
+		render::PathBuilder path(rule);
+		for (auto inset : { 8.0, 20.0 })
+		{
+			path.moveTo({ left + inset, inset });
+			path.lineTo({ left + 64 - inset, inset });
+			path.lineTo({ left + 64 - inset, 64 - inset });
+			path.lineTo({ left + inset, 64 - inset });
+			path.close();
+		}
+		return path.finish();
+	};
+	auto const orange = render::Color { 51400, 12850, 2570, 65535 };  // (200, 50, 10)
+	render::RenderIRBuilder base(47, { 0, 0, 192, 64 });
+	base.fillPath(ring(0, render::FillRule::OddEven), orange);
+	base.fillPath(ring(64, render::FillRule::Winding), orange);
+	base.pushTransform({ 1, 0, 0.5, 1, 0, 0 });
+	render::PathBuilder bar(render::FillRule::Winding);
+	bar.moveTo({ 136, 8 });
+	bar.lineTo({ 144, 8 });
+	bar.cubicTo({ 144, 24 }, { 144, 40 }, { 144, 56 });
+	bar.lineTo({ 136, 56 });
+	bar.close();
+	base.fillPath(bar.finish(), render::fromQColor(Qt::black));
+	base.popTransform();
+
+	render::RenderIRBuilder tint(48, { 0, 0, 192, 64 });
+	tint.fillPath(rectangle(0, 28, 192, 36), render::Color { 32896, 65535, 32896, 65535 });
+
+	auto frame = std::make_shared<render::FramePacket>();
+	frame->id = 12;
+	frame->revision = 48;
+	frame->view = { 192, 64, 1, {} };
+	frame->vector_passes.push_back({ base.finish() });
+	frame->vector_passes.push_back({ tint.finish(), render::BlendMode::Multiply });
+
+	render::VelloRenderer renderer;
+	auto const rendered = renderer.renderOffscreen(frame);
+	QVERIFY2(rendered, renderer.lastError().c_str());
+	auto const actual = imageFromVello(*rendered);
+	auto const expected = referenceImage(*frame);
+
+	// Even-odd leaves the inner square open; winding fills it.
+	QCOMPARE(actual.pixelColor(32, 24), QColor(Qt::white));
+	QCOMPARE(actual.pixelColor(12, 16), QColor(200, 50, 10));
+	QCOMPARE(actual.pixelColor(96, 24), QColor(200, 50, 10));
+	// The shear (x' = x + 0.5 y) moves the bar's bottom right by 28 px.
+	QVERIFY(actual.pixelColor(140 + 4, 12).lightness() < 30);
+	QVERIFY(actual.pixelColor(140 + 26, 52).lightness() < 30);
+	QCOMPARE(actual.pixelColor(140, 52), QColor(Qt::white));
+	// Multiply by (128, 255, 128): white becomes the tint, orange darkens.
+	auto const tinted_white = actual.pixelColor(32, 32);
+	QVERIFY(std::abs(tinted_white.red() - 128) <= 2 && tinted_white.green() >= 254
+	        && std::abs(tinted_white.blue() - 128) <= 2);
+	auto const tinted_orange = actual.pixelColor(96, 32);
+	QVERIFY(std::abs(tinted_orange.red() - 100) <= 2 && std::abs(tinted_orange.green() - 50) <= 1
+	        && std::abs(tinted_orange.blue() - 5) <= 2);
+
+	auto const difference = compareImages(actual, expected);
+	qInfo() << "IR value types Vello/QPainter mean channel delta" << difference.mean_channel_delta
+	        << "high-delta pixels" << difference.high_delta_pixels;
+	QVERIFY(difference.mean_channel_delta < 1.5);
+	QVERIFY(difference.high_delta_pixels < actual.width() + actual.height());
+}
+
+void VelloRendererTest::groupCompositionIsExactAcrossBatches()
+{
+	// Pins every compositing path in pixels: the background clear before a
+	// leading group, group accumulation over several batches, multiply and
+	// opacity group composites, and a later plain batch blending onto the
+	// frame. The split frame must also match the frame whose passes are
+	// recorded as single scenes (vello layers instead of groups).
+	auto const background = color8(40, 80, 160);
+	render::VelloRenderer renderer;
+	auto const split = renderer.renderOffscreen(groupCompositionFrame(14, 2000), background);
+	QVERIFY2(split, renderer.lastError().c_str());
+	auto const whole = renderer.renderOffscreen(groupCompositionFrame(15, 1), background);
+	QVERIFY2(whole, renderer.lastError().c_str());
+
+	struct Expected
+	{
+		QPoint at;
+		double red, green, blue;
+	};
+	auto const bg = std::array<double, 3> { 40, 80, 160 };
+	auto const first = std::array<double, 3> { bg[0] * 128 / 255, bg[1], bg[2] * 64 / 255 };
+	auto const half_red = std::array<double, 3> { (255 + bg[0]) / 2, bg[1] / 2, bg[2] / 2 };
+	auto const half_green = std::array<double, 3> { bg[0] / 2, (255 + bg[1]) / 2, bg[2] / 2 };
+	auto const alpha = 128.0 / 255;
+	Expected const expected[] = {
+		{ { 64, 128 }, first[0], first[1], first[2] },
+		{ { 256, 128 }, half_red[0], half_red[1], half_red[2] },
+		{ { 416, 128 }, half_green[0], half_green[1], half_green[2] },
+		{ { 96, 320 }, first[0], first[1] * 128 / 255, first[2] },
+		{ { 32, 448 }, first[0] * 128 / 255, first[1] * 128 / 255, first[2] * 128 / 255 },
+		{ { 256, 320 }, half_red[0], half_red[1] * 128 / 255, half_red[2] },
+		{ { 480, 480 }, 255, 255, 0 },
+		{ { 480, 32 }, 255 * alpha + half_green[0] * (1 - alpha),
+		               255 * alpha + half_green[1] * (1 - alpha), half_green[2] * (1 - alpha) },
+	};
+	for (auto const* rendered : { &*split, &*whole })
+	{
+		auto const image = imageFromVello(*rendered);
+		for (auto const& sample : expected)
+		{
+			auto const actual = image.pixelColor(sample.at);
+			auto const close = std::abs(actual.red() - sample.red) <= 2
+			                   && std::abs(actual.green() - sample.green) <= 2
+			                   && std::abs(actual.blue() - sample.blue) <= 2
+			                   && actual.alpha() == 255;
+			QVERIFY2(close, qPrintable(QStringLiteral("(%1, %2) is (%3, %4, %5, %6), expected (%7, %8, %9)")
+				.arg(sample.at.x()).arg(sample.at.y())
+				.arg(actual.red()).arg(actual.green()).arg(actual.blue()).arg(actual.alpha())
+				.arg(sample.red, 0, 'f', 1).arg(sample.green, 0, 'f', 1).arg(sample.blue, 0, 'f', 1)));
+		}
+	}
+
+	auto const difference = compareImages(imageFromVello(*split), imageFromVello(*whole));
+	qInfo() << "Split/whole group composition mean channel delta" << difference.mean_channel_delta
+	        << "high-delta pixels" << difference.high_delta_pixels;
+	QVERIFY(difference.mean_channel_delta < 0.5);
+	QCOMPARE(difference.high_delta_pixels, 0);
 }
 
 void VelloRendererTest::cubicBezierRemainsCurvedOnGpu()

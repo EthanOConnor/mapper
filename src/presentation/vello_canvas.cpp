@@ -16,6 +16,7 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QNativeGestureEvent>
+#include <QStandardPaths>
 #include <QTabletEvent>
 #include <QTouchEvent>
 #include <QVBoxLayout>
@@ -37,6 +38,9 @@ VelloCanvas::VelloCanvas(QWidget* parent)
  , renderer_(std::make_unique<render::VelloRenderer>())
 {
 	setObjectName(QStringLiteral("mapVelloCanvas"));
+	// GPU devices are created when the surface is first exposed, after this.
+	render::VelloRenderer::setPipelineCacheDirectory(
+		QStandardPaths::writableLocation(QStandardPaths::CacheLocation).toStdString());
 	setFocusPolicy(Qt::NoFocus);
 	setAttribute(Qt::WA_TransparentForMouseEvents);
 	container_->setFocusPolicy(Qt::NoFocus);
