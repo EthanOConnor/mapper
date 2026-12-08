@@ -180,7 +180,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/${{ matrix.preset }}/cargo
-          key: mapper-${{ env.CACHE_SCHEMA }}-rust-target-${{ matrix.os }}-${{ runner.arch }}-${{ matrix.preset }}-${{ matrix.triplet }}-${{ steps.cache_identity.outputs.rust }}-${{ steps.cache_identity.outputs.compiler }}-${{ hashFiles('requirements-build.txt', 'rust-toolchain.toml', 'CMakePresets.json', 'CMakeLists.txt', 'src/CMakeLists.txt', 'src/render/vello/Cargo.toml', 'src/render/vello/Cargo.lock', 'src/render/vello/build.rs', 'src/render/vello/src/**', 'cmake/**') }}
+          key: mapper-${{ env.CACHE_SCHEMA }}-rust-target-${{ matrix.os }}-${{ runner.arch }}-${{ matrix.preset }}-${{ matrix.triplet }}-${{ steps.cache_identity.outputs.rust }}-${{ steps.cache_identity.outputs.compiler }}-${{ hashFiles('requirements-build.txt', 'rust-toolchain.toml', 'CMakePresets.json', 'CMakeLists.txt', 'src/CMakeLists.txt', 'src/render/vello/Cargo.toml', 'src/render/vello/Cargo.lock', 'src/render/vello/build.rs', 'src/render/vello/src/**', 'src/render/vello/third_party/**', 'cmake/**') }}
           restore-keys: |
             mapper-${{ env.CACHE_SCHEMA }}-rust-target-${{ matrix.os }}-${{ runner.arch }}-${{ matrix.preset }}-${{ matrix.triplet }}-${{ steps.cache_identity.outputs.rust }}-${{ steps.cache_identity.outputs.compiler }}-
 
@@ -701,7 +701,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ci-android/cargo
-          key: mapper-${{ env.CACHE_SCHEMA }}-rust-target-ubuntu-24.04-${{ runner.arch }}-ci-android-${{ env.VCPKG_TARGET_TRIPLET }}-${{ steps.cache_identity.outputs.rust }}-ndk-27.2.12479018-api28-${{ hashFiles('requirements-build.txt', 'rust-toolchain.toml', 'CMakePresets.json', 'CMakeLists.txt', 'src/CMakeLists.txt', 'src/render/vello/Cargo.toml', 'src/render/vello/Cargo.lock', 'src/render/vello/build.rs', 'src/render/vello/src/**', 'cmake/**') }}
+          key: mapper-${{ env.CACHE_SCHEMA }}-rust-target-ubuntu-24.04-${{ runner.arch }}-ci-android-${{ env.VCPKG_TARGET_TRIPLET }}-${{ steps.cache_identity.outputs.rust }}-ndk-27.2.12479018-api28-${{ hashFiles('requirements-build.txt', 'rust-toolchain.toml', 'CMakePresets.json', 'CMakeLists.txt', 'src/CMakeLists.txt', 'src/render/vello/Cargo.toml', 'src/render/vello/Cargo.lock', 'src/render/vello/build.rs', 'src/render/vello/src/**', 'src/render/vello/third_party/**', 'cmake/**') }}
           restore-keys: |
             mapper-${{ env.CACHE_SCHEMA }}-rust-target-ubuntu-24.04-${{ runner.arch }}-ci-android-${{ env.VCPKG_TARGET_TRIPLET }}-${{ steps.cache_identity.outputs.rust }}-ndk-27.2.12479018-api28-
 
@@ -926,9 +926,9 @@ jobs:
       DEVELOPER_DIR: ${{ matrix.developer_dir }}
       IOS_BUILD_NUMBER: "${{ github.run_number }}.${{ github.run_attempt }}"
       IOS_NATIVE_LPROJ_MIN: "30"
-      # 6.11.3 keeps the single "ios" kit layout; Qt 6.12 splits device and
-      # simulator kits, which needs two installs per lane (follow-up).
-      IOS_QT_VERSION: "6.11.3"
+      # Qt 6.12 splits the iOS kit into device and simulator kits: every lane
+      # installs the device kit, the simulator lane also the x86_64 simulator.
+      IOS_QT_VERSION: "6.12.1"
       IOS_SDK_VERSION: ${{ matrix.sdk_version }}
       IOS_SIMULATOR_LANE: ${{ matrix.simulator }}
       IOS_XCODE_VERSION: ${{ matrix.xcode_version }}
@@ -1035,7 +1035,7 @@ jobs:
             build/ios-rust-checks
             build/ios-simulator/Release/cargo
             build/ios-release/Release/cargo
-          key: mapper-${{ env.CACHE_SCHEMA }}-rust-target-${{ matrix.lane }}-${{ runner.arch }}-ios-${{ steps.cache_identity.outputs.rust }}-${{ steps.cache_identity.outputs.xcode }}-${{ hashFiles('requirements-build.txt', 'rust-toolchain.toml', 'CMakePresets.json', 'CMakeLists.txt', 'src/CMakeLists.txt', 'src/render/vello/Cargo.toml', 'src/render/vello/Cargo.lock', 'src/render/vello/build.rs', 'src/render/vello/src/**', 'cmake/**') }}
+          key: mapper-${{ env.CACHE_SCHEMA }}-rust-target-${{ matrix.lane }}-${{ runner.arch }}-ios-${{ steps.cache_identity.outputs.rust }}-${{ steps.cache_identity.outputs.xcode }}-${{ hashFiles('requirements-build.txt', 'rust-toolchain.toml', 'CMakePresets.json', 'CMakeLists.txt', 'src/CMakeLists.txt', 'src/render/vello/Cargo.toml', 'src/render/vello/Cargo.lock', 'src/render/vello/build.rs', 'src/render/vello/src/**', 'src/render/vello/third_party/**', 'cmake/**') }}
           restore-keys: |
             mapper-${{ env.CACHE_SCHEMA }}-rust-target-${{ matrix.lane }}-${{ runner.arch }}-ios-${{ steps.cache_identity.outputs.rust }}-${{ steps.cache_identity.outputs.xcode }}-
 
@@ -1058,6 +1058,7 @@ jobs:
           host: mac
           target: desktop
           arch: clang_64
+          aqtsource: ${{ env.AQT_SOURCE }}
           # Qt 6.11's lrelease links QtQml even for ordinary .ts catalogs.
           archives: qtbase qtdeclarative qttools
           cache: false
@@ -1067,13 +1068,33 @@ jobs:
         shell: bash
         run: echo "QT_HOST_PATH=$QT_ROOT_DIR" >> "$GITHUB_ENV"
 
-      - name: Install Qt for iOS
+      - name: Install Qt for the iOS Simulator
+        if: matrix.simulator
         uses: jurplel/install-qt-action/action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
         with:
           version: ${{ env.IOS_QT_VERSION }}
           host: mac
           target: ios
-          arch: ios
+          arch: ios_simulator_x86_64
+          aqtsource: ${{ env.AQT_SOURCE }}
+          archives: qtbase qtsvg qttools qttranslations
+          modules: qtimageformats qtpositioning qtsensors
+          cache: false
+          install-deps: true
+
+      - name: Export Qt iOS Simulator path
+        if: matrix.simulator
+        shell: bash
+        run: echo "QT_IOS_SIMULATOR_DIR=$QT_ROOT_DIR" >> "$GITHUB_ENV"
+
+      - name: Install Qt for iOS devices
+        uses: jurplel/install-qt-action/action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: ${{ env.IOS_QT_VERSION }}
+          host: mac
+          target: ios
+          arch: ios_device
+          aqtsource: ${{ env.AQT_SOURCE }}
           archives: qtbase qtsvg qttools qttranslations
           modules: qtimageformats qtpositioning qtsensors
           cache: false
@@ -1085,11 +1106,12 @@ jobs:
           set -euo pipefail
           # Official iOS Qt kits contain both static Release and Debug slices;
           # the Debug binaries are roughly 10 GiB and this job is Release-only.
-          find "$QT_ROOT_DIR" -type f -name '*_debug*' -delete
-          find "$QT_ROOT_DIR/lib/cmake" \
-            -type f -name '*Targets-debug.cmake' -delete
-          test -f "$QT_ROOT_DIR/lib/QtCore.framework/QtCore"
-          test ! -e "$QT_ROOT_DIR/lib/QtCore.framework/QtCore_debug"
+          for kit in "$QT_ROOT_DIR" ${QT_IOS_SIMULATOR_DIR:+"$QT_IOS_SIMULATOR_DIR"}; do
+            find "$kit" -type f -name '*_debug*' -delete
+            find "$kit/lib/cmake" -type f -name '*Targets-debug.cmake' -delete
+            test -f "$kit/lib/QtCore.framework/QtCore"
+            test ! -e "$kit/lib/QtCore.framework/QtCore_debug"
+          done
 
       - name: Install iOS build tools
         shell: bash
@@ -1108,7 +1130,7 @@ jobs:
         run: |
           set -euo pipefail
           df -h "$GITHUB_WORKSPACE"
-          du -sh "$QT_HOST_PATH" "$QT_ROOT_DIR" \
+          du -sh "$QT_HOST_PATH" "$QT_ROOT_DIR" ${QT_IOS_SIMULATOR_DIR:+"$QT_IOS_SIMULATOR_DIR"} \
             .vcpkg/downloads .vcpkg-cache 2>/dev/null || true
 
           available_kib="$(df -Pk "$GITHUB_WORKSPACE" | awk 'END { print $4 }')"
@@ -1144,7 +1166,7 @@ jobs:
         if: matrix.simulator
         shell: bash
         run: |
-          cmake --preset ios-simulator \
+          QT_ROOT_DIR="$QT_IOS_SIMULATOR_DIR" cmake --preset ios-simulator \
             -DVCPKG_HOST_TRIPLET="$VCPKG_HOST_TRIPLET" \
             -DMapper_IOS_BUILD_NUMBER="$IOS_BUILD_NUMBER"
           cmake --build --preset ios-simulator --target Mapper
