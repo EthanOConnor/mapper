@@ -28,6 +28,14 @@ if(IOS)
   corrosion_set_env_vars(mapper_vello
     "IPHONEOS_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}"
   )
+elseif(ANDROID AND CMAKE_C_COMPILER_TARGET AND Rust_CARGO_TARGET)
+  # NDK r30 toolchains use plain clang plus CMAKE_<LANG>_COMPILER_TARGET.
+  # Corrosion hands cc-rs build scripts the compiler but not that target, so
+  # C dependencies would build without an Android API level.
+  corrosion_set_env_vars(mapper_vello
+    "CFLAGS_${Rust_CARGO_TARGET}=--target=${CMAKE_C_COMPILER_TARGET}"
+    "CXXFLAGS_${Rust_CARGO_TARGET}=--target=${CMAKE_CXX_COMPILER_TARGET}"
+  )
 endif()
 corrosion_add_cxxbridge(mapper-vello-cxx CRATE mapper_vello FILES lib.rs)
 target_compile_features(mapper-vello-cxx PRIVATE cxx_std_23)
