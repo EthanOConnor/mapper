@@ -17,4 +17,11 @@ raw-window-handle = "0.6.2"
 # Only the backends Mapper selects per platform (Metal, DX12, Vulkan): vello's
 # default features would also build wgpu's GLES and WebGPU backends.
 vello = { version = "0.12.1", default-features = false, features = ["wgpu"] }
-wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "metal", "vulkan"] }
+# wgpu 31 always uses parking_lot with std, so that feature is gone.
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "dx12", "metal", "vulkan"] }
+
+# vello 0.12.1 with the wgpu 31 port (the same edits as linebender/vello#2136).
+# Delete both entries, and third_party/, once a vello release supports wgpu 31.
+[patch.crates-io]
+vello = { path = "third_party/vello" }
+vello_shaders = { path = "third_party/vello_shaders" }
