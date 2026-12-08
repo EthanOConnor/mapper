@@ -62,7 +62,7 @@ QByteArray tryToFindRelativeTemplateFile(const QByteArray& template_path, const 
 {
 	QByteArray filepath = map_path + '/' + template_path;
 	if (!exists(filepath))
-		filepath = QByteArray(CPLGetDirname(map_path.constData())) + '/' + template_path;
+		filepath = QByteArray::fromStdString(CPLGetDirnameSafe(map_path.constData())) + '/' + template_path;
 	if (!exists(filepath))
 		filepath.clear();
 	return filepath;
