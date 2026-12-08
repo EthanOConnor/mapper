@@ -527,21 +527,26 @@ private slots:
 	{
 		QTest::addColumn<QString>("spec");
 		QTest::addColumn<bool>("itrf_frame");
+		QTest::addColumn<QString>("enhanced_spec");  // "WKT2" for the compact WKT2 of EPSG:6596
 		QTest::addColumn<double>("latitude");
 		QTest::addColumn<double>("longitude");
 
-		QTest::newRow("UTM 32N") << QStringLiteral("+proj=utm +zone=32 +datum=WGS84 +no_defs") << false << 50.0 << 9.0;
-		QTest::newRow("EPSG:6342") << QStringLiteral("+init=epsg:6342") << false << 40.02 << -105.0;
-		QTest::newRow("EPSG:6596") << QStringLiteral("+init=epsg:6596") << false << 47.6 << -122.3;
-		QTest::newRow("EPSG:6596, ITRF2014") << QStringLiteral("+init=epsg:6596") << true << 47.6 << -122.3;
+		auto const ogr_proj4 = QStringLiteral("+proj=lcc +lat_0=47 +lon_0=-120.833333333333 +lat_1=48.7333333333333 +lat_2=47.5"
+		                                      " +x_0=500000 +y_0=0 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs");
+		QTest::newRow("UTM 32N") << QStringLiteral("+proj=utm +zone=32 +datum=WGS84 +no_defs") << false << QString{} << 50.0 << 9.0;
+		QTest::newRow("EPSG:6342") << QStringLiteral("+init=epsg:6342") << false << QString{} << 40.02 << -105.0;
+		QTest::newRow("EPSG:6596") << QStringLiteral("+init=epsg:6596") << false << QString{} << 47.6 << -122.3;
+		QTest::newRow("EPSG:6596, ITRF2014") << QStringLiteral("+init=epsg:6596") << true << QString{} << 47.6 << -122.3;
+		QTest::newRow("EPSG:6596, G5 WKT2") << ogr_proj4 << false << QStringLiteral("WKT2") << 47.6 << -122.3;
 	}
 
 	/**
 	 * A GPX file exported from a map returns to the same position when it is
 	 * imported into that map: export and import use the same operation.
 	 * 
-	 * With a geographic frame, that operation is Georeferencing's own: the
-	 * exported lon/lat are the frame coordinates which Mapper shows.
+	 * With a geographic frame or an enhanced CRS spec, that operation is
+	 * Georeferencing's own: the exported lon/lat are the coordinates which
+	 * Mapper shows (and which GNSS positions are converted with).
 	 */
 	void gpxExportAndImportRoundTrip()
 	{
@@ -549,6 +554,7 @@ private slots:
 			QSKIP("GDAL GPX driver not available");
 		QFETCH(QString, spec);
 		QFETCH(bool, itrf_frame);
+		QFETCH(QString, enhanced_spec);
 		QFETCH(double, latitude);
 		QFETCH(double, longitude);
 
@@ -558,7 +564,10 @@ private slots:
 
 		Georeferencing georef;
 		georef.setScaleDenominator(10000);
-		QVERIFY(georef.setProjectedCRS(QStringLiteral("PROJ.4"), spec));
+		if (enhanced_spec == QLatin1String("WKT2"))
+			enhanced_spec = ProjTransform::compactWkt(QStringLiteral("EPSG:6596"));
+		QVERIFY(georef.setProjectedCRS(QStringLiteral("PROJ.4"), spec, {}, enhanced_spec));
+		QCOMPARE(georef.getEnhancedCRSSpec(), enhanced_spec);
 		if (itrf_frame)
 			georef.setGeographicFrame(Georeferencing::itrf2014_frame_id, 2026.9);
 		georef.setGeographicRefPoint({latitude, longitude});
@@ -579,9 +588,9 @@ private slots:
 			QVERIFY(exporter->doExport());
 		}
 
-		if (itrf_frame)
+		if (itrf_frame || !enhanced_spec.isEmpty())
 		{
-			// Export: GPX lon/lat are Georeferencing's own frame coordinates.
+			// Export: GPX lon/lat are Georeferencing's own coordinates.
 			bool ok = false;
 			auto const expected = georef.toGeographicCoords(MapCoordF(position), &ok);
 			QVERIFY(ok);
@@ -622,7 +631,7 @@ private slots:
 					if (OCTTransform(transformation, 1, &x, &y, nullptr))
 					{
 						auto const projected = georef.toProjectedCoords(MapCoordF(position));
-						qInfo("Frame mode vs. GDAL operation: %.3f m", std::hypot(x - projected.x(), y - projected.y()));
+						qInfo("%s vs. GDAL operation: %.3f m", QTest::currentDataTag(), std::hypot(x - projected.x(), y - projected.y()));
 					}
 					OCTDestroyCoordinateTransformation(transformation);
 				}

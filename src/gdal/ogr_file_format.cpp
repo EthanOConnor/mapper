@@ -1531,7 +1531,7 @@ bool OgrFileImport::setSRS(OGRSpatialReferenceH srs)
 	if (srs && data_srs != srs)
 	{
 		// New SRS, indeed.
-		// Without a geographic frame, GDAL selects its own operation to the
+		// For legacy georeferencings, GDAL selects its own operation to the
 		// map CRS, which may differ from the one used by Georeferencing (e.g.
 		// WGS84 to NAD83(2011): null here, an ESRI Helmert of about 1 m
 		// there). Templates in existing maps depend on GDAL's choice, so
@@ -1540,12 +1540,13 @@ bool OgrFileImport::setSRS(OGRSpatialReferenceH srs)
 		auto geographic = false;
 		auto const& georef = map->getGeoreferencing();
 		if (georef.getState() == Georeferencing::Geospatial
-		    && !georef.getGeographicFrame().isEmpty())
+		    && (!georef.getGeographicFrame().isEmpty() || !georef.getEnhancedCRSSpec().isEmpty()))
 		{
-			// With a geographic frame (RTK/GNSS data), WGS84 lon/lat (GPX,
-			// KML, GeoJSON, ...) are to be interpreted in that frame and at
-			// its epoch, like everywhere else in Mapper. GDAL knows nothing
-			// about the frame, so let Georeferencing convert lon/lat.
+			// With a geographic frame (RTK/GNSS data) or an enhanced CRS spec
+			// (only in maps set up by this version), WGS84 lon/lat (GPX, KML,
+			// GeoJSON, ...) are to be converted exactly like GNSS positions
+			// and everything else in Mapper. GDAL knows neither the frame nor
+			// the enhanced spec, so let Georeferencing convert lon/lat.
 			auto wgs84 = ogr::unique_srs { OSRNewSpatialReference(nullptr) };
 			OSRSetWellKnownGeogCS(wgs84.get(), "WGS84");
 			OSRSetAxisMappingStrategy(wgs84.get(), OAMS_TRADITIONAL_GIS_ORDER);
@@ -2357,19 +2358,20 @@ void OgrFileExport::setupGeoreferencing(GDALDriverH po_driver)
 		OSRSetAxisMappingStrategy(geo_srs.get(), OAMS_TRADITIONAL_GIS_ORDER);
 #endif
 		if (!local_only && georef.getState() == Georeferencing::Geospatial
-		    && !georef.getGeographicFrame().isEmpty())
+		    && (!georef.getGeographicFrame().isEmpty() || !georef.getEnhancedCRSSpec().isEmpty()))
 		{
-			// With a geographic frame, exportCoords() computes lon/lat with
-			// Georeferencing, so that they are exactly the frame coordinates
-			// which Mapper shows (and imports again, cf. OgrFileImport).
-			// GDAL knows nothing about the frame.
+			// With a geographic frame or an enhanced CRS spec, exportCoords()
+			// computes lon/lat with Georeferencing, so that they are exactly
+			// the coordinates which Mapper shows (and imports again, cf.
+			// OgrFileImport). GDAL knows neither the frame nor the spec.
 			map_srs = std::move(geo_srs);
 			wgs84_from_georef = true;
 		}
 		else
 		{
-			// Without a frame, keep GDAL's own operation: an exported file
-			// must land on its objects when it is used as a template.
+			// For legacy georeferencings, keep GDAL's own operation: an
+			// exported file must land on its objects when it is used as a
+			// template, also in older versions.
 			transformation = ogr::unique_transformation { OCTNewCoordinateTransformation(map_srs.get(), geo_srs.get()) };
 		}
 	}

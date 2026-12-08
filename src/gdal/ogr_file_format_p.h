@@ -333,7 +333,8 @@ protected:
 	/**
 	 * A MapCoordConstructor which interprets the given coordinates as
 	 * longitude and latitude in the map's geographic frame, converted by
-	 * Georeferencing. Used only when the map has a geographic frame.
+	 * Georeferencing. Used only when the map has a geographic frame or an
+	 * enhanced CRS spec.
 	 */
 	MapCoord fromGeographic(double x, double y) const;
 	
@@ -471,7 +472,7 @@ protected:
 	void setupQuirks(GDALDriverH po_driver);
 	
 	/// Projected coordinates, or lon/lat for formats which need WGS84 when
-	/// the map has a geographic frame.
+	/// the map has a geographic frame or an enhanced CRS spec.
 	QPointF exportCoords(const MapCoordF& map_coords) const;
 
 private:
@@ -482,7 +483,7 @@ private:
 	ogr::unique_styletable table;
 	ogr::unique_transformation transformation;
 	
-	/// Lon/lat come from Georeferencing (geographic frame), not transformation.
+	/// Lon/lat come from Georeferencing (frame or enhanced spec), not transformation.
 	bool wgs84_from_georef = false;
 	
 	const char* symbol_field;
