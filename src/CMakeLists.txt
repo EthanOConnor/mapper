@@ -40,7 +40,7 @@ endif()
 corrosion_add_cxxbridge(mapper-vello-cxx CRATE mapper_vello FILES lib.rs)
 target_compile_features(mapper-vello-cxx PRIVATE cxx_std_23)
 set_target_properties(mapper-vello-cxx PROPERTIES AUTOMOC OFF AUTOUIC OFF)
-add_feature_info(Vello ON "0.9.0 with wgpu 29.0.4")
+add_feature_info(Vello ON "0.12.1 with wgpu 30.0.2")
 
 
 # Build configuration

@@ -16,5 +16,5 @@ pollster = "1.0.1"
 raw-window-handle = "0.6.2"
 # Only the backends Mapper selects per platform (Metal, DX12, Vulkan): vello's
 # default features would also build wgpu's GLES and WebGPU backends.
-vello = { version = "0.12.0", default-features = false, features = ["wgpu"] }
+vello = { version = "0.12.1", default-features = false, features = ["wgpu"] }
 wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "metal", "vulkan"] }

@@ -36,7 +36,7 @@ coupling the Ninja baseline to the independently maintained PyPI wrapper.
 The Rust 1.100.1 build toolchain is pinned in `rust-toolchain.toml`. Dependency
 intent is declared in `src/render/vello/Cargo.toml`, and
 the committed `src/render/vello/Cargo.lock` is the exact dependency-graph
-authority. It currently resolves Vello 0.12.0 with wgpu 30.0.2. Corrosion 0.6.1
+authority. It currently resolves Vello 0.12.1 with wgpu 30.0.2. Corrosion 0.6.1
 is hash-pinned by CMake and provides the ordinary Cargo/CMake integration.
 
 GDAL 3.13.4RC1 temporarily uses `cmake/vcpkg/ports/gdal`, because the pinned
