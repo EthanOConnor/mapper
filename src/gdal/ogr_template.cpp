@@ -183,7 +183,10 @@ QRectF OgrTemplate::remoteSpatialFilter(const Map& map)
 	auto const& georef = map.getGeoreferencing();
 	if (georef.getState() != Georeferencing::Geospatial || map.getNumObjects() == 0)
 		return {};
-	auto const extent = map.calculateExtent(false, false, nullptr);
+	// Helper symbols count: any object marks an area of interest.
+	auto const extent = map.calculateExtent(true, false, nullptr);
+	if (!extent.isValid())
+		return {};  // Nothing with an extent: read everything.
 	auto min_x = std::numeric_limits<double>::max();
 	auto min_y = min_x;
 	auto max_x = std::numeric_limits<double>::lowest();
