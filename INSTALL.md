@@ -3,8 +3,8 @@
 Mapper uses one CMake build on Linux, macOS, Windows, Android, and iOS. Ninja
 drives the desktop and Android builds; iOS uses CMake's Xcode generator and the
 official Qt iOS toolchain. The project baseline is CMake 4.4.2 or newer (CI pins 4.4.5), Ninja 1.13.2,
-a C++23 compiler, and Qt 6.12.1 (LTS) on every platform. The same checked-in
-presets drive local and hosted builds; CMake still accepts Qt 6.10.3 or newer.
+a C++23 compiler, and Qt 6.12.1 (LTS) on every platform; CMake requires Qt 6.12
+or newer. The same checked-in presets drive local and hosted builds.
 
 Qt 6.12 is a long-term-support release, supported until 2031-09-30. Released
 `aqtinstall` (3.3.0) cannot read Qt's split Windows metadata for 6.11.2 and

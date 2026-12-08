@@ -493,10 +493,9 @@ if(WIN32)
 endif()
 
 qt_add_executable(Mapper WIN32 MACOSX_BUNDLE ${Mapper_SRCS})
-# Qt >= 6.11.1 embeds a generated application manifest (Windows 10/11
-# compatibility, long-path awareness) in Windows executables; without an
-# identifier it names the assembly com.yourcompany.<target>. Older Qt ignores
-# the property.
+# Qt embeds a generated application manifest (Windows 10/11 compatibility,
+# long-path awareness) in Windows executables; without an identifier it names
+# the assembly com.yourcompany.<target>.
 set_target_properties(Mapper PROPERTIES
 	QT_WINDOWS_APP_PROJECT_IDENTIFIER "org.openorienteering.mapper")
 
