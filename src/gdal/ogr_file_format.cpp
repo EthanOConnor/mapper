@@ -1042,8 +1042,23 @@ ogr::unique_srs OgrFileImport::importGeoreferencing(OGRDataSourceH data_source)
 
 void OgrFileImport::importStyles(OGRDataSourceH data_source)
 {
-	//auto style_table = OGR_DS_GetStyleTable(data_source);
-	Q_UNUSED(data_source)
+	// Let feature style strings such as "@name" (LIBKML styleUrl, shared
+	// styles in other formats) resolve against the dataset's style table.
+	// The table is owned by the dataset, which is closed before this importer
+	// is destroyed, so the manager works on a copy.
+	auto source = GDALDatasetGetStyleTable(data_source);
+	if (!source)
+		return;
+	
+	auto copy = ogr::unique_styletable(OGR_STBL_Create());
+	OGR_STBL_ResetStyleStringReading(source);
+	while (auto const* style = OGR_STBL_GetNextStyle(source))
+	{
+		if (auto const* name = OGR_STBL_GetLastStyleName(source))
+			OGR_STBL_AddStyle(copy.get(), name, style);
+	}
+	manager.reset(OGR_SM_Create(copy.get()));
+	style_table = std::move(copy);
 }
 
 void OgrFileImport::importLayer(MapPart* map_part, OGRLayerH layer)

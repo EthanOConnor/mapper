@@ -364,6 +364,9 @@ private:
 	
 	ogr::unique_transformation data_transform;
 	
+	/// A copy of the dataset's style table, referenced by manager.
+	ogr::unique_styletable style_table;
+	
 	ogr::unique_stylemanager manager;
 	
 	int empty_geometries = 0;

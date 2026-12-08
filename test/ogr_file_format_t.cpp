@@ -21,6 +21,7 @@
 
 #include <QtTest>
 #include <QByteArray>
+#include <QColor>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -37,6 +38,8 @@
 #include "core/map.h"
 #include "core/map_part.h"
 #include "core/objects/object.h"
+#include "core/map_color.h"
+#include "core/symbols/line_symbol.h"
 #include "core/symbols/symbol.h"
 #include "fileformats/file_format.h"
 #include "fileformats/file_format_registry.h"
@@ -202,6 +205,59 @@ private slots:
 		QCOMPARE(restaurant->getTag(QStringLiteral("cuisine")), QStringLiteral("pizza"));
 		QCOMPARE(restaurant->getTag(QStringLiteral("description")), QStringLiteral("a \"quoted\" => value, x=>y"));
 		QVERIFY(!restaurant->tags().contains(QStringLiteral("other_tags")));
+	}
+
+	void importsKmlSharedStyles_data()
+	{
+		QTest::addColumn<QByteArray>("resolve_style");
+		QTest::newRow("style table") << QByteArray("NO");
+		QTest::newRow("resolved by driver") << QByteArray("YES");
+	}
+
+	void importsKmlSharedStyles()
+	{
+		if (!GDALGetDriverByName("LIBKML"))
+			QSKIP("GDAL LIBKML driver not available");
+		QFETCH(QByteArray, resolve_style);
+
+		QTemporaryDir dir;
+		QVERIFY(dir.isValid());
+		auto const path = QDir(dir.path()).filePath(QStringLiteral("styles.kml"));
+		QVERIFY(writeFile(path, QByteArray(
+		    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+		    "<kml xmlns=\"http://www.opengis.net/kml/2.2\">\n"
+		    "<Document>\n"
+		    " <Style id=\"red\"><LineStyle><color>ff0000ff</color><width>3</width></LineStyle></Style>\n"
+		    " <Placemark>\n"
+		    "  <name>styled</name>\n"
+		    "  <styleUrl>#red</styleUrl>\n"
+		    "  <LineString><coordinates>8.0,47.0 8.001,47.001 8.002,47.0</coordinates></LineString>\n"
+		    " </Placemark>\n"
+		    "</Document>\n"
+		    "</kml>\n")));
+
+		auto const previous = QByteArray(CPLGetConfigOption("LIBKML_RESOLVE_STYLE", ""));
+		CPLSetConfigOption("LIBKML_RESOLVE_STYLE", resolve_style.constData());
+		Map map;
+		auto const* format = FileFormats.findFormat("OGR");
+		QVERIFY(format);
+		auto importer = format->makeImporter(path, &map, nullptr);
+		QVERIFY(bool(importer));
+		importer->setOption(QStringLiteral("Clip layers"), false);
+		auto const imported = importer->doImport();
+		CPLSetConfigOption("LIBKML_RESOLVE_STYLE", previous.isEmpty() ? nullptr : previous.constData());
+		QVERIFY(imported);
+
+		auto const* part = map.getPart(0);
+		QCOMPARE(part->getNumObjects(), 1);
+		auto const* symbol = part->getObject(0)->getSymbol();
+		QCOMPARE(symbol->getType(), Symbol::Line);
+		auto const* color = symbol->asLine()->getColor();
+		QVERIFY(color);
+		QColor const rgb = color->getRgb();
+		QCOMPARE(rgb.red(), 255);
+		QCOMPARE(rgb.green(), 0);
+		QCOMPARE(rgb.blue(), 0);
 	}
 
 };

@@ -352,6 +352,8 @@ private:
 		    { "CPL_DEBUG",               "OFF" },
 		    { "OSM_USE_CUSTOM_INDEXING", "NO"  },
 		    { "GPX_ELE_AS_25D",          "YES" },
+		    // Import KML styleUrl references as resolved styles, not "@name".
+		    { "LIBKML_RESOLVE_STYLE",    "YES" },
 		};
 		for (const auto* setting : defaults)
 		{
