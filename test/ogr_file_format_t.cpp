@@ -27,6 +27,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QScopeGuard>
 #include <QString>
 #include <QTemporaryDir>
 
@@ -185,8 +186,21 @@ private slots:
 	{
 		if (!GDALGetDriverByName("OSM"))
 			QSKIP("GDAL OSM driver not available");
-		auto const config = QByteArray(CPLGetConfigOption("OSM_CONFIG_FILE", ""));
-		QVERIFY2(config.endsWith("mapper-osmconf.ini"), config.constData());
+		// Only development builds find data:/gdal in the build tree. Otherwise,
+		// use the staged copy in GDAL_DATA, cf. test/CMakeLists.txt.
+		auto config = QByteArray(CPLGetConfigOption("OSM_CONFIG_FILE", ""));
+		if (!config.endsWith("mapper-osmconf.ini"))
+		{
+			auto const* staged = CPLFindFile("gdal", "mapper-osmconf.ini");
+			if (!staged)
+				QSKIP("mapper-osmconf.ini not found");
+			config = staged;
+		}
+		auto const previous_config = QByteArray(CPLGetConfigOption("OSM_CONFIG_FILE", ""));
+		CPLSetConfigOption("OSM_CONFIG_FILE", config.constData());
+		auto restore_config = qScopeGuard([previous_config] {
+			CPLSetConfigOption("OSM_CONFIG_FILE", previous_config.isEmpty() ? nullptr : previous_config.constData());
+		});
 
 		QTemporaryDir dir;
 		QVERIFY(dir.isValid());
