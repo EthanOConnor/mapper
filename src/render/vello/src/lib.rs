@@ -12,7 +12,7 @@ use raw_window_handle::{
     WaylandWindowHandle, Win32WindowHandle, WindowsDisplayHandle, XcbDisplayHandle,
     XcbWindowHandle,
 };
-use vello::kurbo::{Affine, BezPath, Cap, Ellipse, Join, Rect, Stroke};
+use vello::kurbo::{Affine, BezPath, Cap, Ellipse, Join, Rect, Shape, Stroke};
 use vello::peniko::{
     BlendMode, Blob, Color, ColorStop, Compose, Extend, Fill, Gradient, ImageAlphaType, ImageBrush,
     ImageData, ImageFormat, ImageQuality, ImageSampler, Mix,
@@ -388,11 +388,21 @@ fn affine_scale(transform: Affine) -> f64 {
 /// `flat_units` is the Manhattan length of drawn geometry, from which tile
 /// crossings follow as at most `d / 16 + 2` per line of device Manhattan
 /// length `d`.
+///
+/// The `tiles` buffer receives one entry per 16×16 pixel tile of every draw
+/// object's bounding box, clamped to the render target. `bbox_area`,
+/// `bbox_span` (summed width plus height) and `draws` tally those boxes in
+/// scene units, clamped to the recorded world bounds; at display scale `s` a
+/// box of `w × h` covers about `(w·s/16 + 1)·(h·s/16 + 1)` tiles, and never
+/// more than the whole target.
 #[derive(Clone, Copy, Default)]
 struct LoadTally {
     lines: f64,
     curve_subdivisions: f64,
     flat_units: f64,
+    bbox_area: f64,
+    bbox_span: f64,
+    draws: f64,
 }
 
 /// Estimated bump-buffer element use of content at one display scale.
@@ -400,6 +410,7 @@ struct LoadTally {
 struct BumpUse {
     lines: u64,
     crossings: u64,
+    tiles: u64,
 }
 
 impl LoadTally {
@@ -407,9 +418,24 @@ impl LoadTally {
         self.lines += other.lines;
         self.curve_subdivisions += other.curve_subdivisions;
         self.flat_units += other.flat_units;
+        self.bbox_area += other.bbox_area;
+        self.bbox_span += other.bbox_span;
+        self.draws += other.draws;
     }
 
-    fn estimate(&self, scale: f64) -> BumpUse {
+    /// Counts one draw object whose bounding box in scene units is `bounds`.
+    fn add_draw(&mut self, bounds: Rect) {
+        let (width, height) = (bounds.width().max(0.0), bounds.height().max(0.0));
+        if width.is_finite() && height.is_finite() {
+            self.bbox_area += width * height;
+            self.bbox_span += width + height;
+        }
+        self.draws += 1.0;
+    }
+
+    /// The load at display scale `scale`; with `target_tiles`, each draw's
+    /// tile count is capped at the target's.
+    fn estimate(&self, scale: f64, target_tiles: Option<u64>) -> BumpUse {
         let scale = if scale.is_finite() && scale > 0.0 {
             scale
         } else {
@@ -417,9 +443,15 @@ impl LoadTally {
         };
         let lines = self.lines + self.curve_subdivisions * scale.sqrt();
         let crossings = 2.0 * lines + self.flat_units * scale * 0.0625;
+        let mut tiles =
+            self.bbox_area * scale * scale / 256.0 + self.bbox_span * scale / 16.0 + self.draws;
+        if let Some(target_tiles) = target_tiles {
+            tiles = tiles.min(self.draws * target_tiles as f64);
+        }
         BumpUse {
             lines: lines.min(u64::MAX as f64) as u64,
             crossings: crossings.min(u64::MAX as f64) as u64,
+            tiles: tiles.min(u64::MAX as f64) as u64,
         }
     }
 }
@@ -515,6 +547,14 @@ impl SceneBuilder {
         affine_scale(self.transform())
     }
 
+    /// Tallies one draw object with local bounds `bounds` under the current
+    /// recording transform, as far as it lies within the world bounds.
+    fn add_draw(&mut self, bounds: Rect) {
+        let scene_bounds = self.transform().transform_rect_bbox(bounds);
+        self.load
+            .add_draw(scene_bounds.intersect(self.world_bounds));
+    }
+
     /// Seals the current sub-scene once it reaches the bump-safe encoding
     /// budget — by encoded segment count, or by estimated bump-buffer load
     /// at the scale this scene was recorded for (flattened lines and tile
@@ -532,8 +572,11 @@ impl SceneBuilder {
             return;
         }
         let seal = u64::from(self.scene.encoding().n_path_segments) >= batch_segment_budget() || {
-            let bump = self.load.estimate(self.scale_hint);
-            bump.lines >= BUMP_LINES_CAPACITY / 8 || bump.crossings >= BUMP_SEGMENTS_CAPACITY / 8
+            let capacities = BumpCapacities::size_independent();
+            let bump = self.load.estimate(self.scale_hint, None);
+            bump.lines >= capacities.lines / 8
+                || bump.crossings >= capacities.segments / 8
+                || bump.tiles >= capacities.tiles / 8
         };
         if seal {
             self.scenes.push(SubScene {
@@ -586,11 +629,14 @@ fn scene_push_clip(scene: &mut SceneBuilder, rule: u8, elements: &[ffi::PathElem
             lines: measure.lines,
             curve_subdivisions: measure.curve_subdivisions,
             flat_units: measure.flat_units,
+            ..LoadTally::default()
         });
+        scene.add_draw(path.bounding_box());
         scene
             .scene
             .push_clip_layer(fill_rule(rule), scene.transform(), &path);
     } else {
+        scene.load.add_draw(Rect::ZERO);
         let empty = BezPath::new();
         scene
             .scene
@@ -611,6 +657,7 @@ fn scene_push_layer(scene: &mut SceneBuilder, opacity: f64, blend: u8) {
         ..LoadTally::default()
     });
     let clip = scene.viewport();
+    scene.load.add_draw(clip);
     scene.scene.push_layer(
         Fill::NonZero,
         blend_mode(blend),
@@ -639,7 +686,9 @@ fn scene_fill_path(
             lines: measure.lines,
             curve_subdivisions: measure.curve_subdivisions,
             flat_units: measure.flat_units,
+            ..LoadTally::default()
         });
+        scene.add_draw(path.bounding_box());
         scene.scene.fill(
             fill_rule(rule),
             scene.transform(),
@@ -682,7 +731,17 @@ fn scene_stroke_path(
             curve_subdivisions: 2.0 * measure.curve_subdivisions,
             flat_units: 2.0 * measure.flat_units
                 + (3.0 * measure.lines + 2.0 * dash_pieces) * width,
+            ..LoadTally::default()
         });
+        // Miter joins reach out to half the width times the miter limit.
+        let reach = 0.5
+            * style.width
+            * if stroke.join == Join::Miter {
+                stroke.miter_limit.max(std::f64::consts::SQRT_2)
+            } else {
+                std::f64::consts::SQRT_2
+            };
+        scene.add_draw(path.bounding_box().inflate(reach, reach));
         stroke.dash_pattern.extend_from_slice(dashes);
         stroke.dash_offset = dash_offset;
         scene
@@ -700,7 +759,9 @@ fn scene_fill_ellipse(scene: &mut SceneBuilder, bounds: ffi::Rect, brush: ffi::C
             lines: 4.0,
             curve_subdivisions: 4.0 * perimeter.max(0.0).sqrt(),
             flat_units: perimeter,
+            ..LoadTally::default()
         });
+        scene.add_draw(bounds);
         scene.scene.fill(
             Fill::NonZero,
             scene.transform(),
@@ -726,7 +787,9 @@ fn scene_stroke_ellipse(
             lines: 8.0,
             curve_subdivisions: 8.0 * perimeter.max(0.0).sqrt(),
             flat_units: 2.0 * perimeter + 4.0 * style.width * scale,
+            ..LoadTally::default()
         });
+        scene.add_draw(bounds.inflate(0.5 * style.width, 0.5 * style.width));
         scene.scene.stroke(
             &stroke,
             scene.transform(),
@@ -823,7 +886,9 @@ fn scene_draw_image(
         lines: 4.0,
         curve_subdivisions: 0.0,
         flat_units: 2.0 * (source.width() + source.height()) * image_scale,
+        ..LoadTally::default()
     });
+    scene.add_draw(image_to_scene.transform_rect_bbox(source));
     let brush = ImageBrush {
         image,
         sampler: ImageSampler {
@@ -868,7 +933,9 @@ fn scene_draw_line_pattern(
         lines: measure.lines,
         curve_subdivisions: measure.curve_subdivisions,
         flat_units: measure.flat_units,
+        ..LoadTally::default()
     });
+    scene.add_draw(path.bounding_box());
     if style.line_width >= style.spacing {
         scene.scene.fill(
             fill_rule(rule),
@@ -1805,10 +1872,83 @@ enum RenderStep {
     },
 }
 
-/// Fixed bump-buffer capacities from vello_encoding config.rs
-/// (`BufferSizes::new`, "hand picked to accommodate the vello test scenes").
-const BUMP_LINES_CAPACITY: u64 = 1 << 21;
-const BUMP_SEGMENTS_CAPACITY: u64 = 1 << 21;
+/// Words of vello's per-tile command list (`ptcl`) reserved up front for
+/// every target tile (`PTCL_INITIAL_ALLOC` in vello_shaders
+/// shader/shared/ptcl.wgsl); only the remainder of the buffer serves the
+/// tiles whose commands overflow that reservation.
+const PTCL_INITIAL_ALLOC: u64 = 64;
+
+/// Estimated ptcl words per tile a draw object covers: a fill command takes
+/// four words, a color two, and clips and spill jumps add more.
+const PTCL_WORDS_PER_DRAW_TILE: u64 = 6;
+
+/// vello's bump-buffer capacities for one render target, read from vello's
+/// own render configuration (`BufferSizes::new`, "hand picked to accommodate
+/// the vello test scenes") instead of copies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BumpCapacities {
+    lines: u64,
+    segments: u64,
+    tiles: u64,
+    /// The number of 16×16 pixel tiles of the target.
+    target_tiles: u64,
+    /// The ptcl words left for overflowing tiles after the per-tile
+    /// reservation; zero when the target alone exhausts the buffer.
+    ptcl_dynamic: u64,
+}
+
+impl BumpCapacities {
+    fn for_target(width: u32, height: u32) -> Self {
+        use vello::low_level::vello_encoding::{Layout, RenderConfig};
+        let config = RenderConfig::new(
+            &Layout::default(),
+            width.max(1),
+            height.max(1),
+            &Color::TRANSPARENT,
+        );
+        let sizes = &config.buffer_sizes;
+        let target_tiles =
+            u64::from(config.gpu.width_in_tiles) * u64::from(config.gpu.height_in_tiles);
+        Self {
+            lines: u64::from(sizes.lines.len()),
+            segments: u64::from(sizes.segments.len()),
+            tiles: u64::from(sizes.tiles.len()),
+            target_tiles,
+            ptcl_dynamic: u64::from(sizes.ptcl.len())
+                .saturating_sub(target_tiles.saturating_mul(PTCL_INITIAL_ALLOC)),
+        }
+    }
+
+    /// The capacities which do not depend on the target size, for
+    /// record-time splitting.
+    fn size_independent() -> Self {
+        use std::sync::OnceLock;
+        static CAPACITIES: OnceLock<BumpCapacities> = OnceLock::new();
+        *CAPACITIES.get_or_init(|| Self::for_target(1, 1))
+    }
+
+    /// The ptcl budget for content. A target whose per-tile reservation
+    /// alone exhausts the buffer cannot be helped by smaller batches, so
+    /// the term is dropped (with a warning) rather than splitting every
+    /// sub-scene into its own submission.
+    fn ptcl_budget(&self) -> u64 {
+        if self.ptcl_dynamic == 0 {
+            u64::MAX
+        } else {
+            self.ptcl_dynamic
+        }
+    }
+}
+
+fn warn_oversized_target(width: u32, height: u32) {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        eprintln!(
+            "Mapper Vello: a {width}x{height} render target needs more per-tile command \
+             space than vello allocates; its render may be silently incomplete"
+        );
+    }
+}
 
 /// Bump-buffer load of one prospective vello submission.
 ///
@@ -1821,58 +1961,89 @@ struct BatchLoad {
     encoded_segments: u64,
     lines: u64,
     crossings: u64,
+    tiles: u64,
+    ptcl: u64,
 }
 
 impl BatchLoad {
-    fn of(sub_scene: &SubScene, transform: Affine) -> Self {
-        let bump = sub_scene.load.estimate(affine_scale(transform));
+    fn of(sub_scene: &SubScene, transform: Affine, capacities: &BumpCapacities) -> Self {
+        let bump = sub_scene
+            .load
+            .estimate(affine_scale(transform), Some(capacities.target_tiles));
         Self {
             encoded_segments: u64::from(sub_scene.scene.encoding().n_path_segments),
             lines: bump.lines,
             crossings: bump.crossings,
+            tiles: bump.tiles,
+            ptcl: bump.tiles.saturating_mul(PTCL_WORDS_PER_DRAW_TILE),
         }
+    }
+
+    /// Adds a compose-time layer covering the whole target.
+    fn add_viewport_layer(&mut self, capacities: &BumpCapacities) {
+        self.tiles = self.tiles.saturating_add(capacities.target_tiles);
+        self.ptcl = self.ptcl.saturating_add(
+            capacities
+                .target_tiles
+                .saturating_mul(PTCL_WORDS_PER_DRAW_TILE),
+        );
     }
 
     fn add(&mut self, other: Self) {
         self.encoded_segments += other.encoded_segments;
         self.lines += other.lines;
         self.crossings += other.crossings;
+        self.tiles = self.tiles.saturating_add(other.tiles);
+        self.ptcl = self.ptcl.saturating_add(other.ptcl);
     }
 
     /// Whether adding `other` would push one submission beyond the safe
     /// share of any bump buffer.
-    fn saturated_by(&self, other: Self) -> bool {
+    fn saturated_by(&self, other: Self, capacities: &BumpCapacities) -> bool {
         self.encoded_segments + other.encoded_segments > batch_segment_budget()
-            || self.lines + other.lines > BUMP_LINES_CAPACITY / 2
-            || self.crossings + other.crossings > BUMP_SEGMENTS_CAPACITY / 2
+            || self.lines + other.lines > capacities.lines / 2
+            || self.crossings + other.crossings > capacities.segments / 2
+            || self.tiles.saturating_add(other.tiles) > capacities.tiles / 2
+            || self.ptcl.saturating_add(other.ptcl) > capacities.ptcl_budget() / 2
     }
 
     /// Whether this load alone risks the silent overflow. Only an
     /// indivisible unit — a single draw or one clip/blend group — reaches
     /// this despite the record-time split.
-    fn over_capacity(&self) -> bool {
+    fn over_capacity(&self, capacities: &BumpCapacities) -> bool {
         self.encoded_segments > 2 * batch_segment_budget()
-            || self.lines > BUMP_LINES_CAPACITY
-            || self.crossings > BUMP_SEGMENTS_CAPACITY
+            || self.lines > capacities.lines
+            || self.crossings > capacities.segments
+            || self.tiles > capacities.tiles
+            || self.ptcl > capacities.ptcl_budget()
     }
 }
 
 fn warn_over_capacity_scene(load: BatchLoad) {
     use std::sync::atomic::{AtomicU64, Ordering};
     static MAX_WARNED: AtomicU64 = AtomicU64::new(0);
-    let worst = load.encoded_segments.max(load.lines).max(load.crossings);
+    let worst = load
+        .encoded_segments
+        .max(load.lines)
+        .max(load.crossings)
+        .max(load.tiles);
     if worst > MAX_WARNED.fetch_max(worst, Ordering::Relaxed) {
         eprintln!(
             "Mapper Vello: an indivisible scene unit ({} encoded path segments, \
-             estimated {} lines and {} tile crossings at the current zoom) exceeds \
-             a fixed GPU bump capacity; its render may be silently incomplete",
-            load.encoded_segments, load.lines, load.crossings,
+             estimated {} lines, {} tile crossings and {} bounding-box tiles at the \
+             current zoom) exceeds a fixed GPU bump capacity; its render may be \
+             silently incomplete",
+            load.encoded_segments, load.lines, load.crossings, load.tiles,
         );
     }
 }
 
 fn compose_steps(frame: &FrameBuilder) -> Result<Vec<RenderStep>, &'static str> {
     finite_transform(frame.header.world_to_surface).ok_or("frame camera is not finite")?;
+    let capacities = BumpCapacities::for_target(frame.header.width, frame.header.height);
+    if capacities.ptcl_dynamic == 0 {
+        warn_oversized_target(frame.header.width, frame.header.height);
+    }
     let viewport = Rect::new(
         0.0,
         0.0,
@@ -1903,11 +2074,11 @@ fn compose_steps(frame: &FrameBuilder) -> Result<Vec<RenderStep>, &'static str> 
             let mut group_load = BatchLoad::default();
             let mut group_appends: usize = 0;
             for sub_scene in pass.scenes.iter() {
-                let load = BatchLoad::of(sub_scene, pass.transform);
-                if load.over_capacity() {
+                let load = BatchLoad::of(sub_scene, pass.transform, &capacities);
+                if load.over_capacity(&capacities) {
                     warn_over_capacity_scene(load);
                 }
-                if group_appends > 0 && group_load.saturated_by(load) {
+                if group_appends > 0 && group_load.saturated_by(load, &capacities) {
                     batches.push(std::mem::replace(&mut group_scene, Scene::new()));
                     group_load = BatchLoad::default();
                     group_appends = 0;
@@ -1930,11 +2101,14 @@ fn compose_steps(frame: &FrameBuilder) -> Result<Vec<RenderStep>, &'static str> 
         // so sub-scenes of such a pass may flatten into shared batches.
         let wrap = pass.isolated || pass.opacity < 1.0;
         for sub_scene in pass.scenes.iter() {
-            let load = BatchLoad::of(sub_scene, pass.transform);
-            if load.over_capacity() {
+            let mut load = BatchLoad::of(sub_scene, pass.transform, &capacities);
+            if wrap {
+                load.add_viewport_layer(&capacities);
+            }
+            if load.over_capacity(&capacities) {
                 warn_over_capacity_scene(load);
             }
-            if batch_appends > 0 && batch_load.saturated_by(load) {
+            if batch_appends > 0 && batch_load.saturated_by(load, &capacities) {
                 steps.push(RenderStep::Batch(Box::new(std::mem::replace(
                     &mut scene,
                     Scene::new(),
@@ -3470,6 +3644,121 @@ mod tests {
             "batches: {} at 1000x vs {} at 1x",
             compose_at(1_000.0),
             compose_at(1.0)
+        );
+    }
+
+    #[test]
+    fn bump_capacities_come_from_vello() {
+        let screen = BumpCapacities::for_target(3840, 2160);
+        assert_eq!(screen.lines, 1 << 21);
+        assert_eq!(screen.segments, 1 << 21);
+        assert_eq!(screen.tiles, 1 << 21);
+        assert_eq!(screen.target_tiles, 240 * 135);
+        assert_eq!(
+            screen.ptcl_dynamic,
+            (1 << 23) - 240 * 135 * PTCL_INITIAL_ALLOC
+        );
+        assert_eq!(screen.ptcl_budget(), screen.ptcl_dynamic);
+
+        let huge = BumpCapacities::for_target(8192, 8192);
+        assert_eq!(huge.target_tiles, 512 * 512);
+        assert_eq!(huge.ptcl_dynamic, 0);
+        assert_eq!(huge.ptcl_budget(), u64::MAX);
+
+        let any = BumpCapacities::size_independent();
+        assert_eq!(
+            (any.lines, any.segments, any.tiles),
+            (1 << 21, 1 << 21, 1 << 21)
+        );
+        assert_eq!(BumpCapacities::for_target(0, 0).target_tiles, 1);
+    }
+
+    #[test]
+    fn tile_estimate_scales_and_caps_per_draw() {
+        let mut tally = LoadTally::default();
+        tally.add_draw(Rect::new(0.0, 0.0, 160.0, 160.0));
+        // (160/16 + 1)² = 121 tiles at scale 1.
+        assert_eq!(tally.estimate(1.0, None).tiles, 121);
+        assert_eq!(tally.estimate(2.0, None).tiles, 400 + 40 + 1);
+        // Zoomed far in, the box covers at most the whole target.
+        assert_eq!(tally.estimate(100.0, Some(32_400)).tiles, 32_400);
+        tally.add_draw(Rect::ZERO);
+        assert_eq!(tally.estimate(1.0, None).tiles, 122);
+    }
+
+    fn square_path(size: f64) -> Vec<ffi::PathElement> {
+        let point = |verb: u8, x1: f64, y1: f64| ffi::PathElement {
+            verb,
+            x1,
+            y1,
+            ..ffi::PathElement::default()
+        };
+        vec![
+            point(0, 0.0, 0.0),
+            point(1, size, 0.0),
+            point(1, size, size),
+            point(1, 0.0, size),
+            point(3, 0.0, 0.0),
+        ]
+    }
+
+    /// Records `fills` full-world squares of 1000 scene units: few path
+    /// segments, but about 4000 bounding-box tiles each at scale 1.
+    fn recorded_large_fills(fills: usize) -> Box<RetainedScene> {
+        let bounds = ffi::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 1000.0,
+            height: 1000.0,
+        };
+        let mut builder = begin_scene(1, bounds, 1.0);
+        let path = square_path(1000.0);
+        for _ in 0..fills {
+            scene_fill_path(&mut builder, 1, &path, ffi::Color::default());
+        }
+        finish_scene(builder)
+    }
+
+    #[test]
+    fn bounding_box_tiles_split_recording() {
+        assert_eq!(recorded_large_fills(50).scenes.len(), 1);
+        let split = recorded_large_fills(200);
+        assert!(split.scenes.len() >= 3, "{} sub-scenes", split.scenes.len());
+    }
+
+    #[test]
+    fn target_size_bounds_batches() {
+        let split = recorded_large_fills(300);
+        assert!(split.scenes.len() >= 4, "{} sub-scenes", split.scenes.len());
+        let compose_on = |width: u32, height: u32| {
+            let mut builder = new_frame(ffi::FrameHeader {
+                frame_id: 1,
+                revision: 1,
+                width,
+                height,
+                ..ffi::FrameHeader::default()
+            });
+            frame_add_pass(
+                &mut builder,
+                &split,
+                0,
+                1.0,
+                false,
+                ffi::Transform {
+                    m11: 1.0,
+                    m22: 1.0,
+                    ..ffi::Transform::default()
+                },
+            );
+            compose_steps(&builder).unwrap().len()
+        };
+        // On a one-tile target every draw covers one tile; on a 4K target
+        // the boxes' tiles and their command lists need several batches.
+        assert_eq!(compose_on(1, 1), 1);
+        assert!(
+            compose_on(3840, 2160) >= 2,
+            "{} steps",
+            compose_on(3840, 2160)
         );
     }
 
