@@ -89,6 +89,12 @@ private slots:
 	void testGeographicFrame();
 
 	/**
+	 * Tests building and using PROJ transformations concurrently from
+	 * several threads (per-thread PROJ contexts).
+	 */
+	void testConcurrentProjTransforms();
+
+	/**
 	 * Tests the determination of the UTM zone from the given latitude and longitude.
 	 */
 	void testUTMZoneCalculation();

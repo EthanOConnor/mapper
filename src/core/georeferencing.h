@@ -22,6 +22,7 @@
 #define OPENORIENTEERING_GEOREFERENCING_H
 
 #include <cmath>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -39,6 +40,7 @@ class QXmlStreamWriter;
 // IWYU pragma: no_forward_declare QPointF
 
 using ProjTransformData = struct PJconsts;
+using ProjContextData = struct pj_ctx;
 
 namespace OpenOrienteering {
 
@@ -87,9 +89,12 @@ struct ProjTransform
 	QString errorText() const;
 	
 private:
-	ProjTransform(ProjTransformData* pj) noexcept;
+	ProjTransform(ProjTransformData* pj, std::shared_ptr<ProjContextData> context) noexcept;
 
 	ProjTransformData* pj = nullptr;
+
+	/// The PROJ context of pj: the creating thread's, cf. projContext().
+	std::shared_ptr<ProjContextData> context;
 
 	/// Coordinate epoch as decimal year, or 0 when unset.
 	double coordinate_epoch = 0;

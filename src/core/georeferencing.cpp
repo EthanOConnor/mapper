@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cmath> // IWYU pragma: keep
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <utility>
 
@@ -40,6 +41,7 @@
 #include <QSignalBlocker>
 #include <QStandardPaths> // IWYU pragma: keep
 #include <QStringView>
+#include <QThread>
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
 
@@ -188,36 +190,82 @@ namespace
 	
 	/** Helper for PROJ initialization.
 	 *
-	 * To be used as static object in the right place.
+	 * Determines Mapper's PROJ settings once, and applies them to the default
+	 * PROJ context and to each per-thread context, cf. projContext().
 	 */
 	class ProjSetup
 	{
 	public:
 		ProjSetup()
 		{
-			proj_context_use_proj4_init_rules(PJ_DEFAULT_CTX, 1);
-
 #if defined(Q_OS_ANDROID)
-			proj_log_func(nullptr, nullptr, [](void* /*unused*/, int /*unused*/, const char *msg) {
-				qDebug("%s", msg);
-			});
-			// Register file finder function needed by Proj.4
-			proj_context_set_file_finder(nullptr, &projFileHelperAndroid, nullptr);
 			auto proj_data = QFileInfo(projCacheDirectory().path());
 #else
 			auto proj_data = QFileInfo(QLatin1String("data:/proj"));
 #endif  // defined(Q_OS_ANDROID)
 			if (proj_data.exists())
 			{
-				static auto const location = proj_data.absoluteFilePath().toLocal8Bit();
-				static const char* const data[2] = { location.constData(), nullptr };
-				proj_context_set_search_paths(nullptr, 1, data);
+				location = proj_data.absoluteFilePath().toLocal8Bit();
+				search_paths[0] = location.constData();
 #if defined(MAPPER_USE_GDAL)// && !defined(QT_TESTLIB_LIB)
-				GdalManager::setProjSearchPaths(data);
+				GdalManager::setProjSearchPaths(search_paths);
 #endif
 			}
+			apply(PJ_DEFAULT_CTX);
 		}
+		
+		ProjSetup(const ProjSetup&) = delete;
+		ProjSetup& operator=(const ProjSetup&) = delete;
+		
+		/// Applies Mapper's settings to the given PROJ context.
+		void apply(PJ_CONTEXT* ctx) const
+		{
+			proj_context_use_proj4_init_rules(ctx, 1);
+#if defined(Q_OS_ANDROID)
+			proj_log_func(ctx, nullptr, [](void* /*unused*/, int /*unused*/, const char *msg) {
+				qDebug("%s", msg);
+			});
+			// Register file finder function needed by Proj.4
+			proj_context_set_file_finder(ctx, &projFileHelperAndroid, nullptr);
+#endif  // defined(Q_OS_ANDROID)
+			if (search_paths[0])
+				proj_context_set_search_paths(ctx, 1, search_paths);
+		}
+		
+	private:
+		QByteArray location;
+		const char* search_paths[2] = { nullptr, nullptr };
 	};
+	
+	const ProjSetup& projSetup()
+	{
+		static const ProjSetup setup;
+		return setup;
+	}
+	
+	/**
+	 * Returns the PROJ context for the calling thread.
+	 * 
+	 * PROJ requires all operations within a context to be performed in the
+	 * same thread. The main (GUI) thread keeps using the default context;
+	 * every other thread gets its own context, set up like the default one.
+	 * Objects created in it share its ownership, so that the context outlives
+	 * them even after the thread ends.
+	 */
+	std::shared_ptr<PJ_CONTEXT> projContext()
+	{
+		thread_local auto const context = []() -> std::shared_ptr<PJ_CONTEXT> {
+			auto const& setup = projSetup();
+			if (QThread::isMainThread())
+				return { PJ_DEFAULT_CTX, [](PJ_CONTEXT* /*unused*/) {} };
+			auto* ctx = proj_context_create();
+			if (!ctx)
+				return { PJ_DEFAULT_CTX, [](PJ_CONTEXT* /*unused*/) {} };
+			setup.apply(ctx);
+			return { ctx, [](PJ_CONTEXT* ctx) { proj_context_destroy(ctx); } };
+		}();
+		return context;
+	}
 	
 	
 	/**
@@ -272,8 +320,9 @@ QByteArray withTypeCrs(QByteArray crs_spec_utf8)
 
 }
 
-ProjTransform::ProjTransform(ProjTransformData* pj) noexcept
+ProjTransform::ProjTransform(ProjTransformData* pj, std::shared_ptr<ProjContextData> context) noexcept
 : pj{pj}
+, context{std::move(context)}
 {}
 
 ProjTransform::ProjTransform(ProjTransform&& other) noexcept
@@ -286,12 +335,17 @@ ProjTransform::ProjTransform(const QString& crs_spec)
 	if (crs_spec.isEmpty())
 		return;
 
-	static auto const geographic_crs = crs(Georeferencing::geographic_crs_spec);
+	// CRS objects belong to the calling thread's context.
+	thread_local auto const geographic_crs = crs(Georeferencing::geographic_crs_spec);
 	auto const projected_crs = crs(crs_spec);
 	static const char* const options[] = {"AUTHORITY=any", nullptr};
-	pj = proj_create_crs_to_crs_from_pj(PJ_DEFAULT_CTX, geographic_crs.pj, projected_crs.pj, nullptr, options);
+	context = projContext();
+	pj = proj_create_crs_to_crs_from_pj(context.get(), geographic_crs.pj, projected_crs.pj, nullptr, options);
 	if (pj)
-		operator=({proj_normalize_for_visualization(PJ_DEFAULT_CTX, pj)});
+	{
+		auto normalized = ProjTransform{proj_normalize_for_visualization(context.get(), pj), context};
+		std::swap(pj, normalized.pj);
+	}
 }
 
 ProjTransform::ProjTransform(const QString& crs_spec, const QString& geographic_crs_spec, double coordinate_epoch)
@@ -300,7 +354,8 @@ ProjTransform::ProjTransform(const QString& crs_spec, const QString& geographic_
 	if (crs_spec.isEmpty())
 		return;
 
-	static auto const default_geographic_crs = crs(Georeferencing::geographic_crs_spec);
+	// CRS objects belong to the calling thread's context.
+	thread_local auto const default_geographic_crs = crs(Georeferencing::geographic_crs_spec);
 	auto const source_crs = geographic_crs_spec.isEmpty() ? ProjTransform{} : crs(geographic_crs_spec);
 	auto const projected_crs = crs(crs_spec);
 	// With a specific geographic frame, rely on the default authority policy:
@@ -309,12 +364,13 @@ ProjTransform::ProjTransform(const QString& crs_spec, const QString& geographic_
 	// the coordinate epoch.
 	static const char* const any_authority_options[] = {"AUTHORITY=any", nullptr};
 	auto const* options = geographic_crs_spec.isEmpty() ? any_authority_options : nullptr;
-	pj = proj_create_crs_to_crs_from_pj(PJ_DEFAULT_CTX,
+	context = projContext();
+	pj = proj_create_crs_to_crs_from_pj(context.get(),
 	                                    source_crs.isValid() ? source_crs.pj : default_geographic_crs.pj,
 	                                    projected_crs.pj, nullptr, options);
 	if (pj)
 	{
-		auto normalized = ProjTransform{proj_normalize_for_visualization(PJ_DEFAULT_CTX, pj)};
+		auto normalized = ProjTransform{proj_normalize_for_visualization(context.get(), pj), context};
 		std::swap(pj, normalized.pj);
 	}
 }
@@ -328,6 +384,7 @@ ProjTransform::~ProjTransform()
 ProjTransform& ProjTransform::operator=(ProjTransform&& other) noexcept
 {
 	std::swap(pj, other.pj);
+	std::swap(context, other.context);
 	std::swap(coordinate_epoch, other.coordinate_epoch);
 	return *this;
 }
@@ -336,8 +393,9 @@ ProjTransform& ProjTransform::operator=(ProjTransform&& other) noexcept
 ProjTransform ProjTransform::crs(const QString& crs_spec)
 {
 	ProjTransform result;
+	result.context = projContext();
 	auto crs_spec_utf8 = withTypeCrs(crs_spec.toUtf8().trimmed());
-	result.pj = proj_create(PJ_DEFAULT_CTX, crs_spec_utf8.constData());
+	result.pj = proj_create(result.context.get(), crs_spec_utf8.constData());
 	return result;
 }
 
@@ -348,13 +406,13 @@ int ProjTransform::identifyEpsgCode(const QString& crs_spec)
 	if (!object.isValid())
 		return 0;
 	
-	auto* ctx = PJ_DEFAULT_CTX;
+	auto* ctx = object.context.get();
 	auto* candidate = object.pj;
 	auto source = ProjTransform{};
 	if (proj_get_type(candidate) == PJ_TYPE_BOUND_CRS)
 	{
 		// E.g. from +towgs84: identify the CRS which is bound.
-		source = ProjTransform{proj_get_source_crs(ctx, candidate)};
+		source = ProjTransform{proj_get_source_crs(ctx, candidate), object.context};
 		candidate = source.pj;
 	}
 	if (!candidate)
@@ -370,7 +428,7 @@ int ProjTransform::identifyEpsgCode(const QString& crs_spec)
 		if (count > 0 && confidence[0] >= 70
 		    && (count == 1 || confidence[1] < confidence[0]))
 		{
-			auto const match = ProjTransform{proj_list_get(ctx, matches, 0)};
+			auto const match = ProjTransform{proj_list_get(ctx, matches, 0), object.context};
 			if (match.isValid())
 			{
 				auto const* auth = proj_get_id_auth_name(match.pj, 0);
@@ -397,7 +455,7 @@ bool ProjTransform::isGeographic() const
 	{
 		// "Coordinates referring to a BoundCRS are expressed into its source/base CRS."
 		// (https://proj.org/development/reference/cpp/crs.html)
-		auto* base_crs = proj_get_source_crs(nullptr, pj);
+		auto* base_crs = proj_get_source_crs(context.get(), pj);
 		type = proj_get_type(base_crs);
 		proj_destroy(base_crs);
 	}
@@ -461,7 +519,7 @@ Georeferencing::Georeferencing()
   map_ref_point(0, 0),
   projected_ref_point(0, 0)
 {
-	static ProjSetup run_once;
+	projSetup();
 	
 	updateTransformation();
 	

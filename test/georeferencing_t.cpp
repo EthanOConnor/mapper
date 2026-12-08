@@ -19,8 +19,10 @@
 
 #include "georeferencing_t.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <thread>
 #include <vector>
 
 #include <QtMath>
@@ -549,6 +551,76 @@ void GeoreferencingTest::testProjContextSetFileFinder()
 	// Restore the default lookup: the fake finder must not answer the grid
 	// and resource lookups of later tests on the shared default context.
 	proj_context_set_file_finder(nullptr, nullptr, nullptr);
+}
+
+
+
+void GeoreferencingTest::testConcurrentProjTransforms()
+{
+	struct Sample
+	{
+		QString spec;
+		QString geographic_spec;
+		double epoch;
+		LatLon lat_lon;
+		QPointF expected;
+	};
+	std::vector<Sample> samples = {
+	    { QStringLiteral("+init=epsg:32632"), {}, 0, LatLon{50.0, 9.0}, {} },
+	    { QStringLiteral("+proj=utm +zone=33 +datum=WGS84 +units=m +no_defs"), {}, 0, LatLon{48.0, 15.0}, {} },
+	    { QStringLiteral("EPSG:6596"), QStringLiteral("EPSG:9000"), 2026.9, LatLon{47.6, -122.3}, {} },
+	};
+	// Reference results on this (the main) thread.
+	for (auto& sample : samples)
+	{
+		ProjTransform transform(sample.spec, sample.geographic_spec, sample.epoch);
+		QVERIFY2(transform.isValid(), qPrintable(sample.spec));
+		bool ok = false;
+		sample.expected = transform.forward(sample.lat_lon, &ok);
+		QVERIFY2(ok, qPrintable(sample.spec));
+	}
+	
+	// Each worker builds its own transforms and uses them, concurrently
+	// with the other worker. Results must equal the main thread's.
+	std::atomic<int> failures { 0 };
+	auto const worker = [&samples, &failures](std::size_t offset) {
+		for (std::size_t i = 0; i < 30; ++i)
+		{
+			auto const& sample = samples[(i + offset) % samples.size()];
+			ProjTransform transform(sample.spec, sample.geographic_spec, sample.epoch);
+			bool ok_forward = false;
+			bool ok_inverse = false;
+			auto const projected = transform.forward(sample.lat_lon, &ok_forward);
+			auto const lat_lon = transform.inverse(projected, &ok_inverse);
+			if (!transform.isValid() || !ok_forward || !ok_inverse
+			    || std::abs(projected.x() - sample.expected.x()) > 1e-6
+			    || std::abs(projected.y() - sample.expected.y()) > 1e-6
+			    || std::abs(lat_lon.latitude() - sample.lat_lon.latitude()) > 1e-9
+			    || std::abs(lat_lon.longitude() - sample.lat_lon.longitude()) > 1e-9)
+			{
+				++failures;
+			}
+		}
+	};
+	std::thread first(worker, 0);
+	std::thread second(worker, 1);
+	first.join();
+	second.join();
+	QCOMPARE(failures.load(), 0);
+	
+	// A transform built on a worker thread stays usable after that thread
+	// has ended (it keeps its context alive).
+	ProjTransform orphan;
+	std::thread builder([&orphan, &samples]() {
+		orphan = ProjTransform(samples[0].spec, {}, 0);
+	});
+	builder.join();
+	QVERIFY(orphan.isValid());
+	bool ok = false;
+	auto const projected = orphan.forward(samples[0].lat_lon, &ok);
+	QVERIFY(ok);
+	QVERIFY(std::abs(projected.x() - samples[0].expected.x()) < 1e-6);
+	QVERIFY(std::abs(projected.y() - samples[0].expected.y()) < 1e-6);
 }
 
 
