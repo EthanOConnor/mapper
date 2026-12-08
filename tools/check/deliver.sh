@@ -84,6 +84,17 @@ start=$SECONDS
 stamp() { printf '%4ss' "$((SECONDS - start))"; }
 
 # Deliver the commit to the host's relay, as check-all.sh does.
+# Hosts can share a relay (mac-ci and android-m1 on one Mac): when another
+# run is pushing the same commit, its ref already being there counts.
+push_commit() {
+  local url=$1 attempt
+  for attempt in 1 2 3; do
+    git -C "$here" push --quiet --force "$url" "$sha:refs/check/$sha" 2>/dev/null && return 0
+    git -C "$here" ls-remote "$url" "refs/check/$sha" | grep -q "^$sha" && return 0
+    sleep 2
+  done
+  git -C "$here" push --quiet --force "$url" "$sha:refs/check/$sha"
+}
 export GIT_SSH_COMMAND="ssh -o BatchMode=yes ${ssh_opts:-}"
 host_ssh "bash -s -- init '$remote_dir'" < "$here/check-host.sh" || exit 1
 if [[ "$platform" == windows ]]; then
@@ -91,7 +102,7 @@ if [[ "$platform" == windows ]]; then
 fi
 url="ssh://$target/$remote_dir/relay.git"
 [[ "$remote_dir" == /* ]] && url="ssh://$target$remote_dir/relay.git"
-git -C "$here" push --quiet --force "$url" "$sha:refs/check/$sha" || exit 1
+push_commit "$url" || exit 1
 
 # Logs go beside check-all.sh's, per commit.
 common_dir=$(cd "$(git -C "$here" rev-parse --git-common-dir)" && pwd) || exit 2
