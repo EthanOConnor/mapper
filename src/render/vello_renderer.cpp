@@ -757,7 +757,7 @@ std::optional<VelloImage> VelloRenderer::renderOffscreen(
 			rust::Slice<std::uint8_t> { image.rgba8.data(), image.rgba8.size() }
 		);
 	}
-	catch (const rust::Error&)
+	catch (const std::exception&)  // rust::Error
 	{
 		return std::nullopt;
 	}
