@@ -778,12 +778,15 @@ private slots:
 		QVERIFY(prefetch_requests > 0);
 
 		int online_objects = 0;
+		QHash<int, QColor> online_colors;
 		{
 			OgrTemplate remote(path, &map);
 			remote.setTemplateState(Template::Configuring);
 			QVERIFY2(remote.setupAndLoad(nullptr, nullptr), qPrintable(remote.errorString()));
 			online_objects = std::as_const(remote).templateMap()->getNumObjects();
 			QVERIFY(online_objects > 0);
+			online_colors = lineSymbolColors(remote);
+			QVERIFY(online_colors.contains(250));
 			QCOMPARE(server->requests().size(), prefetch_requests);
 		}
 
@@ -796,7 +799,7 @@ private slots:
 			remote.setTemplateState(Template::Configuring);
 			QVERIFY2(remote.setupAndLoad(nullptr, nullptr), qPrintable(remote.errorString()));
 			QCOMPARE(std::as_const(remote).templateMap()->getNumObjects(), online_objects);
-			QCOMPARE(lineSymbolColors(remote).size(), 2);
+			QCOMPARE(lineSymbolColors(remote), online_colors);
 		}
 		QVERIFY(server->requests().isEmpty());
 
