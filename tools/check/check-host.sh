@@ -222,7 +222,10 @@ if [[ "$platform" == macos && "$(ioreg -l -w0 2>/dev/null)" == *'"CGSSessionScre
   export MAPPER_TEST_SKIP_ONSCREEN=1
   echo "check-host: on-screen tests skipped: the console screen is locked"
 fi
-nice -n 10 cmake --preset "$preset" -B "$build_dir" || exit 1
+# vcpkg's binary cache keeps every built package: drop its build scratch, which
+# otherwise grows by gigabytes per triplet on hosts short of disk.
+nice -n 10 cmake --preset "$preset" -B "$build_dir" \
+  -DVCPKG_INSTALL_OPTIONS="--clean-buildtrees-after-build;--clean-packages-after-build" || exit 1
 if [[ "$platform" == android ]]; then
   # The APK is the package; the Android build has no tests (BUILD_TESTING=OFF).
   nice -n 10 cmake --build "$build_dir" --target apk || exit 1

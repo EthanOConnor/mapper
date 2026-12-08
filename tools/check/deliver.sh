@@ -10,8 +10,10 @@
 # tree and is reported on its own line, so a failing test never delays the
 # build you want to try (and is never hidden). --no-test skips the tests.
 #
-# Each delivery goes to a new folder named after the version and commit, so a
-# copy that is still running is never overwritten.
+# Each delivery goes to a new folder named after the version and commit. If
+# that folder already exists (the same commit was delivered before), it is
+# left alone, since that copy may be running, and the package is not delivered
+# again.
 #
 # Configuration: ~/.config/mapper-check/deliver.conf (MAPPER_DELIVER_CONF),
 # one line per platform:
@@ -123,15 +125,19 @@ local:*)
   mkdir -p "$dest_dir" || exit 1
   case "$package" in
   *.dmg)
+    if [[ -e "$dest_dir/$name.app" ]]; then
+      echo "DELIVERED  $(stamp)  $dest_dir/$name.app (already there from an earlier delivery; left as it was)"
+      deliver_skipped=1
+    fi
     mnt="$staging/mnt"
-    hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mnt" "$staging/$package" || exit 1
+    [[ -n "${deliver_skipped:-}" ]] || { hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mnt" "$staging/$package" || exit 1
     app=$(ls -d "$mnt"/*.app | head -1)
     rm -rf "$dest_dir/$name.app.partial"
     ditto "$app" "$dest_dir/$name.app.partial"
     status=$?
     hdiutil detach -quiet "$mnt"
     ((status == 0)) || exit 1
-    rm -rf "$dest_dir/$name.app" && mv "$dest_dir/$name.app.partial" "$dest_dir/$name.app" || exit 1
+    mv "$dest_dir/$name.app.partial" "$dest_dir/$name.app" || exit 1; }
     where="$dest_dir/$name.app"
     ;;
   *) echo "deliver: cannot deliver $package locally"; exit 1 ;;
@@ -148,7 +154,7 @@ adb:*)
   apk="$dest_dir/$name.apk"
   # The debug keystore's password is the documented public default, "android".
   "$build_tools/apksigner" sign --ks "$keystore" --ks-pass pass:android \
-    --ks-key-alias androiddebugkey --out "$apk.partial" "$staging/$package" || exit 1
+    --ks-key-alias androiddebugkey --out "$apk.partial" "$staging/$package" 2> >(grep -v '^WARNING:\|^$' >&2) || exit 1
   rm -f "$apk.partial.idsig"; mv "$apk.partial" "$apk" || exit 1
   where=$apk
   devices=$(adb devices 2>/dev/null | awk 'NR > 1 && $2 == "device" {print $1}')
@@ -177,24 +183,27 @@ ssh:*)
   [[ "$package" == *.zip ]] || { echo "deliver: cannot deliver $package over SSH"; exit 1; }
   command scp -q -o BatchMode=yes -P "$dest_port" "$staging/$package" "$dest_target:/tmp/$package" || exit 1
   # Unpack beside the destination, then move it into place in one step.
-  command ssh -o BatchMode=yes -p "$dest_port" "$dest_target" "bash -s" <<EOF || exit 1
+  cat >"$staging/unpack.sh" <<EOF
 set -e
 dest='$dest_dir/$name'
+if [ -e "\$dest" ]; then rm -f '/tmp/$package'; echo exists; exit 0; fi
 rm -rf "\$dest.partial"; mkdir -p "\$dest.partial"
 python3 -m zipfile -e '/tmp/$package' "\$dest.partial"
 rm -f '/tmp/$package'
 inner=\$(ls "\$dest.partial")
-rm -rf "\$dest"; mv "\$dest.partial/\$inner" "\$dest"; rmdir "\$dest.partial"
+mv "\$dest.partial/\$inner" "\$dest"; rmdir "\$dest.partial"
 test -e "\$dest/Mapper.exe"
 EOF
+  unpacked=$(command ssh -o BatchMode=yes -p "$dest_port" "$dest_target" "bash -s" <"$staging/unpack.sh") || exit 1
   where="$dest_target:$dest_dir/$name"
+  [[ "$unpacked" == *exists* ]] && already=" (already there from an earlier delivery; left as it was)"
   case "$dest_dir" in
   /mnt/[a-z]/*) drive=$(tr a-z A-Z <<<"${dest_dir:5:1}"); where="$drive:$(tr / '\\' <<<"${dest_dir:6}/$name")\\Mapper.exe" ;;
   esac
   ;;
 *) echo "deliver: unknown destination $destination"; exit 2 ;;
 esac
-echo "DELIVERED  $(stamp)  $where"
+[[ -n "${deliver_skipped:-}" ]] || echo "DELIVERED  $(stamp)  $where${already:-}"
 
 ((run_tests)) || exit 0
 echo "deliver: running the test suite on $build_host"
