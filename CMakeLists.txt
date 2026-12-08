@@ -222,22 +222,9 @@ endif()
 if(NOT Mapper_MOBILE)
 	list(APPEND mapper_qt_components PrintSupport)
 endif()
-find_package(Qt6 6.10.3 REQUIRED COMPONENTS ${mapper_qt_components})
-# Every platform builds with Qt 6.12.1. Raise this minimum, and the REQUIRES
-# below, to 6.12 once the Android lane is verified on it; the iOS guard then
-# becomes redundant.
-if(IOS AND Qt6_VERSION VERSION_LESS 6.11.1)
-	message(FATAL_ERROR
-		"The validated iOS foundation requires the official Qt 6.11.1 kit "
-		"or newer.")
-endif()
-if(NOT Mapper_MOBILE AND Qt6_VERSION VERSION_LESS 6.12)
-	message(WARNING
-		"Desktop builds are validated with Qt 6.12 (LTS). Qt ${Qt6_VERSION} "
-		"misses security fixes in QtNetwork, QtSvg and QtCore and gets no "
-		"further open-source patches.")
-endif()
-qt_standard_project_setup(REQUIRES 6.10.3)
+# Qt 6.12 (LTS) on every platform: desktop, Android and the split iOS kits.
+find_package(Qt6 6.12 REQUIRED COMPONENTS ${mapper_qt_components})
+qt_standard_project_setup(REQUIRES 6.12)
 
 if(NOT Mapper_MOBILE)
 	set(KDSingleApplication_QT6 ON CACHE BOOL "" FORCE)

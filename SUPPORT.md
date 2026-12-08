@@ -19,7 +19,7 @@ iOS release candidates require the separate physical acceptance below.
 
 iOS is a maintained native UIKit target, with iOS/iPadOS 18.0 as the deployment
 minimum and device families set to iPhone and iPad. The implementation uses
-the official Qt 6.11.1 arm64 device and x86_64 simulator binaries. Vello renders
+the official Qt 6.12.1 iOS kits (arm64 device, x86_64 simulator). Vello renders
 through its UIKit raw-window handle and Metal backend; this is neither a
 software-rendering compatibility target nor Mac Catalyst.
 
