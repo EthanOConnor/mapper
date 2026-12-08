@@ -62,10 +62,11 @@ add_custom_command(OUTPUT "${PROJECT_BINARY_DIR}/gdal/mapper-osmconf.ini"
 )
 
 if(Mapper_DEVELOPMENT_BUILD OR BUILD_TESTING)
-	# Stage GDAL's data files at "data:/gdal" for development and test runs,
-	# like the installation step does for packaged builds. GdalManager sets
-	# GDAL_DATA from this location; without it, a static GDAL falls back to
-	# the data path recorded at its own build time, which need not exist at
+	# Stage GDAL's data files in the build tree, like the installation step
+	# does for packaged builds. Development builds find them as "data:/gdal",
+	# where GdalManager sets GDAL_DATA from; tests get GDAL_DATA from CTest
+	# (test/CMakeLists.txt). Without either, a static GDAL falls back to the
+	# data path recorded at its own build time, which need not exist at
 	# runtime (vcpkg's packages directory, cleaned after each port build).
 	file(COPY "${Mapper_GDAL_DATA_DIR}/" DESTINATION "${PROJECT_BINARY_DIR}/gdal")
 endif()

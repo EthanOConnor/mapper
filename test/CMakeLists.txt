@@ -80,6 +80,14 @@ function(add_test_helper testname)
 		set_tests_properties(${testname} PROPERTIES
 		  WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
 		)
+		if(Mapper_USE_GDAL)
+			# Only development builds search the build tree for "data:", so
+			# point GDAL at the staged data directly. Otherwise a static GDAL
+			# uses its build-time data path, gone once vcpkg cleans packages.
+			set_property(TEST ${testname} APPEND PROPERTY ENVIRONMENT
+			  "GDAL_DATA=${PROJECT_BINARY_DIR}/gdal"
+			)
+		endif()
 		if(WIN32)
 			# Qt GUI executables do not inherit the hosted runner's console by
 			# default. Attach it so a failing Qt Test reports its assertion.
