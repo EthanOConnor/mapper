@@ -25,6 +25,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QString>
 #include <QTemporaryDir>
 
@@ -35,11 +36,14 @@
 
 #include "global.h"
 #include "mapper_resource.h"
+#include "core/georeferencing.h"
+#include "core/latlon.h"
 #include "core/map.h"
 #include "core/map_part.h"
 #include "core/objects/object.h"
 #include "core/map_color.h"
 #include "core/symbols/line_symbol.h"
+#include "core/symbols/point_symbol.h"
 #include "core/symbols/symbol.h"
 #include "fileformats/file_format.h"
 #include "fileformats/file_format_registry.h"
@@ -320,6 +324,66 @@ private slots:
 		QCOMPARE(object->getTag(QStringLiteral("class:label")), QStringLiteral("Forest"));
 		QCOMPARE(object->getTag(QStringLiteral("plain")), QStringLiteral("2"));
 		QVERIFY(!object->tags().contains(QStringLiteral("plain:label")));
+	}
+
+	void exportsToUtf8PathAndNames()
+	{
+		if (!GDALGetDriverByName("GPKG"))
+			QSKIP("GDAL GPKG driver not available");
+
+		QTemporaryDir dir;
+		QVERIFY(dir.isValid());
+		// Not representable in Latin-1.
+		auto const base_name = QString::fromUtf8("Karte \xce\xa9 \xe5\x9c\xb0\xe5\x9b\xb3");
+		auto const path = QDir(dir.path()).filePath(base_name + QStringLiteral(".gpkg"));
+		auto const symbol_name = QString::fromUtf8("Punkt \xce\xa9 \xe5\x9c\xb0\xe5\x9b\xb3");
+
+		{
+			Map map;
+			Georeferencing georef;
+			georef.setScaleDenominator(10000);
+			georef.setProjectedCRS({}, QStringLiteral("+proj=utm +zone=32 +datum=WGS84 +no_defs"));
+			georef.setGeographicRefPoint({50, 9});
+			map.setGeoreferencing(georef);
+			auto* color = new MapColor(QStringLiteral("Black"), 0);
+			color->setCmyk({0, 0, 0, 1});
+			color->setRgbFromCmyk();
+			map.addColor(color, 0);
+			auto* symbol = new PointSymbol();
+			symbol->setName(symbol_name);
+			symbol->setInnerColor(color);
+			symbol->setInnerRadius(500);
+			map.addSymbol(symbol, 0);
+			auto* point = new PointObject(symbol);
+			point->setPosition(MapCoord(10.0, 10.0));
+			map.getPart(0)->addObject(point);
+
+			auto const* format = FileFormats.findFormat("OGR-export-GPKG");
+			QVERIFY(format);
+			auto exporter = format->makeExporter(path, &map, nullptr);
+			QVERIFY(bool(exporter));
+			QVERIFY(exporter->doExport());
+		}
+		QVERIFY(QFileInfo::exists(path));
+
+		auto* dataset = GDALOpenEx(path.toUtf8().constData(), GDAL_OF_VECTOR, nullptr, nullptr, nullptr);
+		QVERIFY(dataset);
+		auto* layer = GDALDatasetGetLayerByName(dataset, (base_name + QStringLiteral("_points")).toUtf8().constData());
+		QString name;
+		if (layer)
+		{
+			OGR_L_ResetReading(layer);
+			if (auto* feature = OGR_L_GetNextFeature(layer))
+			{
+				auto const index = OGR_F_GetFieldIndex(feature, "Name");
+				if (index >= 0)
+					name = QString::fromUtf8(OGR_F_GetFieldAsString(feature, index));
+				OGR_F_Destroy(feature);
+			}
+		}
+		GDALClose(dataset);
+		QVERIFY(layer);
+		QCOMPARE(name, symbol_name);
 	}
 
 };

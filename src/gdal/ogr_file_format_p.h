@@ -80,17 +80,17 @@ namespace ogr
 	using unique_transformation = std::unique_ptr<typename std::remove_pointer<OGRCoordinateTransformationH>::type, OGRCoordinateTransformationHDeleter>;
 	
 
-	class OGRDataSourceHDeleter
+	class GDALDatasetHDeleter
 	{
 	public:
-		void operator()(OGRDataSourceH data_source) const
+		void operator()(GDALDatasetH dataset) const
 		{
-			OGRReleaseDataSource(data_source);
+			GDALClose(dataset);
 		}
 	};
 
-	/** A convenience class for OGR C API datasource handles, similar to std::unique_ptr. */
-	using unique_datasource = std::unique_ptr<typename std::remove_pointer<OGRDataSourceH>::type, OGRDataSourceHDeleter>;
+	/** A convenience class for GDAL C API (vector) dataset handles, similar to std::unique_ptr. */
+	using unique_datasource = std::unique_ptr<typename std::remove_pointer<GDALDatasetH>::type, GDALDatasetHDeleter>;
 
 
 	class OGRFeatureHDeleter
@@ -270,15 +270,15 @@ protected:
 	 * transformed to the spatial reference systems represented by georef.
 	 * It will always return false for a local or invalid Georeferencing.
 	 */
-	static bool checkGeoreferencing(OGRDataSourceH data_source, const Georeferencing& georef);
+	static bool checkGeoreferencing(GDALDatasetH data_source, const Georeferencing& georef);
 	
 	void prepare() override;
 	
 	bool importImplementation() override;
 	
-	ogr::unique_srs importGeoreferencing(OGRDataSourceH data_source);
+	ogr::unique_srs importGeoreferencing(GDALDatasetH data_source);
 	
-	void importStyles(OGRDataSourceH data_source);
+	void importStyles(GDALDatasetH data_source);
 	
 	void importLayer(MapPart* map_part, OGRLayerH layer);
 	
@@ -331,9 +331,9 @@ protected:
 	MapCoord fromProjected(double x, double y) const;
 	
 	
-	static LatLon calcAverageLatLon(OGRDataSourceH data_source);
+	static LatLon calcAverageLatLon(GDALDatasetH data_source);
 	
-	static QPointF calcAverageCoords(OGRDataSourceH data_source, OGRSpatialReferenceH srs);
+	static QPointF calcAverageCoords(GDALDatasetH data_source, OGRSpatialReferenceH srs);
 	
 	
 	void handleKmlOverlayIcon(OgrFileImport::ObjectList& objects, const KeyValueContainer& tags) const;
@@ -365,7 +365,7 @@ private:
 	QHash<QByteArray, QHash<QString, QString>> coded_field_domains;
 	
 	/// The dataset during importImplementation(), for field domain lookup.
-	OGRDataSourceH current_data_source = nullptr;
+	GDALDatasetH current_data_source = nullptr;
 	MapColor* default_pen_color;
 	
 	MapCoordConstructor to_map_coord;
@@ -451,6 +451,9 @@ protected:
 	OGRLayerH createLayer(QByteArray layer_name, OGRwkbGeometryType type);
 
 	static QByteArray symbolId(const Symbol* symbol) { return QByteArray::number(quint64(symbol), 16); }
+	
+	/// The symbol name as UTF-8 for the name field, at most 32 bytes.
+	static QByteArray symbolFieldValue(const Symbol* symbol);
 	
 	void populateStyleTable(const std::vector<const Symbol*>& symbols);
 

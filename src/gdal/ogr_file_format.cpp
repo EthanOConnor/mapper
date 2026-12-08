@@ -475,12 +475,12 @@ namespace {
 		}
 		
 	public:
-		AverageCoords(OGRDataSourceH data_source, OGRSpatialReferenceH srs)
+		AverageCoords(GDALDatasetH data_source, OGRSpatialReferenceH srs)
 		{
-			auto num_layers = OGR_DS_GetLayerCount(data_source);
+			auto num_layers = GDALDatasetGetLayerCount(data_source);
 			for (int i = 0; i < num_layers; ++i)
 			{
-				if (auto layer = OGR_DS_GetLayer(data_source, i))
+				if (auto layer = GDALDatasetGetLayer(data_source, i))
 				{
 					auto spatial_reference = OGR_L_GetSpatialRef(layer);
 					if (!spatial_reference)
@@ -699,9 +699,8 @@ OgrFileImport::Clipping::~Clipping() = default;
 // static
 bool OgrFileImport::canRead(const QString& path)
 {
-	// GDAL 2.0: ... = GDALOpenEx(template_path.toLatin1(), GDAL_OF_VECTOR, nullptr, nullptr, nullptr);
 	GdalManager();
-	return bool(ogr::unique_datasource(OGROpen(path.toUtf8().constData(), 0, nullptr)));
+	return bool(ogr::unique_datasource(GDALOpenEx(path.toUtf8().constData(), GDAL_OF_VECTOR, nullptr, nullptr, nullptr)));
 }
 
 
@@ -815,20 +814,19 @@ void OgrFileImport::prepare()
 
 bool OgrFileImport::importImplementation()
 {
-	// GDAL 2.0: ... = GDALOpenEx(template_path.toLatin1(), GDAL_OF_VECTOR, nullptr, nullptr, nullptr);
-	auto data_source = ogr::unique_datasource(OGROpen(path.toUtf8().constData(), 0, nullptr));
+	auto data_source = ogr::unique_datasource(GDALOpenEx(path.toUtf8().constData(), GDAL_OF_VECTOR | GDAL_OF_VERBOSE_ERROR, nullptr, nullptr, nullptr));
 	if (!data_source)
 	{
-		addWarning(::OpenOrienteering::Importer::tr("Cannot open file\n%1:\n%2").arg(path, QString::fromLatin1(CPLGetLastErrorMsg())));
+		addWarning(::OpenOrienteering::Importer::tr("Cannot open file\n%1:\n%2").arg(path, QString::fromUtf8(CPLGetLastErrorMsg())));
 		return false;
 	}
 	
-	QScopedValueRollback<OGRDataSourceH> data_source_rollback { current_data_source, data_source.get() };
+	QScopedValueRollback<GDALDatasetH> data_source_rollback { current_data_source, data_source.get() };
 	coded_field_domains.clear();
 	
-	if (auto driver = OGR_DS_GetDriver(data_source.get()))
+	if (auto driver = GDALGetDatasetDriver(data_source.get()))
 	{
-		driver_name = OGR_Dr_GetName(driver);
+		driver_name = GDALGetDriverShortName(driver);
 		if (!driver_name.isEmpty())
 		{
 			map->setSymbolSetId(QString::fromLatin1(driver_name));
@@ -853,10 +851,10 @@ bool OgrFileImport::importImplementation()
 		QScopedValueRollback<MapCoord::BoundsOffset> rollback { MapCoord::boundsOffset() };
 		MapCoord::boundsOffset().reset(true);
 		
-		auto num_layers = OGR_DS_GetLayerCount(data_source.get());
+		auto num_layers = GDALDatasetGetLayerCount(data_source.get());
 		for (int i = 0; i < num_layers; ++i)
 		{
-			auto layer = OGR_DS_GetLayer(data_source.get(), i);
+			auto layer = GDALDatasetGetLayer(data_source.get(), i);
 			if (!layer)
 			{
 				addWarning(tr("Unable to load layer %1.").arg(i));
@@ -938,7 +936,7 @@ bool OgrFileImport::importImplementation()
 
 
 
-ogr::unique_srs OgrFileImport::importGeoreferencing(OGRDataSourceH data_source)
+ogr::unique_srs OgrFileImport::importGeoreferencing(GDALDatasetH data_source)
 {
 	auto no_srs = true;
 	auto local_srs = ogr::unique_srs { nullptr };
@@ -952,10 +950,10 @@ ogr::unique_srs OgrFileImport::importGeoreferencing(OGRDataSourceH data_source)
 	
 	// Find any SRS which can be transformed to our orthographic SRS,
 	// but prefer a projected SRS.
-	auto num_layers = OGR_DS_GetLayerCount(data_source);
+	auto num_layers = GDALDatasetGetLayerCount(data_source);
 	for (int i = 0; i < num_layers; ++i)
 	{
-		auto layer = OGR_DS_GetLayer(data_source, i);
+		auto layer = GDALDatasetGetLayer(data_source, i);
 		if (!layer)
 		    continue;
 		             
@@ -1043,7 +1041,7 @@ ogr::unique_srs OgrFileImport::importGeoreferencing(OGRDataSourceH data_source)
 
 
 
-void OgrFileImport::importStyles(OGRDataSourceH data_source)
+void OgrFileImport::importStyles(GDALDatasetH data_source)
 {
 	// Let feature style strings such as "@name" (LIBKML styleUrl, shared
 	// styles in other formats) resolve against the dataset's style table.
@@ -1302,7 +1300,7 @@ Object* OgrFileImport::importPointGeometry(OGRFeatureH feature, OGRGeometryH geo
 		{
 			label.remove(0, 1);
 			label.chop(1);
-			int index = OGR_F_GetFieldIndex(feature, label.toLatin1().constData());
+			int index = OGR_F_GetFieldIndex(feature, label.toUtf8().constData());
 			if (index >= 0)
 			{
 				label = QString::fromUtf8(OGR_F_GetFieldAsString(feature, index));
@@ -1889,11 +1887,10 @@ bool OgrFileImport::checkGeoreferencing(const QString& path, const Georeferencin
 	
 	GdalManager();
 	
-	// GDAL 2.0: ... = GDALOpenEx(template_path.toLatin1(), GDAL_OF_VECTOR, nullptr, nullptr, nullptr);
-	auto data_source = ogr::unique_datasource(OGROpen(path.toUtf8().constData(), 0, nullptr));
+	auto data_source = ogr::unique_datasource(GDALOpenEx(path.toUtf8().constData(), GDAL_OF_VECTOR | GDAL_OF_VERBOSE_ERROR, nullptr, nullptr, nullptr));
 	if (!data_source)
 	{
-		throw FileFormatException(QString::fromLatin1(CPLGetLastErrorMsg()));
+		throw FileFormatException(QString::fromUtf8(CPLGetLastErrorMsg()));
 	}
 	
 	return checkGeoreferencing(data_source.get(), georef);
@@ -1901,7 +1898,7 @@ bool OgrFileImport::checkGeoreferencing(const QString& path, const Georeferencin
 
 
 // static
-bool OgrFileImport::checkGeoreferencing(OGRDataSourceH data_source, const Georeferencing& georef)
+bool OgrFileImport::checkGeoreferencing(GDALDatasetH data_source, const Georeferencing& georef)
 {
 	auto spec = QByteArray(georef.getProjectedCRSSpec().toLatin1());
 	auto map_srs = ogr::unique_srs { OSRNewSpatialReference(nullptr) };
@@ -1910,10 +1907,10 @@ bool OgrFileImport::checkGeoreferencing(OGRDataSourceH data_source, const Georef
 	OSRImportFromProj4(map_srs.get(), spec.constData());
 	
 	bool suitable_srs_found = false;
-	auto num_layers = OGR_DS_GetLayerCount(data_source);
+	auto num_layers = GDALDatasetGetLayerCount(data_source);
 	for (int i = 0; i < num_layers; ++i)
 	{
-		if (auto layer = OGR_DS_GetLayer(data_source, i))
+		if (auto layer = GDALDatasetGetLayer(data_source, i))
 		{
 			if (auto spatial_reference = OGR_L_GetSpatialRef(layer))
 			{
@@ -1940,11 +1937,10 @@ LatLon OgrFileImport::calcAverageLatLon(const QString& path)
 {
 	GdalManager();
 	
-	// GDAL 2.0: ... = GDALOpenEx(template_path.toLatin1(), GDAL_OF_VECTOR, nullptr, nullptr, nullptr);
-	auto data_source = ogr::unique_datasource(OGROpen(path.toUtf8().constData(), 0, nullptr));
+	auto data_source = ogr::unique_datasource(GDALOpenEx(path.toUtf8().constData(), GDAL_OF_VECTOR | GDAL_OF_VERBOSE_ERROR, nullptr, nullptr, nullptr));
 	if (!data_source)
 	{
-		throw FileFormatException(QString::fromLatin1(CPLGetLastErrorMsg()));
+		throw FileFormatException(QString::fromUtf8(CPLGetLastErrorMsg()));
 	}
 	
 	return calcAverageLatLon(data_source.get());
@@ -1952,7 +1948,7 @@ LatLon OgrFileImport::calcAverageLatLon(const QString& path)
 
 
 // static
-LatLon OgrFileImport::calcAverageLatLon(OGRDataSourceH data_source)
+LatLon OgrFileImport::calcAverageLatLon(GDALDatasetH data_source)
 {
 	auto geo_srs = ogr::unique_srs { OSRNewSpatialReference(nullptr) };
 	OSRSetWellKnownGeogCS(geo_srs.get(), "WGS84");
@@ -1966,7 +1962,7 @@ LatLon OgrFileImport::calcAverageLatLon(OGRDataSourceH data_source)
 
 
 // static
-QPointF OgrFileImport::calcAverageCoords(OGRDataSourceH data_source, OGRSpatialReferenceH srs)
+QPointF OgrFileImport::calcAverageCoords(GDALDatasetH data_source, OGRSpatialReferenceH srs)
 {
 	return QPointF{AverageCoords(data_source, srs)};
 }
@@ -2037,11 +2033,11 @@ bool OgrFileExport::exportImplementation()
 {
 	// Choose driver and setup format-specific features
 	QFileInfo info(path);
-	OGRSFDriverH po_driver = nullptr;
+	GDALDriverH po_driver = nullptr;
 	
 	if (id)
 	{
-		auto driver_data = OGRGetDriverByName(id);
+		auto driver_data = GDALGetDriverByName(id);
 		auto type = GDALGetMetadataItem(driver_data, GDAL_DCAP_VECTOR, nullptr);
 		auto cap_create = GDALGetMetadataItem(driver_data, GDAL_DCAP_CREATE, nullptr);
 		if (qstrcmp(type, "YES") == 0 && qstrcmp(cap_create, "YES") == 0)
@@ -2057,13 +2053,10 @@ bool OgrFileExport::exportImplementation()
 	setupGeoreferencing(po_driver);
 
 	// Create output dataset
-	const auto path_latin1 = path.toLatin1();
-	po_ds = ogr::unique_datasource(OGR_Dr_CreateDataSource(
-	                                   po_driver,
-	                                   path_latin1.constData(),
-	                                   nullptr));
+	po_ds = ogr::unique_datasource(GDALCreate(po_driver, path.toUtf8().constData(),
+	                                          0, 0, 0, GDT_Unknown, nullptr));
 	if (!po_ds)
-		throw FileFormatException(tr("Failed to create dataset: %1").arg(QString::fromLatin1(CPLGetLastErrorMsg())));
+		throw FileFormatException(tr("Failed to create dataset: %1").arg(QString::fromUtf8(CPLGetLastErrorMsg())));
 
 	// Name field definition
 	if (quirks.testFlag(UseLayerField))
@@ -2109,7 +2102,7 @@ bool OgrFileExport::exportImplementation()
 	if (export_mode == ExportMode::LayerPerType)
 	{
 		layer = nullptr;
-		layer = createLayer(QString::fromLatin1("%1_points").arg(info.baseName()).toLatin1(), wkbPoint);
+		layer = createLayer(QString::fromLatin1("%1_points").arg(info.baseName()).toUtf8(), wkbPoint);
 	}
 	for (auto symbol : symbols)
 	{
@@ -2142,7 +2135,7 @@ bool OgrFileExport::exportImplementation()
 	if (export_mode == ExportMode::LayerPerType)
 	{
 		layer = nullptr;
-		layer = createLayer(QString::fromLatin1("%1_lines").arg(info.baseName()).toLatin1(), wkbLineString);
+		layer = createLayer(QString::fromLatin1("%1_lines").arg(info.baseName()).toUtf8(), wkbLineString);
 	}
 	for (auto symbol : symbols)
 	{
@@ -2163,7 +2156,7 @@ bool OgrFileExport::exportImplementation()
 	if (export_mode == ExportMode::LayerPerType)
 	{
 		layer = nullptr;
-		layer = createLayer(QString::fromLatin1("%1_areas").arg(info.baseName()).toLatin1(), wkbPolygon);
+		layer = createLayer(QString::fromLatin1("%1_areas").arg(info.baseName()).toUtf8(), wkbPolygon);
 	}
 	for (auto symbol : symbols)
 	{
@@ -2257,22 +2250,16 @@ void OgrFileExport::setupQuirks(GDALDriverH po_driver)
 		const char* name;
 		OgrQuirks quirks;
 	} driver_quirks[] = {
-	    { "ARCGEN",        GeorefOptional },
-	    { "BNA",           GeorefOptional },
 	    { "CSV",           GeorefOptional },
 	    { "DGN",           GeorefOptional },
 	    { "DGNv8",         GeorefOptional },
 	    { "DWG",           GeorefOptional },
 	    { "DXF",           OgrQuirks() | GeorefOptional | SingleLayer | UseLayerField },
 	    { "GeoJSON",       SingleLayer },
-	    { "Geomedia",      GeorefOptional },
 	    { "GPX",           NeedsWgs84 },
-	    { "INGRES",        GeorefOptional },
 	    { "LIBKML",        NeedsWgs84 },
 	    { "ODS",           GeorefOptional },
-	    { "OpenJUMP .jml", GeorefOptional },
-	    { "REC",           GeorefOptional },
-	    { "SEGY",          GeorefOptional },
+	    { "JML",           GeorefOptional },
 	    { "XLS",           GeorefOptional },
 	    { "XLSX",          GeorefOptional },
 	};
@@ -2294,9 +2281,7 @@ void OgrFileExport::addPointsToLayer(OGRLayerH layer, const std::function<bool (
 		auto symbol = object->getSymbol();
 		auto po_feature = ogr::unique_feature(OGR_F_Create(OGR_L_GetLayerDefn(layer)));
 
-		QString sym_name = symbol->getPlainTextName();
-		sym_name.truncate(32);
-		OGR_F_SetFieldString(po_feature.get(), OGR_F_GetFieldIndex(po_feature.get(), symbol_field), sym_name.toLatin1().constData());
+		OGR_F_SetFieldString(po_feature.get(), OGR_F_GetFieldIndex(po_feature.get(), symbol_field), symbolFieldValue(symbol).constData());
 
 		auto pt = ogr::unique_geometry(OGR_G_CreateGeometry(wkbPoint));
 		QPointF proj_cord = georef.toProjectedCoords(object->asPoint()->getCoordF());
@@ -2326,9 +2311,7 @@ void OgrFileExport::addTextToLayer(OGRLayerH layer, const std::function<bool (co
 		auto symbol = object->getSymbol();
 		auto po_feature = ogr::unique_feature(OGR_F_Create(OGR_L_GetLayerDefn(layer)));
 
-		QString sym_name = symbol->getPlainTextName();
-		sym_name.truncate(32);
-		OGR_F_SetFieldString(po_feature.get(), OGR_F_GetFieldIndex(po_feature.get(), symbol_field), sym_name.toLatin1().constData());
+		OGR_F_SetFieldString(po_feature.get(), OGR_F_GetFieldIndex(po_feature.get(), symbol_field), symbolFieldValue(symbol).constData());
 
 		auto text = object->asText()->getText();
 		if (o_name_field)
@@ -2378,15 +2361,14 @@ void OgrFileExport::addLinesToLayer(OGRLayerH layer, const std::function<bool (c
 		if (path->parts().empty())
 			return;
 
-		QString sym_name = symbol->getPlainTextName();
-		sym_name.truncate(32);
+		auto const sym_name = symbolFieldValue(symbol);
 
 		auto line_string = ogr::unique_geometry(OGR_G_CreateGeometry(wkbLineString));
 		const auto& parts = path->parts();
 		for (const auto& part : parts)
 		{
 			auto po_feature = ogr::unique_feature(OGR_F_Create(OGR_L_GetLayerDefn(layer)));
-			OGR_F_SetFieldString(po_feature.get(), OGR_F_GetFieldIndex(po_feature.get(), symbol_field), sym_name.toLatin1().constData());
+			OGR_F_SetFieldString(po_feature.get(), OGR_F_GetFieldIndex(po_feature.get(), symbol_field), sym_name.constData());
 
 			for (const auto& coord : part.path_coords)
 			{
@@ -2422,9 +2404,7 @@ void OgrFileExport::addAreasToLayer(OGRLayerH layer, const std::function<bool (c
 
 		auto po_feature = ogr::unique_feature(OGR_F_Create(OGR_L_GetLayerDefn(layer)));
 
-		QString sym_name = symbol->getPlainTextName();
-		sym_name.truncate(32);
-		OGR_F_SetFieldString(po_feature.get(), OGR_F_GetFieldIndex(po_feature.get(), symbol_field), sym_name.toLatin1().constData());
+		OGR_F_SetFieldString(po_feature.get(), OGR_F_GetFieldIndex(po_feature.get(), symbol_field), symbolFieldValue(symbol).constData());
 
 		auto polygon = ogr::unique_geometry(OGR_G_CreateGeometry(wkbPolygon));
 		auto cur_ring = ogr::unique_geometry(OGR_G_CreateGeometry(wkbLinearRing));
@@ -2454,6 +2434,24 @@ void OgrFileExport::addAreasToLayer(OGRLayerH layer, const std::function<bool (c
 	};
 
 	map->applyOnMatchingObjects(add_feature, condition);
+}
+
+// static
+QByteArray OgrFileExport::symbolFieldValue(const Symbol* symbol)
+{
+	// OGR takes UTF-8 strings. The name field is 32 wide; drivers such as
+	// Shapefile count bytes, so drop whole characters until it fits.
+	auto name = symbol->getPlainTextName();
+	name.truncate(32);
+	auto value = name.toUtf8();
+	while (value.size() > 32)
+	{
+		name.chop(1);
+		if (!name.isEmpty() && name.back().isLowSurrogate())
+			name.chop(1);
+		value = name.toUtf8();
+	}
+	return value;
 }
 
 OGRLayerH OgrFileExport::createLayer(QByteArray layer_name, OGRwkbGeometryType type)
