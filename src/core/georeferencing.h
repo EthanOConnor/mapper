@@ -22,6 +22,8 @@
 #define OPENORIENTEERING_GEOREFERENCING_H
 
 #include <cmath>
+#include <cstddef>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -39,8 +41,24 @@ class QXmlStreamWriter;
 // IWYU pragma: no_forward_declare QPointF
 
 using ProjTransformData = struct PJconsts;
+using ProjContextData = struct pj_ctx;
 
 namespace OpenOrienteering {
+
+
+/**
+ * Properties of the coordinate operation which PROJ used for a point.
+ */
+struct ProjOperationInfo
+{
+	bool valid = false;     ///< An operation was used.
+	bool ballpark = false;  ///< It contains a ballpark (null or offset-only) datum transformation.
+	double accuracy = -1;   ///< Accuracy in metres, or negative when unknown.
+	QString name;           ///< The operation's name.
+	
+	/// True for a ballpark operation or one with unknown accuracy.
+	bool isImprecise() const noexcept { return valid && (ballpark || accuracy < 0); }
+};
 
 
 /**
@@ -59,6 +77,8 @@ struct ProjTransform
 	 * (WGS84 ensemble) is used. A non-zero coordinate_epoch (a decimal year,
 	 * e.g. 2026.245) is passed to PROJ as the time coordinate, enabling
 	 * time-dependent transformations between dynamic and static frames.
+	 * When the geographic or the projected CRS is dynamic, a coordinate
+	 * epoch is required: without it, the transformation remains invalid.
 	 * With the deprecated PROJ API, both extra arguments are ignored.
 	 */
 	ProjTransform(const QString& crs_spec, const QString& geographic_crs_spec, double coordinate_epoch);
@@ -70,18 +90,62 @@ struct ProjTransform
 	/// Create a PROJ CRS object.
 	static ProjTransform crs(const QString& crs_spec);
 	
+	/**
+	 * Identifies a CRS specification with an EPSG CRS code.
+	 * 
+	 * Uses proj_identify, and accepts only a single, unique best match with
+	 * a confidence of at least 70%. Returns 0 otherwise.
+	 */
+	static int identifyEpsgCode(const QString& crs_spec);
+	
 	bool isValid() const noexcept;
 	bool isGeographic() const;
+	
+	/**
+	 * Returns true if this CRS object has a dynamic reference frame
+	 * (proj_crs_is_dynamic, PROJ >= 9.9; the WGS84 ensemble is not regarded
+	 * as dynamic). Always false with older PROJ.
+	 */
+	bool isDynamicCrs() const;
 	
 	QPointF forward(const LatLon& lat_lon, bool* ok) const;
 	LatLon inverse(const QPointF& projected, bool* ok) const;
 	
+	/**
+	 * Transforms count points in place, like forward(), using
+	 * proj_trans_generic: x holds longitudes and y latitudes on input,
+	 * projected coordinates on output. Points which cannot be transformed
+	 * become non-finite.
+	 */
+	void forwardInPlace(double* x, double* y, std::size_t count) const;
+	
+	/// Like forwardInPlace(), but in the direction of inverse().
+	void inverseInPlace(double* x, double* y, std::size_t count) const;
+	
+	/**
+	 * Transforms lat_lon forward, and reports the operation which PROJ
+	 * selected for it (proj_trans_get_last_used_operation).
+	 */
+	ProjOperationInfo probeOperation(const LatLon& lat_lon) const;
+	
+	/**
+	 * For a projected CRS object, determines the meridian convergence (in
+	 * degrees) and the grid scale factor (CRS units per metre on the
+	 * ellipsoid) of the map projection at lat_lon, using proj_factors.
+	 * 
+	 * Returns false for other kinds of objects and on errors.
+	 */
+	bool projectionFactors(const LatLon& lat_lon, double& convergence, double& grid_scale_factor) const;
+	
 	QString errorText() const;
 	
 private:
-	ProjTransform(ProjTransformData* pj) noexcept;
+	ProjTransform(ProjTransformData* pj, std::shared_ptr<ProjContextData> context) noexcept;
 
 	ProjTransformData* pj = nullptr;
+
+	/// The PROJ context of pj: the creating thread's, cf. projContext().
+	std::shared_ptr<ProjContextData> context;
 
 	/// Coordinate epoch as decimal year, or 0 when unset.
 	double coordinate_epoch = 0;
@@ -452,6 +516,14 @@ public:
 	 */
 	double getConvergence() const;
 	
+	/**
+	 * Returns the grid scale factor at the reference point, in projected
+	 * CRS units per metre on the ellipsoid (unrounded).
+	 * 
+	 * @return 1.0 for a local georeferencing
+	 */
+	double getGridScaleFactor() const { return grid_scale_factor; }
+	
 	
 	/**
 	 * Returns the identifier of the geographic frame, or an empty string.
@@ -466,6 +538,16 @@ public:
 	 * Returns the coordinate epoch as a decimal year, or 0 when unset.
 	 */
 	double getCoordinateEpoch() const { return coordinate_epoch; }
+	
+	/**
+	 * Creates the transformation between geographic and projected coordinates
+	 * which a georeferencing with the given projected CRS specification,
+	 * geographic frame and coordinate epoch uses.
+	 * 
+	 * This allows other threads to create their own copy of the
+	 * transformation of a georeferencing.
+	 */
+	static ProjTransform makeProjTransform(const QString& projected_crs_spec, const QString& geographic_frame, double coordinate_epoch);
 
 	/**
 	 * Sets the geographic frame and coordinate epoch of geographic coordinates.
@@ -605,6 +687,17 @@ public:
 	 * Returns the current error text.
 	 */
 	QString getErrorText() const;
+	
+	/**
+	 * Returns the coordinate operation which PROJ uses between geographic
+	 * and projected coordinates at the geographic reference point.
+	 * 
+	 * In particular, this reveals when the operation from a precise
+	 * geographic frame is only a ballpark transformation, or of unknown
+	 * accuracy. The result is informative only; it never changes the
+	 * georeferencing.
+	 */
+	ProjOperationInfo getGeographicOperation() const;
 	
 	/**
 	 * Converts a value from radians to degrees.

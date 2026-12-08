@@ -80,17 +80,17 @@ namespace ogr
 	using unique_transformation = std::unique_ptr<typename std::remove_pointer<OGRCoordinateTransformationH>::type, OGRCoordinateTransformationHDeleter>;
 	
 
-	class OGRDataSourceHDeleter
+	class GDALDatasetHDeleter
 	{
 	public:
-		void operator()(OGRDataSourceH data_source) const
+		void operator()(GDALDatasetH dataset) const
 		{
-			OGRReleaseDataSource(data_source);
+			GDALClose(dataset);
 		}
 	};
 
-	/** A convenience class for OGR C API datasource handles, similar to std::unique_ptr. */
-	using unique_datasource = std::unique_ptr<typename std::remove_pointer<OGRDataSourceH>::type, OGRDataSourceHDeleter>;
+	/** A convenience class for GDAL C API (vector) dataset handles, similar to std::unique_ptr. */
+	using unique_datasource = std::unique_ptr<typename std::remove_pointer<GDALDatasetH>::type, GDALDatasetHDeleter>;
 
 
 	class OGRFeatureHDeleter
@@ -270,15 +270,15 @@ protected:
 	 * transformed to the spatial reference systems represented by georef.
 	 * It will always return false for a local or invalid Georeferencing.
 	 */
-	static bool checkGeoreferencing(OGRDataSourceH data_source, const Georeferencing& georef);
+	static bool checkGeoreferencing(GDALDatasetH data_source, const Georeferencing& georef);
 	
 	void prepare() override;
 	
 	bool importImplementation() override;
 	
-	ogr::unique_srs importGeoreferencing(OGRDataSourceH data_source);
+	ogr::unique_srs importGeoreferencing(GDALDatasetH data_source);
 	
-	void importStyles(OGRDataSourceH data_source);
+	void importStyles(GDALDatasetH data_source);
 	
 	void importLayer(MapPart* map_part, OGRLayerH layer);
 	
@@ -286,6 +286,12 @@ protected:
 	
 	
 	KeyValueContainer importFields(OGRFeatureDefnH feature_definition, OGRFeatureH feature);
+	
+	/**
+	 * Returns the label of a code in a coded-value field domain, or an empty
+	 * string. Domains are looked up in the dataset being imported, and cached.
+	 */
+	QString codedFieldLabel(const char* domain_name, const QString& code);
 		
 	ObjectList importGeometry(OGRFeatureH feature, OGRGeometryH geometry);
 	
@@ -324,10 +330,16 @@ protected:
 	 */
 	MapCoord fromProjected(double x, double y) const;
 	
+	/**
+	 * A MapCoordConstructor which interprets the given coordinates as
+	 * WGS84 longitude and latitude, converted by Georeferencing.
+	 */
+	MapCoord fromGeographic(double x, double y) const;
 	
-	static LatLon calcAverageLatLon(OGRDataSourceH data_source);
 	
-	static QPointF calcAverageCoords(OGRDataSourceH data_source, OGRSpatialReferenceH srs);
+	static LatLon calcAverageLatLon(GDALDatasetH data_source);
+	
+	static QPointF calcAverageCoords(GDALDatasetH data_source, OGRSpatialReferenceH srs);
 	
 	
 	void handleKmlOverlayIcon(OgrFileImport::ObjectList& objects, const KeyValueContainer& tags) const;
@@ -354,6 +366,12 @@ private:
 	QHash<QByteArray, Symbol*> area_symbols;
 	AreaSymbol* default_area_symbol;
 	QHash<QByteArray, MapColor*> colors;
+	
+	/// Labels of coded-value field domains: domain name -> code -> label.
+	QHash<QByteArray, QHash<QString, QString>> coded_field_domains;
+	
+	/// The dataset during importImplementation(), for field domain lookup.
+	GDALDatasetH current_data_source = nullptr;
 	MapColor* default_pen_color;
 	
 	MapCoordConstructor to_map_coord;
@@ -363,6 +381,12 @@ private:
 	OGRSpatialReferenceH data_srs = {};
 	
 	ogr::unique_transformation data_transform;
+	
+	/// data_transform yields WGS84 lon/lat for fromGeographic().
+	bool data_is_geographic = false;
+	
+	/// A copy of the dataset's style table, referenced by manager.
+	ogr::unique_styletable style_table;
 	
 	ogr::unique_stylemanager manager;
 	
@@ -437,10 +461,16 @@ protected:
 
 	static QByteArray symbolId(const Symbol* symbol) { return QByteArray::number(quint64(symbol), 16); }
 	
+	/// The symbol name as UTF-8 for the name field, at most 32 bytes.
+	static QByteArray symbolFieldValue(const Symbol* symbol);
+	
 	void populateStyleTable(const std::vector<const Symbol*>& symbols);
 
 	void setupGeoreferencing(GDALDriverH po_driver);
 	void setupQuirks(GDALDriverH po_driver);
+	
+	/// Projected coordinates, or lon/lat for formats which need WGS84.
+	QPointF exportCoords(const MapCoordF& map_coords) const;
 
 private:
 	const char* id;
@@ -448,7 +478,6 @@ private:
 	ogr::unique_fielddefn o_name_field;
 	ogr::unique_srs map_srs;
 	ogr::unique_styletable table;
-	ogr::unique_transformation transformation;
 	
 	const char* symbol_field;
 

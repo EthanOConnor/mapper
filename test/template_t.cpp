@@ -161,21 +161,15 @@ private slots:
 		QVERIFY(!GdalFile::isDir(vsizip + "/doc.kml_xy"));
 		
 		auto resolved_path = GdalFile::tryToFindRelativeTemplateFile("files/1.jpg", vsizip);
-		QVERIFY(!resolved_path.isEmpty());
-		QVERIFY(resolved_path.startsWith("/vsizip/"));
-		QVERIFY(resolved_path.endsWith("/1.jpg"));
+		QCOMPARE(resolved_path, vsizip + "/files/1.jpg");
 		QVERIFY(GdalFile::exists(resolved_path));
 		
 		resolved_path = GdalFile::tryToFindRelativeTemplateFile("files/1.jpg", vsizip + "/doc.kml");
-		QVERIFY(!resolved_path.isEmpty());
-		QVERIFY(resolved_path.startsWith("/vsizip/"));
-		QVERIFY(resolved_path.endsWith("/1.jpg"));
+		QCOMPARE(resolved_path, vsizip + "/files/1.jpg");
 		QVERIFY(GdalFile::exists(resolved_path));
 		
 		resolved_path = GdalFile::tryToFindRelativeTemplateFile("../doc.kml", vsizip + "/files/1.jpg");
-		QVERIFY(!resolved_path.isEmpty());
-		QVERIFY(resolved_path.startsWith("/vsizip/"));
-		QVERIFY(resolved_path.endsWith("/doc.kml"));
+		QCOMPARE(resolved_path, vsizip + "/files/../doc.kml");
 		QVERIFY(GdalFile::exists(resolved_path));
 		
 		resolved_path = GdalFile::tryToFindRelativeTemplateFile("../doc.kml_xy", vsizip + "/files/1.jpg");

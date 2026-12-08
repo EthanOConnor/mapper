@@ -101,6 +101,64 @@ void MapHubProtocolFixtureTest::operationStoreGainsLiveOrderIndex() {
   QVERIFY2(plan.contains("entities_live_order"), plan.constData());
 }
 
+void MapHubProtocolFixtureTest::operationStoreCloseLeavesNewerStoresAlone() {
+  // close() runs PRAGMA optimize. A store that was opened and used must stay
+  // reopenable, and a store from a newer Mapper, which open() refuses, must
+  // not be written to on the way out.
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto prior_sync_root = qgetenv("MAPPER_MAP_HUB_SYNC_ROOT");
+  qputenv("MAPPER_MAP_HUB_SYNC_ROOT", directory.path().toUtf8());
+  const auto workspace_id =
+      QStringLiteral("60000000-0000-4000-8000-000000000092");
+  {
+    MapHubOperationStore store;
+    QString error;
+    QVERIFY2(store.open(workspace_id, &error), qPrintable(error));
+    const auto client_id = store.state(&error).client_instance_id;
+    QVERIFY(!client_id.isEmpty());
+    store.close();
+    QVERIFY(!store.isOpen());
+    QVERIFY2(store.open(workspace_id, &error), qPrintable(error));
+    QCOMPARE(store.state(&error).client_instance_id, client_id);
+  }
+
+  const auto newer_id = QStringLiteral("60000000-0000-4000-8000-000000000093");
+  const auto path = QDir(directory.path())
+                        .filePath(newer_id +
+                                  QStringLiteral("/operations.sqlite3"));
+  QVERIFY(QDir().mkpath(QFileInfo(path).absolutePath()));
+  {
+    sqlite3 *raw = nullptr;
+    QCOMPARE(sqlite3_open(path.toUtf8().constData(), &raw), SQLITE_OK);
+    QCOMPARE(sqlite3_exec(raw, "PRAGMA user_version=99;", nullptr, nullptr,
+                          nullptr),
+             SQLITE_OK);
+    sqlite3_close(raw);
+  }
+  {
+    MapHubOperationStore store;
+    QString error;
+    QVERIFY(!store.open(newer_id, &error));
+    QVERIFY(!store.isOpen());
+  }
+  qputenv("MAPPER_MAP_HUB_SYNC_ROOT", prior_sync_root);
+
+  sqlite3 *raw = nullptr;
+  QCOMPARE(sqlite3_open_v2(path.toUtf8().constData(), &raw,
+                           SQLITE_OPEN_READONLY, nullptr),
+           SQLITE_OK);
+  sqlite3_stmt *statement = nullptr;
+  QCOMPARE(sqlite3_prepare_v2(raw, "SELECT count(*) FROM sqlite_master", -1,
+                              &statement, nullptr),
+           SQLITE_OK);
+  QCOMPARE(sqlite3_step(statement), SQLITE_ROW);
+  const auto objects = sqlite3_column_int(statement, 0);
+  sqlite3_finalize(statement);
+  sqlite3_close(raw);
+  QCOMPARE(objects, 0);
+}
+
 void MapHubProtocolFixtureTest::rejectsMalformedEntityIndexes() {
   MapHubEntityIndex index;
   index.stream_hash = QString(64, QLatin1Char('0'));

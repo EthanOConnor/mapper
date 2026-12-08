@@ -340,7 +340,7 @@ private:
 } // namespace
 
 MapHubOperationStore::MapHubOperationStore() = default;
-MapHubOperationStore::~MapHubOperationStore() = default;
+MapHubOperationStore::~MapHubOperationStore() { close(); }
 
 void MapHubOperationStore::DatabaseCloser::operator()(sqlite3 *value) const {
   if (value)
@@ -385,7 +385,7 @@ bool MapHubOperationStore::open(const QString &workspace_id, QString *error) {
   {
     Statement version(database.get(), "PRAGMA user_version", error);
     if (!version || sqlite3_step(version.get()) != SQLITE_ROW) {
-      close();
+      database.reset();
       return false;
     }
     existing_version = sqlite3_column_int(version.get(), 0);
@@ -394,7 +394,7 @@ bool MapHubOperationStore::open(const QString &workspace_id, QString *error) {
     if (error)
       *error = QStringLiteral(
           "This Map Hub operation store was created by a newer Mapper.");
-    close();
+    database.reset();
     return false;
   }
   const char *schema =
@@ -429,7 +429,7 @@ bool MapHubOperationStore::open(const QString &workspace_id, QString *error) {
       " ON entities(kind,parent_id,after_id) WHERE tombstone=0;"
       "PRAGMA user_version=2;";
   if (!exec(database.get(), schema, error)) {
-    close();
+    database.reset();
     return false;
   }
   QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
@@ -461,7 +461,15 @@ bool MapHubOperationStore::open(const QString &workspace_id, QString *error) {
   return true;
 }
 
-void MapHubOperationStore::close() { database.reset(); }
+void MapHubOperationStore::close() {
+  // Let SQLite refresh planner statistics for tables this connection used.
+  // Since SQLite 3.46 the pragma limits its own work, so it is cheap enough
+  // for every close. Failed opens reset the handle directly instead, so a
+  // store written by a newer Mapper is never touched.
+  if (database)
+    sqlite3_exec(database.get(), "PRAGMA optimize", nullptr, nullptr, nullptr);
+  database.reset();
+}
 bool MapHubOperationStore::isOpen() const noexcept { return bool(database); }
 
 MapHubOperationStore::State MapHubOperationStore::state(QString *error) const {

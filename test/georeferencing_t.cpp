@@ -19,8 +19,10 @@
 
 #include "georeferencing_t.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <thread>
 #include <vector>
 
 #include <QtMath>
@@ -549,6 +551,207 @@ void GeoreferencingTest::testProjContextSetFileFinder()
 	// Restore the default lookup: the fake finder must not answer the grid
 	// and resource lookups of later tests on the shared default context.
 	proj_context_set_file_finder(nullptr, nullptr, nullptr);
+}
+
+
+
+void GeoreferencingTest::testConcurrentProjTransforms()
+{
+	struct Sample
+	{
+		QString spec;
+		QString geographic_spec;
+		double epoch;
+		LatLon lat_lon;
+		QPointF expected;
+	};
+	std::vector<Sample> samples = {
+	    { QStringLiteral("+init=epsg:32632"), {}, 0, LatLon{50.0, 9.0}, {} },
+	    { QStringLiteral("+proj=utm +zone=33 +datum=WGS84 +units=m +no_defs"), {}, 0, LatLon{48.0, 15.0}, {} },
+	    { QStringLiteral("EPSG:6596"), QStringLiteral("EPSG:9000"), 2026.9, LatLon{47.6, -122.3}, {} },
+	};
+	// Reference results on this (the main) thread.
+	for (auto& sample : samples)
+	{
+		ProjTransform transform(sample.spec, sample.geographic_spec, sample.epoch);
+		QVERIFY2(transform.isValid(), qPrintable(sample.spec));
+		bool ok = false;
+		sample.expected = transform.forward(sample.lat_lon, &ok);
+		QVERIFY2(ok, qPrintable(sample.spec));
+	}
+	
+	// Each worker builds its own transforms and uses them, concurrently
+	// with the other worker. Results must equal the main thread's.
+	std::atomic<int> failures { 0 };
+	auto const worker = [&samples, &failures](std::size_t offset) {
+		for (std::size_t i = 0; i < 30; ++i)
+		{
+			auto const& sample = samples[(i + offset) % samples.size()];
+			ProjTransform transform(sample.spec, sample.geographic_spec, sample.epoch);
+			bool ok_forward = false;
+			bool ok_inverse = false;
+			auto const projected = transform.forward(sample.lat_lon, &ok_forward);
+			auto const lat_lon = transform.inverse(projected, &ok_inverse);
+			if (!transform.isValid() || !ok_forward || !ok_inverse
+			    || std::abs(projected.x() - sample.expected.x()) > 1e-6
+			    || std::abs(projected.y() - sample.expected.y()) > 1e-6
+			    || std::abs(lat_lon.latitude() - sample.lat_lon.latitude()) > 1e-9
+			    || std::abs(lat_lon.longitude() - sample.lat_lon.longitude()) > 1e-9)
+			{
+				++failures;
+			}
+		}
+	};
+	std::thread first(worker, 0);
+	std::thread second(worker, 1);
+	first.join();
+	second.join();
+	QCOMPARE(failures.load(), 0);
+	
+	// A transform built on a worker thread stays usable after that thread
+	// has ended (it keeps its context alive).
+	ProjTransform orphan;
+	std::thread builder([&orphan, &samples]() {
+		orphan = ProjTransform(samples[0].spec, {}, 0);
+	});
+	builder.join();
+	QVERIFY(orphan.isValid());
+	bool ok = false;
+	auto const projected = orphan.forward(samples[0].lat_lon, &ok);
+	QVERIFY(ok);
+	QVERIFY(std::abs(projected.x() - samples[0].expected.x()) < 1e-6);
+	QVERIFY(std::abs(projected.y() - samples[0].expected.y()) < 1e-6);
+}
+
+
+
+void GeoreferencingTest::testGeographicOperationInfo()
+{
+	auto const epoch = 2026.9;
+	auto const make_georef = [epoch](const QString& code, const LatLon& ref_point) {
+		Georeferencing georef;
+		georef.setProjectedCRS(QStringLiteral("EPSG"), QLatin1String("+init=epsg:") + code, { code });
+		georef.setGeographicFrame(Georeferencing::itrf2014_frame_id, epoch);
+		georef.setGeographicRefPoint(ref_point);
+		return georef;
+	};
+	
+	// NAD83(2011) / Washington North: EPSG has a time-dependent Helmert
+	// transformation from ITRF2014.
+	{
+		auto const georef = make_georef(QStringLiteral("6596"), LatLon{47.6, -122.3});
+		QCOMPARE(georef.getState(), Georeferencing::Geospatial);
+		auto const info = georef.getGeographicOperation();
+		QVERIFY(info.valid);
+		QVERIFY2(!info.ballpark, qPrintable(info.name));
+		QVERIFY(!info.name.isEmpty());
+	}
+	
+	// ETRS89 / UTM 32N in Germany: without national realizations or grids,
+	// PROJ may only have a ballpark offset from ITRF2014. Whatever the EPSG
+	// database offers, the report must be self-consistent.
+	{
+		auto const georef = make_georef(QStringLiteral("25832"), LatLon{50.0, 9.0});
+		QCOMPARE(georef.getState(), Georeferencing::Geospatial);
+		auto const info = georef.getGeographicOperation();
+		QVERIFY(info.valid);
+		QVERIFY(!info.name.isEmpty());
+		QCOMPARE(info.isImprecise(), info.ballpark || info.accuracy < 0);
+		if (info.ballpark)
+			QVERIFY2(info.isImprecise(), qPrintable(info.name));
+	}
+	
+	// Local georeferencing has no operation.
+	QVERIFY(!Georeferencing().getGeographicOperation().valid);
+}
+
+
+
+void GeoreferencingTest::testDynamicCrsRequiresEpoch()
+{
+	auto const projected = QStringLiteral("EPSG:6596");     // NAD83(2011): static
+	auto const itrf2014 = QStringLiteral("EPSG:9000");      // ITRF2014: dynamic
+	
+	QVERIFY(!ProjTransform(projected, itrf2014, 0).isValid());
+	QVERIFY(ProjTransform(projected, itrf2014, 2026.9).isValid());
+	// The legacy WGS84 ensemble needs no epoch.
+	QVERIFY(ProjTransform(projected, {}, 0).isValid());
+	
+	Georeferencing georef;
+	georef.setProjectedCRS(QStringLiteral("EPSG"), QStringLiteral("+init=epsg:6596"), { QStringLiteral("6596") });
+	georef.setGeographicFrame(Georeferencing::itrf2014_frame_id, 0);
+	QCOMPARE(georef.getState(), Georeferencing::BrokenGeospatial);
+	georef.setGeographicFrame(Georeferencing::itrf2014_frame_id, 2026.9);
+	QCOMPARE(georef.getState(), Georeferencing::Geospatial);
+	
+#if PROJ_VERSION_MAJOR > 9 || (PROJ_VERSION_MAJOR == 9 && PROJ_VERSION_MINOR >= 9)
+	QVERIFY(ProjTransform::crs(itrf2014).isDynamicCrs());
+	QVERIFY(ProjTransform::crs(QStringLiteral("EPSG:9989")).isDynamicCrs());  // ITRF2020
+	QVERIFY(!ProjTransform::crs(projected).isDynamicCrs());
+	QVERIFY(!ProjTransform::crs(Georeferencing::geographic_crs_spec).isDynamicCrs());
+	// A dynamic projected CRS needs an epoch even from the WGS84 ensemble.
+	QVERIFY(!ProjTransform(QStringLiteral("EPSG:9989"), {}, 0).isValid());
+#endif
+}
+
+
+
+void GeoreferencingTest::testGridCompensationFactors_data()
+{
+	QTest::addColumn<QString>("spec");
+	QTest::addColumn<double>("latitude");
+	QTest::addColumn<double>("longitude");
+	
+	QTest::newRow("UTM 32N") << QStringLiteral("+proj=utm +zone=32 +datum=WGS84 +units=m +no_defs") << 50.0 << 7.0;
+	QTest::newRow("UTM 56S") << QStringLiteral("+proj=utm +zone=56 +south +datum=WGS84 +units=m +no_defs") << -33.857 << 151.215;
+	QTest::newRow("EPSG:6596") << QStringLiteral("+init=epsg:6596") << 47.6 << -122.3;
+	QTest::newRow("EPSG:2285 (US feet)") << QStringLiteral("+init=epsg:2285") << 47.6 << -122.3;
+}
+
+void GeoreferencingTest::testGridCompensationFactors()
+{
+	QFETCH(QString, spec);
+	QFETCH(double, latitude);
+	QFETCH(double, longitude);
+	
+	Georeferencing georef;
+	QVERIFY(georef.setProjectedCRS(QStringLiteral("PROJ.4"), spec));
+	georef.setGeographicRefPoint({latitude, longitude});
+	QCOMPARE(georef.getState(), Georeferencing::Geospatial);
+	
+	// The finite differences method which proj_factors replaced: 1 km
+	// baselines on the ellipsoid, through Mapper's full transformation.
+	auto const local = ProjTransform(QStringLiteral("+proj=sterea +lat_0=%1 +lon_0=%2 +ellps=WGS84 +units=m")
+	                                 .arg(latitude, 0, 'f').arg(longitude, 0, 'f'));
+	QVERIFY(local.isValid());
+	auto const delta = 1000.0;
+	auto const projected = [&](double x, double y) {
+		bool ok_local = false;
+		bool ok = false;
+		auto const lat_lon = local.inverse({x, y}, &ok_local);
+		auto const result = georef.toProjectedCoords(lat_lon, &ok);
+		return (ok_local && ok) ? result : QPointF{qQNaN(), qQNaN()};
+	};
+	auto const east = projected(delta/2, 0);
+	auto const west = projected(-delta/2, 0);
+	auto const north = projected(0, delta/2);
+	auto const south = projected(0, -delta/2);
+	auto const d_northing_dy = (north.y() - south.y()) / delta;
+	auto const d_easting_dy = (north.x() - south.x()) / delta;
+	auto const d_northing_dx = (east.y() - west.y()) / delta;
+	auto const d_easting_dx = (east.x() - west.x()) / delta;
+	auto const numeric_convergence = qRadiansToDegrees(std::atan2(d_northing_dx - d_easting_dy, d_easting_dx + d_northing_dy));
+	auto const numeric_scale = std::sqrt(d_easting_dx*d_northing_dy - d_northing_dx*d_easting_dy);
+	QVERIFY(std::isfinite(numeric_convergence));
+	QVERIFY(std::isfinite(numeric_scale));
+	
+	// Away from the central meridian, so the sign of the convergence matters.
+	QVERIFY(std::abs(numeric_convergence) > 0.1);
+	QVERIFY2(std::abs(georef.getConvergence() - numeric_convergence) < 1e-5,
+	         qPrintable(QString::number(georef.getConvergence() - numeric_convergence, 'g', 3)));
+	// Relative: the scale is in CRS units per metre (3.28 for US feet).
+	QVERIFY2(std::abs(georef.getGridScaleFactor() / numeric_scale - 1) < 1e-6,
+	         qPrintable(QString::number(georef.getGridScaleFactor() / numeric_scale - 1, 'g', 3)));
 }
 
 

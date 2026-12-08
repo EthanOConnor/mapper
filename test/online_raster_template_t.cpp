@@ -6,7 +6,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <memory>
+#include <optional>
+#include <vector>
 
 #include <QBuffer>
 #include <QImage>
@@ -1728,6 +1731,96 @@ class OnlineRasterTemplateTest : public QObject
 		QVERIFY(result);
 		for (int x = 0; x < 8; ++x)
 			QCOMPARE(result->image.pixelColor(x + 1, 1).red(), 30 * x);
+	}
+
+	void exactWarpFollowsTheMapGeographicFrame()
+	{
+		// NAD83(2011) map with ITRF2014 coordinates: the frame shifts
+		// positions by more than a metre, so a warp which ignores it is
+		// clearly distinguishable.
+		Map map;
+		{
+			Georeferencing georef;
+			georef.setScaleDenominator(1000);
+			QVERIFY(georef.setProjectedCRS(QStringLiteral("EPSG:6596"), QStringLiteral("EPSG:6596")));
+			georef.setGeographicFrame(Georeferencing::itrf2014_frame_id, 2026.9);
+			georef.setGeographicRefPoint({ 47.5, -122.5 }, false, false);
+			QCOMPARE(georef.getState(), Georeferencing::Geospatial);
+			map.setGeoreferencing(georef);
+		}
+		OnlineRasterTemplate online(snapshotFixture(geographicSourceFixture()), &map);
+		online.setTemplateState(Template::Unloaded);
+		QVERIFY2(online.loadTemplateFile(), qPrintable(online.errorString()));
+		online.insertTile({ 6, 20, 15 },
+						  { paddedImage({ 4, 4 }, QColor(40, 180, 80, 140)), false, false });
+		online.wanted_window_ = { 6, 20, 20, 15, 15 };
+		auto const window = online.wanted_window_;
+		bool transparent = false;
+		bool missing = false;
+		bool pixels = false;
+		auto const visuals = online.visualTiles(window, true, &transparent, &missing, &pixels);
+		auto const signature = online.atlasSignature(window, visuals, false);
+		std::optional<OnlineRasterTemplate::AtlasBuildRequest> request;
+		for (auto candidate : { 1.0e-5, 2.0e-5, 5.0e-5, 1.0e-4, 2.0e-4, 5.0e-4 })
+		{
+			request = online.makeAtlasBuildRequest(window, visuals, false, candidate, signature);
+			if (request && request->warp)
+				break;
+		}
+		QVERIFY2(request && request->warp, "The cross-CRS fixture did not select CPU prewarp");
+		auto const& grid = *request->warp;
+		QVERIFY(grid.exact_ownership);
+		QCOMPARE(grid.geographic_frame, Georeferencing::itrf2014_frame_id);
+		QCOMPARE(grid.coordinate_epoch, 2026.9);
+
+		auto const map_projection =
+			Georeferencing::makeProjTransform(grid.map_crs, grid.geographic_frame, grid.coordinate_epoch);
+		auto const legacy_projection = ProjTransform(grid.map_crs);
+		auto const source_projection = ProjTransform(grid.source_crs);
+		QVERIFY(map_projection.isValid());
+		QVERIFY(legacy_projection.isValid());
+		QVERIFY(source_projection.isValid());
+
+		auto const width = grid.output_size.width();
+		auto const height = grid.output_size.height();
+		QVERIFY(width > 0 && height > 0);
+		// The planning grid's mapping, in source atlas pixels.
+		auto planned = [&](const QPointF& map_point) {
+			auto const nominal = online.mapToNominalSource(map_point);
+			return nominal ? QPointF(1 + (nominal->x() - grid.core_west) / grid.cell_size,
+									 1 + (grid.core_north - nominal->y()) / grid.cell_size)
+						   : QPointF(qQNaN(), qQNaN());
+		};
+		std::vector<double> exact_x;
+		std::vector<double> exact_y;
+		std::vector<double> legacy_x;
+		std::vector<double> legacy_y;
+		int checked = 0;
+		for (auto y : { 0, height / 2, height - 1 })
+		{
+			OnlineRasterTemplate::exactWarpRow(grid, map_projection, source_projection, y, exact_x, exact_y);
+			OnlineRasterTemplate::exactWarpRow(grid, legacy_projection, source_projection, y, legacy_x, legacy_y);
+			QCOMPARE(int(exact_x.size()), width);
+			for (auto x : { 0, width / 3, width / 2, width - 1 })
+			{
+				auto const map_point = QPointF(
+					grid.map_bounds.left() + grid.map_bounds.width() * (x + 0.5) / width,
+					grid.map_bounds.top() + grid.map_bounds.height() * (y + 0.5) / height);
+				auto const expected = planned(map_point);
+				// Source pixels per map unit, from the planning mapping.
+				auto const scale = std::max(
+					QLineF(expected, planned(map_point + QPointF(1, 0))).length(),
+					QLineF(expected, planned(map_point + QPointF(0, 1))).length());
+				QVERIFY(std::isfinite(scale) && scale > 0);
+				auto const exact = QPointF(exact_x[std::size_t(x)], exact_y[std::size_t(x)]);
+				auto const error = QLineF(exact, expected).length() / scale;
+				QVERIFY2(error <= 1e-6, qPrintable(QString::number(error)));
+				auto const legacy = QPointF(legacy_x[std::size_t(x)], legacy_y[std::size_t(x)]);
+				QVERIFY(QLineF(legacy, expected).length() / scale > 0.1);
+				++checked;
+			}
+		}
+		QCOMPARE(checked, 12);
 	}
 
 	void panKeepsSourceGenerationAndCancelsOnlyIrrelevantFetches()

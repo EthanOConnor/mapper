@@ -889,7 +889,20 @@ OcdGeorefFields OcdGeorefFields::fromGeoref(const Georeferencing& georef,
 	                             [&crs_id_string](auto e) { return QLatin1String(e.value) == crs_id_string; });
 	if (entry_it == std::end(crs_string_map))
 	{
-		report_warning();
+		// E.g. a "PROJ.4" spec from OGR import: accept it when PROJ
+		// identifies it as a single EPSG CRS which OCD knows.
+		auto const epsg_code = georef.getState() == Georeferencing::Geospatial
+		                       ? ProjTransform::identifyEpsgCode(georef.getProjectedCRSSpec())
+		                       : 0;
+		auto const identified = epsg_code > 0 ? toOcd(MapperCrs::Epsg, epsg_code)
+		                                      : combineGridZone(OcdGrid::Invalid, 0);
+		if (identified/1000 == static_cast<int>(OcdGrid::Invalid))
+		{
+			report_warning();
+			return retval;
+		}
+		retval.i = identified;
+		retval.r = 1;
 		return retval;
 	}
 	const MapperCrs crs_id = entry_it->key;

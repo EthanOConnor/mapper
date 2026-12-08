@@ -145,6 +145,7 @@ GeoreferencingDialog::GeoreferencingDialog(
 	
 	status_label = new QLabel(tr("Status:"));
 	status_field = new QLabel();
+	status_field->setWordWrap(true);
 	
 	auto reference_point_label = Util::Headline::create(tr("Reference point"));
 	
@@ -428,7 +429,24 @@ void GeoreferencingDialog::projectionChanged()
 	
 	QString error = georef->getErrorText();
 	if (error.length() == 0)
-		status_field->setText(tr("valid"));
+	{
+		auto status = tr("valid");
+		if (georef->getState() == Georeferencing::Geospatial
+		    && !georef->getGeographicFrame().isEmpty())
+		{
+			// Warn only: PROJ may have no accurate transformation from the
+			// precise frame to this CRS's datum here (e.g. no grids).
+			auto const operation = georef->getGeographicOperation();
+			if (operation.isImprecise())
+			{
+				status += QLatin1String("<br/><b style=\"color:#c06000\">")
+				          + tr("Warning: Only an approximate transformation from %1 is available here (%2). Positions may be off by a metre or more.")
+				            .arg(georef->getGeographicFrame(), operation.name.toHtmlEscaped())
+				          + QLatin1String("</b>");
+			}
+		}
+		status_field->setText(status);
+	}
 	else
 		status_field->setText(QLatin1String("<b style=\"color:red\">") + error + QLatin1String("</b>"));
 }

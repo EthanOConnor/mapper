@@ -16,6 +16,7 @@
 #include <memory>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include <QCache>
 #include <QDeadlineTimer>
@@ -248,6 +249,11 @@ class OnlineRasterTemplate final : public TemplateImage
 		// its edges. Adjacent chunks therefore make the same boundary decision.
 		bool exact_ownership = false;
 		QString map_crs;
+		// The map's geographic frame and coordinate epoch: together with
+		// map_crs, they select the same transformation as the map's
+		// Georeferencing which the planning grid uses.
+		QString geographic_frame;
+		double coordinate_epoch = 0;
 		QString source_crs;
 		QTransform map_to_projected;
 		QRectF map_bounds;
@@ -398,6 +404,14 @@ class OnlineRasterTemplate final : public TemplateImage
 														   bool has_missing,
 														   double pixels_per_map_unit,
 														   const QVector<quint64>& signature) const;
+	/**
+	 * Maps the centers of the output pixels in row y of an exact-ownership
+	 * warp grid to source atlas pixel coordinates, a scanline at a time.
+	 * Pixels which cannot be transformed become non-finite.
+	 */
+	static void exactWarpRow(const AtlasWarpGrid& grid, const ProjTransform& map_projection,
+							 const ProjTransform& source_projection, int y,
+							 std::vector<double>& source_x, std::vector<double>& source_y);
 	static std::optional<AtlasBuildResult>
 	buildAtlas(AtlasBuildRequest request, const std::shared_ptr<std::atomic_bool>& cancelled,
 			   const RasterResourceManager::CancellationToken& cancellation);
