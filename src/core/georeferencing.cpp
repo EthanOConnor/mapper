@@ -341,6 +341,50 @@ ProjTransform ProjTransform::crs(const QString& crs_spec)
 	return result;
 }
 
+// static
+int ProjTransform::identifyEpsgCode(const QString& crs_spec)
+{
+	auto const object = crs(crs_spec);
+	if (!object.isValid())
+		return 0;
+	
+	auto* ctx = PJ_DEFAULT_CTX;
+	auto* candidate = object.pj;
+	auto source = ProjTransform{};
+	if (proj_get_type(candidate) == PJ_TYPE_BOUND_CRS)
+	{
+		// E.g. from +towgs84: identify the CRS which is bound.
+		source = ProjTransform{proj_get_source_crs(ctx, candidate)};
+		candidate = source.pj;
+	}
+	if (!candidate)
+		return 0;
+	
+	int* confidence = nullptr;
+	auto* matches = proj_identify(ctx, candidate, "EPSG", nullptr, &confidence);
+	int code = 0;
+	if (matches)
+	{
+		// The list is sorted by decreasing confidence.
+		auto const count = proj_list_get_count(matches);
+		if (count > 0 && confidence[0] >= 70
+		    && (count == 1 || confidence[1] < confidence[0]))
+		{
+			auto const match = ProjTransform{proj_list_get(ctx, matches, 0)};
+			if (match.isValid())
+			{
+				auto const* auth = proj_get_id_auth_name(match.pj, 0);
+				auto const* id = proj_get_id_code(match.pj, 0);
+				if (auth && id && qstrcmp(auth, "EPSG") == 0)
+					code = QByteArray(id).toInt();
+			}
+		}
+		proj_list_destroy(matches);
+	}
+	proj_int_list_destroy(confidence);
+	return code;
+}
+
 bool ProjTransform::isValid() const noexcept
 {
 	return pj != nullptr;

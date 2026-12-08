@@ -70,6 +70,14 @@ struct ProjTransform
 	/// Create a PROJ CRS object.
 	static ProjTransform crs(const QString& crs_spec);
 	
+	/**
+	 * Identifies a CRS specification with an EPSG CRS code.
+	 * 
+	 * Uses proj_identify, and accepts only a single, unique best match with
+	 * a confidence of at least 70%. Returns 0 otherwise.
+	 */
+	static int identifyEpsgCode(const QString& crs_spec);
+	
 	bool isValid() const noexcept;
 	bool isGeographic() const;
 	

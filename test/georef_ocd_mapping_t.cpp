@@ -230,6 +230,17 @@ private slots:
 		        << OcdGeorefFields { 2.3, 10000, 50, 60, 1000, 0 }
 		        << GeorefCoreData { 10000, 2.3, 2.3, { 50, 60 }, QStringLiteral("EPSG"), { QStringLiteral("1080") } }
 		        << 1U;
+		// A custom PROJ.4 spec which PROJ identifies as EPSG:32641 maps like
+		// the EPSG row above.
+		QTest::newRow("Mapper PROJ.4 spec identified as UTM 41N")
+		        << OcdGeorefFields { 2.30000000, 10000, 285016, 5542944, 2041, 1 }
+		        << GeorefCoreData { 10000, 2.3, 2.3, { 285016, 5542944 }, QStringLiteral("PROJ.4"), { QStringLiteral("+proj=utm +zone=41 +datum=WGS84 +units=m +no_defs") } }
+		        << 0U;
+		// Datum-less: several EPSG CRSs match equally (and none is in OCD).
+		QTest::newRow("Mapper PROJ.4 spec without unique match")
+		        << OcdGeorefFields { 2.3, 10000, 50, 60, 1000, 0 }
+		        << GeorefCoreData { 10000, 2.3, 2.3, { 50, 60 }, QStringLiteral("PROJ.4"), { QStringLiteral("+proj=lcc +lat_0=47 +lon_0=-120.833333333333 +lat_1=48.7333333333333 +lat_2=47.5 +x_0=500000 +y_0=0 +ellps=GRS80 +units=m +no_defs") } }
+		        << 1U;
 		QTest::newRow("Invalid Mapper georef - invalid CRS name")
 		        << OcdGeorefFields { 2.3, 10000, 50, 60, 1000, 0 }
 		        << GeorefCoreData { 10000, 2.3, 2.3, { 50, 60 }, QStringLiteral("no_such_crs"), { } }
