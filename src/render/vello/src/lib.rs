@@ -18,7 +18,6 @@ use vello::peniko::{
     ImageData, ImageFormat, ImageQuality, ImageSampler, Mix,
 };
 use vello::wgpu;
-use vello::wgpu::util::TextureBlitter;
 use vello::{AaConfig, AaSupport, RenderParams, Renderer as VelloRenderer};
 use vello::{RendererOptions, Scene};
 
@@ -1148,6 +1147,8 @@ enum Control {
 struct RenderTexture {
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
+    /// `view` bound for compositing (GroupCompositor::bind_content).
+    content: wgpu::BindGroup,
     width: u32,
     height: u32,
 }
@@ -1348,8 +1349,6 @@ struct SurfaceTarget {
     fault: Arc<GpuFault>,
     queue: wgpu::Queue,
     renderer: VelloRenderer,
-    blitter: TextureBlitter,
-    blend_blitter: TextureBlitter,
     compositor: GroupCompositor,
     timer: Option<GpuTimer>,
     pipeline_cache: Option<PipelineCacheFile>,
@@ -1370,8 +1369,6 @@ struct OffscreenTarget {
     fault: Arc<GpuFault>,
     queue: wgpu::Queue,
     renderer: VelloRenderer,
-    blitter: TextureBlitter,
-    blend_blitter: TextureBlitter,
     compositor: GroupCompositor,
     timer: Option<GpuTimer>,
     pipeline_cache: Option<PipelineCacheFile>,
@@ -1390,6 +1387,11 @@ fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
 }
 
 @fragment
+fn fs_copy(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureLoad(content, vec2<i32>(position.xy), 0);
+}
+
+@fragment
 fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     return textureLoad(content, vec2<i32>(position.xy), 0) * opacity.x;
 }
@@ -1403,8 +1405,17 @@ struct GroupTexture {
     height: u32,
 }
 
-/// Applies a split pass's blend mode and opacity while compositing its
-/// accumulated intermediate texture onto the frame.
+/// Composites vello output onto the frame, and applies a split pass's blend
+/// mode and opacity while compositing its accumulated intermediate texture
+/// onto the frame.
+///
+/// vello's fine stage stores straight (unpremultiplied) alpha. A batch
+/// carrying the frame background replaces the frame pixels; any other batch
+/// blends with straight-alpha source factors, onto the frame or into a group
+/// texture, where the result accumulates as premultiplied color. Every pass
+/// samples its source with `textureLoad` at the target pixel (sources and
+/// targets have the same size), and the first pass onto a target clears it
+/// in its load operation instead of in a separate pass.
 ///
 /// A pass recorded as a single sub-scene applies blend and opacity in a
 /// vello layer. Once recording splits a pass, that layer cannot span the
@@ -1422,6 +1433,8 @@ struct GroupTexture {
 struct GroupCompositor {
     format: wgpu::TextureFormat,
     layout: wgpu::BindGroupLayout,
+    replace: wgpu::RenderPipeline,
+    accumulate: wgpu::RenderPipeline,
     source_over: wgpu::RenderPipeline,
     multiply_backdrop: wgpu::RenderPipeline,
     multiply_source: wgpu::RenderPipeline,
@@ -1469,36 +1482,44 @@ impl GroupCompositor {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |label: &'static str, blend: wgpu::BlendState| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[],
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: Some(blend),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache,
-            })
-        };
+        let pipeline =
+            |label: &'static str, fragment_entry: &'static str, blend: Option<wgpu::BlendState>| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vs_main"),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        buffers: &[],
+                    },
+                    primitive: wgpu::PrimitiveState::default(),
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some(fragment_entry),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format,
+                            blend,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview_mask: None,
+                    cache,
+                })
+            };
+        let replace = pipeline("Mapper Vello batch replace", "fs_copy", None);
+        let accumulate = pipeline(
+            "Mapper Vello batch accumulate",
+            "fs_copy",
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+        );
         let source_over = pipeline(
             "Mapper Vello group source-over",
-            wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+            "fs_main",
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
         );
         let backdrop_blend = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::Dst,
@@ -1507,10 +1528,11 @@ impl GroupCompositor {
         };
         let multiply_backdrop = pipeline(
             "Mapper Vello group multiply backdrop",
-            wgpu::BlendState {
+            "fs_main",
+            Some(wgpu::BlendState {
                 color: backdrop_blend,
                 alpha: backdrop_blend,
-            },
+            }),
         );
         let source_blend = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
@@ -1519,10 +1541,11 @@ impl GroupCompositor {
         };
         let multiply_source = pipeline(
             "Mapper Vello group multiply source",
-            wgpu::BlendState {
+            "fs_main",
+            Some(wgpu::BlendState {
                 color: source_blend,
                 alpha: source_blend,
-            },
+            }),
         );
         let opacity = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Mapper Vello group opacity"),
@@ -1533,6 +1556,8 @@ impl GroupCompositor {
         Self {
             format,
             layout,
+            replace,
+            accumulate,
             source_over,
             multiply_backdrop,
             multiply_source,
@@ -1563,20 +1588,7 @@ impl GroupCompositor {
                 view_formats: &[],
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Mapper Vello group composite"),
-                layout: &self.layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: self.opacity.as_entire_binding(),
-                    },
-                ],
-            });
+            let bind_group = self.bind_content(device, &view);
             self.target = Some(GroupTexture {
                 _texture: texture,
                 view,
@@ -1592,11 +1604,65 @@ impl GroupCompositor {
             .clone()
     }
 
+    /// Binds a same-size source texture (vello output or a group texture)
+    /// for compositing.
+    fn bind_content(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Mapper Vello composite source"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.opacity.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    /// Composites a vello batch (`content`, straight alpha) onto `output`:
+    /// replacing its pixels when the batch carries the frame background,
+    /// blending source-over otherwise.
+    #[allow(clippy::too_many_arguments)]
+    fn composite_batch(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        content: &wgpu::BindGroup,
+        output: &wgpu::TextureView,
+        load: wgpu::LoadOp<wgpu::Color>,
+        replace: bool,
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) {
+        let pipeline = if replace {
+            &self.replace
+        } else {
+            &self.accumulate
+        };
+        self.draw(
+            device,
+            queue,
+            "Mapper Vello batch composite",
+            output,
+            load,
+            content,
+            &[pipeline],
+            timestamp_writes,
+        );
+    }
+
+    /// Composites the group texture onto `output` with the pass blend mode
+    /// and opacity.
+    #[allow(clippy::too_many_arguments)]
     fn composite(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         output: &wgpu::TextureView,
+        load: wgpu::LoadOp<wgpu::Color>,
         blend: ffi::BlendMode,
         opacity: f32,
         timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
@@ -1605,18 +1671,48 @@ impl GroupCompositor {
         let mut opacity_data = [0u8; 16];
         opacity_data[..4].copy_from_slice(&opacity.clamp(0.0, 1.0).to_le_bytes());
         queue.write_buffer(&self.opacity, 0, &opacity_data);
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Mapper Vello group composite"),
-        });
+        let pipelines: &[&wgpu::RenderPipeline] = if blend == ffi::BlendMode::Multiply {
+            &[&self.multiply_backdrop, &self.multiply_source]
+        } else {
+            &[&self.source_over]
+        };
+        self.draw(
+            device,
+            queue,
+            "Mapper Vello group composite",
+            output,
+            load,
+            &target.bind_group,
+            pipelines,
+            timestamp_writes,
+        );
+    }
+
+    /// Submits one render pass over `output` drawing `content` once per
+    /// pipeline.
+    #[allow(clippy::too_many_arguments)]
+    fn draw(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        label: &'static str,
+        output: &wgpu::TextureView,
+        load: wgpu::LoadOp<wgpu::Color>,
+        content: &wgpu::BindGroup,
+        pipelines: &[&wgpu::RenderPipeline],
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) {
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Mapper Vello group composite"),
+                label: Some(label),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: output,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
+                        load,
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -1625,14 +1721,9 @@ impl GroupCompositor {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            let pipelines: &[&wgpu::RenderPipeline] = if blend == ffi::BlendMode::Multiply {
-                &[&self.multiply_backdrop, &self.multiply_source]
-            } else {
-                &[&self.source_over]
-            };
+            pass.set_bind_group(0, content, &[]);
             for pipeline in pipelines {
                 pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, &target.bind_group, &[]);
                 pass.draw(0..3, 0..1);
             }
         }
@@ -1645,6 +1736,7 @@ struct OffscreenResources {
     view: wgpu::TextureView,
     _render_texture: wgpu::Texture,
     render_view: wgpu::TextureView,
+    render_content: wgpu::BindGroup,
     buffer: wgpu::Buffer,
     width: u32,
     height: u32,
@@ -1854,13 +1946,6 @@ fn create_surface_target(
         },
     )
     .map_err(|error| format!("Vello renderer creation failed: {error}"))?;
-    let blitter = TextureBlitter::new(&device, config.format);
-    // vello's fine stage stores straight (unpremultiplied) alpha, so batch
-    // accumulation must blend with straight-alpha source factors; the result
-    // accumulates as premultiplied color.
-    let blend_blitter = wgpu::util::TextureBlitterBuilder::new(&device, config.format)
-        .blend_state(wgpu::BlendState::ALPHA_BLENDING)
-        .build();
     let compositor = GroupCompositor::new(
         &device,
         config.format,
@@ -1874,8 +1959,6 @@ fn create_surface_target(
         fault,
         queue,
         renderer,
-        blitter,
-        blend_blitter,
         compositor,
         timer,
         pipeline_cache,
@@ -1911,12 +1994,6 @@ fn create_offscreen_target() -> Result<OffscreenTarget, String> {
         },
     )
     .map_err(|error| format!("headless Vello renderer creation failed: {error}"))?;
-    let blitter = TextureBlitter::new(&device, wgpu::TextureFormat::Rgba8Unorm);
-    // Straight-alpha source blending; see create_surface_target.
-    let blend_blitter =
-        wgpu::util::TextureBlitterBuilder::new(&device, wgpu::TextureFormat::Rgba8Unorm)
-            .blend_state(wgpu::BlendState::ALPHA_BLENDING)
-            .build();
     let compositor = GroupCompositor::new(
         &device,
         wgpu::TextureFormat::Rgba8Unorm,
@@ -1929,8 +2006,6 @@ fn create_offscreen_target() -> Result<OffscreenTarget, String> {
         fault,
         queue,
         renderer,
-        blitter,
-        blend_blitter,
         compositor,
         timer,
         pipeline_cache,
@@ -1964,7 +2039,7 @@ impl SurfaceTarget {
         self.configured
     }
 
-    fn render_texture(&mut self, width: u32, height: u32) -> &wgpu::TextureView {
+    fn render_texture(&mut self, width: u32, height: u32) -> &RenderTexture {
         let recreate = self
             .render_texture
             .as_ref()
@@ -1986,18 +2061,16 @@ impl SurfaceTarget {
                 view_formats: &[],
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let content = self.compositor.bind_content(&self.device, &view);
             self.render_texture = Some(RenderTexture {
                 _texture: texture,
                 view,
+                content,
                 width,
                 height,
             });
         }
-        &self
-            .render_texture
-            .as_ref()
-            .expect("frame target exists")
-            .view
+        self.render_texture.as_ref().expect("frame target exists")
     }
 }
 
@@ -2475,11 +2548,11 @@ impl FrameShape {
     }
 
     /// An upper bound on the timestamps one frame of this shape writes: a
-    /// start marker, then two per pass (background clear; per batch one
-    /// composite; per group a clear, one accumulation per batch, and the
-    /// composite).
+    /// start marker, then two per pass (a background clear for a frame
+    /// without steps; per batch one composite; per group one accumulation
+    /// per batch and the composite).
     fn timestamp_count(&self) -> u32 {
-        let passes = 1 + self.batches + 2 * self.groups + self.group_batches;
+        let passes = 1 + self.batches + self.groups + self.group_batches;
         u32::try_from(1 + 2 * passes).unwrap_or(u32::MAX)
     }
 }
@@ -2668,17 +2741,6 @@ impl GpuTimer {
         self.spans.push(span);
     }
 
-    fn begin_marker(&mut self, encoder: &mut wgpu::CommandEncoder) {
-        if self.active {
-            let span = self.leading_span();
-            self.marker(encoder, span);
-        }
-    }
-
-    fn end_marker(&mut self, encoder: &mut wgpu::CommandEncoder, span: TimingSpan) {
-        self.marker(encoder, span);
-    }
-
     fn note_vello(&mut self, cpu: Duration) {
         if self.active {
             self.vello_pending = true;
@@ -2808,11 +2870,11 @@ struct StepContext<'a> {
     device: &'a wgpu::Device,
     queue: &'a wgpu::Queue,
     renderer: &'a mut VelloRenderer,
-    blitter: &'a TextureBlitter,
-    blend_blitter: &'a TextureBlitter,
     compositor: &'a mut GroupCompositor,
     timer: Option<&'a mut GpuTimer>,
     render_view: &'a wgpu::TextureView,
+    /// `render_view` bound for compositing.
+    render_content: &'a wgpu::BindGroup,
     output_view: &'a wgpu::TextureView,
     width: u32,
     height: u32,
@@ -2827,38 +2889,13 @@ fn render_steps(
     if let Some(timer) = ctx.timer.as_deref_mut() {
         timer.begin_frame(ctx.device, ctx.queue, frame, steps, ctx.width, ctx.height);
     }
-    // A leading plain batch lays down the frame background as its vello base
-    // color, compositing its content at full precision as one submission.
-    // Otherwise — the first step is a blended group — the background is
-    // cleared first so the group composites onto initialized frame pixels.
+    // The first pass onto the frame clears it to the background in its load
+    // operation. A leading plain batch also lays down the background as its
+    // vello base color, compositing its content at full precision as one
+    // submission, and replaces the frame pixels. Otherwise — the first step
+    // is a blended group — the group composites onto the cleared background.
     let first_batch_carries_background = matches!(steps.first(), Some(RenderStep::Batch(_)));
-    if !first_batch_carries_background {
-        let mut encoder = ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Mapper Vello background"),
-            });
-        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Mapper Vello background"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: ctx.output_view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(clear_color(background)),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: ctx
-                .timer
-                .as_deref_mut()
-                .and_then(|timer| timer.pass_writes(TimingSpan::Clear)),
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        ctx.queue.submit(Some(encoder.finish()));
-    }
+    let mut frame_clear = Some(wgpu::LoadOp::Clear(clear_color(background)));
 
     let params = RenderParams {
         base_color: Color::TRANSPARENT,
@@ -2889,24 +2926,17 @@ fn render_steps(
                 if let (Some(timer), Some(started)) = (ctx.timer.as_deref_mut(), started) {
                     timer.note_vello(started.elapsed());
                 }
-                let mut encoder =
-                    ctx.device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("Mapper Vello batch composite"),
-                        });
-                let blitter = if carries_background {
-                    ctx.blitter
-                } else {
-                    ctx.blend_blitter
-                };
-                if let Some(timer) = ctx.timer.as_deref_mut() {
-                    timer.begin_marker(&mut encoder);
-                }
-                blitter.copy(ctx.device, &mut encoder, ctx.render_view, ctx.output_view);
-                if let Some(timer) = ctx.timer.as_deref_mut() {
-                    timer.end_marker(&mut encoder, TimingSpan::Composite);
-                }
-                ctx.queue.submit(Some(encoder.finish()));
+                ctx.compositor.composite_batch(
+                    ctx.device,
+                    ctx.queue,
+                    ctx.render_content,
+                    ctx.output_view,
+                    frame_clear.take().unwrap_or(wgpu::LoadOp::Load),
+                    carries_background,
+                    ctx.timer
+                        .as_deref_mut()
+                        .and_then(|timer| timer.pass_writes(TimingSpan::Composite)),
+                );
             }
             RenderStep::Group {
                 batches,
@@ -2914,38 +2944,12 @@ fn render_steps(
                 opacity,
             } => {
                 // The group texture accumulates the pass content as
-                // premultiplied color over transparent: each batch's
-                // straight-alpha vello output blends in with straight-alpha
-                // source factors.
+                // premultiplied color over transparent: the first batch
+                // clears it.
                 let group_view = ctx
                     .compositor
                     .target_view(ctx.device, ctx.width, ctx.height);
-                let mut encoder =
-                    ctx.device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("Mapper Vello group clear"),
-                        });
-                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Mapper Vello group clear"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &group_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: ctx
-                        .timer
-                        .as_deref_mut()
-                        .and_then(|timer| timer.pass_writes(TimingSpan::Clear)),
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                ctx.queue.submit(Some(encoder.finish()));
-                for scene in batches {
+                for (batch_index, scene) in batches.iter().enumerate() {
                     let started = ctx.timer.is_some().then(Instant::now);
                     ctx.renderer.render_to_texture(
                         ctx.device,
@@ -2957,25 +2961,27 @@ fn render_steps(
                     if let (Some(timer), Some(started)) = (ctx.timer.as_deref_mut(), started) {
                         timer.note_vello(started.elapsed());
                     }
-                    let mut encoder =
-                        ctx.device
-                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                                label: Some("Mapper Vello group accumulate"),
-                            });
-                    if let Some(timer) = ctx.timer.as_deref_mut() {
-                        timer.begin_marker(&mut encoder);
-                    }
-                    ctx.blend_blitter
-                        .copy(ctx.device, &mut encoder, ctx.render_view, &group_view);
-                    if let Some(timer) = ctx.timer.as_deref_mut() {
-                        timer.end_marker(&mut encoder, TimingSpan::Composite);
-                    }
-                    ctx.queue.submit(Some(encoder.finish()));
+                    ctx.compositor.composite_batch(
+                        ctx.device,
+                        ctx.queue,
+                        ctx.render_content,
+                        &group_view,
+                        if batch_index == 0 {
+                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                        } else {
+                            wgpu::LoadOp::Load
+                        },
+                        false,
+                        ctx.timer
+                            .as_deref_mut()
+                            .and_then(|timer| timer.pass_writes(TimingSpan::Composite)),
+                    );
                 }
                 ctx.compositor.composite(
                     ctx.device,
                     ctx.queue,
                     ctx.output_view,
+                    frame_clear.take().unwrap_or(wgpu::LoadOp::Load),
                     *blend,
                     *opacity,
                     ctx.timer
@@ -2984,6 +2990,34 @@ fn render_steps(
                 );
             }
         }
+    }
+    // A frame without steps still shows its background.
+    if let Some(load) = frame_clear {
+        let mut encoder = ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Mapper Vello background"),
+            });
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Mapper Vello background"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: ctx.output_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: ctx
+                .timer
+                .as_deref_mut()
+                .and_then(|timer| timer.pass_writes(TimingSpan::Clear)),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        ctx.queue.submit(Some(encoder.finish()));
     }
     if let Some(timer) = ctx.timer.as_deref_mut() {
         timer.finish(ctx.device, ctx.queue);
@@ -3000,16 +3034,18 @@ fn render_frame(target: &mut SurfaceTarget, frame: &FrameBuilder) -> Result<(), 
         .texture
         .create_view(&wgpu::TextureViewDescriptor::default());
     let steps = compose_steps(frame).map_err(|_| FRAME_ERROR)?;
-    let render_view = target.render_texture(width, height).clone();
+    let (render_view, render_content) = {
+        let render = target.render_texture(width, height);
+        (render.view.clone(), render.content.clone())
+    };
     let mut ctx = StepContext {
         device: &target.device,
         queue: &target.queue,
         renderer: &mut target.renderer,
-        blitter: &target.blitter,
-        blend_blitter: &target.blend_blitter,
         compositor: &mut target.compositor,
         timer: target.timer.as_mut(),
         render_view: &render_view,
+        render_content: &render_content,
         output_view: &output_view,
         width,
         height,
@@ -3083,6 +3119,7 @@ fn render_offscreen(
             view_formats: &[],
         });
         let render_view = render_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let render_content = target.compositor.bind_content(&target.device, &render_view);
         let buffer = target.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Mapper Vello offscreen readback"),
             size: buffer_size,
@@ -3094,6 +3131,7 @@ fn render_offscreen(
             view,
             _render_texture: render_texture,
             render_view,
+            render_content,
             buffer,
             width,
             height,
@@ -3101,22 +3139,25 @@ fn render_offscreen(
             padded_bytes_per_row,
         });
     }
-    let (render_view, output_view) = {
+    let (render_view, render_content, output_view) = {
         let resources = target
             .resources
             .as_ref()
             .expect("offscreen resources exist");
-        (resources.render_view.clone(), resources.view.clone())
+        (
+            resources.render_view.clone(),
+            resources.render_content.clone(),
+            resources.view.clone(),
+        )
     };
     let mut ctx = StepContext {
         device: &target.device,
         queue: &target.queue,
         renderer: &mut target.renderer,
-        blitter: &target.blitter,
-        blend_blitter: &target.blend_blitter,
         compositor: &mut target.compositor,
         timer: target.timer.as_mut(),
         render_view: &render_view,
+        render_content: &render_content,
         output_view: &output_view,
         width,
         height,
@@ -4063,9 +4104,9 @@ mod tests {
             group_batches: 5,
             ..FrameShape::default()
         };
-        // Start marker, background clear, 3 batch composites, and per group
-        // a clear and a composite plus 5 accumulations: 13 passes.
-        assert_eq!(shape.timestamp_count(), 1 + 2 * 13);
+        // Start marker, a background clear, 3 batch composites, 5 group
+        // accumulations and 2 group composites: 11 passes.
+        assert_eq!(shape.timestamp_count(), 1 + 2 * 11);
     }
 
     #[test]
