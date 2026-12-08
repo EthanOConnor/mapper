@@ -416,13 +416,15 @@ private slots:
 		map.getPart(0)->addObject(point);
 		auto const expected = map.getGeoreferencing().toProjectedCoords(MapCoordF(position));
 
-		auto const* format = FileFormats.findFormat("OGR-export-GPKG");
-		QVERIFY(format);
-		auto exporter = format->makeExporter(path, &map, nullptr);
-		QVERIFY(bool(exporter));
-		QVERIFY(exporter->doExport());
-		for (auto const& warning : exporter->warnings())
-			QVERIFY2(!warning.contains(QStringLiteral("georeferencing")), qPrintable(warning));
+		{
+			auto const* format = FileFormats.findFormat("OGR-export-GPKG");
+			QVERIFY(format);
+			auto exporter = format->makeExporter(path, &map, nullptr);
+			QVERIFY(bool(exporter));
+			QVERIFY(exporter->doExport());
+			for (auto const& warning : exporter->warnings())
+				QVERIFY2(!warning.contains(QStringLiteral("georeferencing")), qPrintable(warning));
+		}  // closes the dataset
 
 		auto* dataset = GDALOpenEx(path.toUtf8().constData(), GDAL_OF_VECTOR, nullptr, nullptr, nullptr);
 		QVERIFY(dataset);

@@ -2483,13 +2483,17 @@ QByteArray OgrFileExport::symbolFieldValue(const Symbol* symbol)
 	// OGR takes UTF-8 strings. The name field is 32 wide; drivers such as
 	// Shapefile count bytes, so drop whole characters until it fits.
 	auto name = symbol->getPlainTextName();
+	auto const drop_split_pair = [&name]() {
+		if (!name.isEmpty() && name.back().isHighSurrogate())
+			name.chop(1);
+	};
 	name.truncate(32);
+	drop_split_pair();
 	auto value = name.toUtf8();
 	while (value.size() > 32)
 	{
 		name.chop(1);
-		if (!name.isEmpty() && name.back().isLowSurrogate())
-			name.chop(1);
+		drop_split_pair();
 		value = name.toUtf8();
 	}
 	return value;
