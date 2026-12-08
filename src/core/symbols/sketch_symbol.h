@@ -29,6 +29,14 @@ public:
 	const QColor& strokeColor() const noexcept;
 	void setStrokeColor(const QColor& color);
 
+	/**
+	 * The fill of closed sketch paths (lasso areas). An invalid color means
+	 * outline only. Builds without fill support render the outline.
+	 */
+	const QColor& fillColor() const noexcept;
+	void setFillColor(const QColor& color);
+	bool isFilled() const noexcept;
+
 	void createRenderables(
 	        const Object* object,
 	        const VirtualCoordVector& coords,
@@ -53,6 +61,7 @@ protected:
 
 private:
 	QColor stroke_color = QColor(Qt::red);
+	QColor fill_color;
 };
 
 }  // namespace OpenOrienteering

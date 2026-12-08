@@ -21,6 +21,10 @@ private slots:
 	void encodesAsConnectedEditingEntities();
 	void simplifiesDenseInputWithoutRasterStorage();
 	void erasesContinuousCrossingsBetweenSparseEvents();
+	void lassoFillRoundTripsAndStaysDistinct();
+	void eraserCutsStrokes();
+	void eraserCutsClosedLoopsAndAreas();
+	void rendersLassoFillUnderOutline();
 	void rendersOnlyWithHelperLayersEnabled();
 };
 

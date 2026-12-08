@@ -6,6 +6,7 @@
 
 #include "sketch_layer_t.h"
 
+#include <algorithm>
 #include <cmath>
 #include <variant>
 
@@ -37,6 +38,27 @@ PathObject* addStroke(
 	map.addObject(stroke, map.findPartIndex(layer));
 	map.setObjectsDirty();
 	return stroke;
+}
+
+/// Sorted x coordinates of the ends of erase results lying on y = 0.
+std::vector<qreal> pieceEnds(const std::vector<MapCoordVector>& pieces)
+{
+	std::vector<qreal> ends;
+	for (const auto& piece : pieces)
+	{
+		ends.push_back(piece.front().x());
+		ends.push_back(piece.back().x());
+	}
+	std::sort(ends.begin(), ends.end());
+	return ends;
+}
+
+qreal pathLength(const MapCoordVector& coords)
+{
+	qreal length = 0;
+	for (std::size_t i = 1; i < coords.size(); ++i)
+		length += coords[i].distanceTo(coords[i - 1]);
+	return length;
 }
 
 }  // namespace
@@ -185,6 +207,7 @@ void SketchLayerTest::roundTripsAsNativeVectorData()
 	QVERIFY(restored_symbol);
 	QCOMPARE(restored_symbol->persistentId(), symbol_id);
 	QCOMPARE(restored_symbol->strokeColor().rgba64(), color.rgba64());
+	QVERIFY(!restored_symbol->isFilled());
 	QCOMPARE(
 	    restored_symbol->getLineWidth(),
 	    qRound(1000 * SketchLayer::widthMillimeters(
@@ -284,6 +307,230 @@ void SketchLayerTest::erasesContinuousCrossingsBetweenSparseEvents()
 	QVERIFY(!SketchLayer::intersectsStroke(
 	    {MapCoordF(-10, 1.001), MapCoordF(10, 1.001)},
 	    *stroke, 1));
+}
+
+void SketchLayerTest::lassoFillRoundTripsAndStaysDistinct()
+{
+	Map map;
+	auto* layer = SketchLayer::ensure(map);
+	const QColor color(30, 160, 60, 220);
+	const auto fill = SketchLayer::lassoFill(color);
+	QCOMPARE(fill.rgb(), color.rgb());
+	QVERIFY(fill.alpha() > 0 && fill.alpha() < 128);
+
+	auto* outline = SketchLayer::ensureSymbol(
+	    map, color, SketchLayer::Width::Medium);
+	auto* area = SketchLayer::ensureSymbol(
+	    map, color, SketchLayer::Width::Medium, fill);
+	QVERIFY(outline != area);
+	QVERIFY(!outline->isFilled());
+	QVERIFY(area->isFilled());
+	QVERIFY(area->getName() != outline->getName());
+	QVERIFY(!area->equals(outline));
+	QCOMPARE(SketchLayer::findSymbol(map, color, SketchLayer::Width::Medium),
+	         outline);
+	QCOMPARE(SketchLayer::findSymbol(
+	             map, color, SketchLayer::Width::Medium, fill),
+	         area);
+	QCOMPARE(map.getNumSymbols(), 2);
+
+	auto* lasso = addStroke(
+	    map, layer, area,
+	    {MapCoord(0.0, 0.0), MapCoord(10.0, 0.0), MapCoord(5.0, 8.0)});
+	lasso->closeAllParts();
+	const auto lasso_id = lasso->persistentId();
+
+	const auto fragment = MapHubEditTransaction::symbolFragment(*area, map);
+	QVERIFY(fragment.contains(
+	    QStringLiteral("fill=\"%1\"").arg(fill.name(QColor::HexArgb))));
+	QVERIFY(!MapHubEditTransaction::symbolFragment(*outline, map)
+	             .contains(QStringLiteral("fill=")));
+
+	QBuffer output;
+	QVERIFY(map.exportToIODevice(output));
+	QBuffer input;
+	input.setData(output.data());
+	QVERIFY(input.open(QIODevice::ReadOnly));
+	Map restored;
+	QVERIFY(restored.importFromIODevice(input));
+	auto* restored_layer = SketchLayer::find(restored);
+	QVERIFY(restored_layer);
+	QCOMPARE(restored_layer->getNumObjects(), 1);
+	const auto* restored_lasso = restored_layer->getObject(0)->asPath();
+	QCOMPARE(restored_lasso->persistentId(), lasso_id);
+	QVERIFY(restored_lasso->parts().front().isClosed());
+	const auto* restored_area =
+	    dynamic_cast<const SketchSymbol*>(restored_lasso->getSymbol());
+	QVERIFY(restored_area);
+	QVERIFY(restored_area->isFilled());
+	QCOMPARE(restored_area->fillColor().rgba64(), fill.rgba64());
+
+	// The read-only field sidecar keeps the fill too.
+	QTemporaryDir root;
+	QVERIFY(root.isValid());
+	qputenv("MAPPER_FIELD_SKETCH_ROOT", root.path().toUtf8());
+	const auto reset_root =
+	    qScopeGuard([] { qunsetenv("MAPPER_FIELD_SKETCH_ROOT"); });
+	Map source;
+	auto* owned = SketchLayer::create(
+	    source, QStringLiteral("Field Sketches"),
+	    QStringLiteral("10000000-0000-4000-8000-000000000003"),
+	    QStringLiteral("Ethan"), QDate(2026, 12, 7));
+	auto* owned_area = SketchLayer::ensureSymbol(
+	    source, color, SketchLayer::Width::Fine, fill);
+	addStroke(source, owned, owned_area,
+	          {MapCoord(0.0, 0.0), MapCoord(10.0, 0.0), MapCoord(5.0, 8.0)})
+	    ->closeAllParts();
+	QString error;
+	const auto key = QStringLiteral("local:lasso-fill-test");
+	QVERIFY2(SketchLayerSidecar::save(source, key, &error), qPrintable(error));
+	Map loaded;
+	QVERIFY2(SketchLayerSidecar::load(loaded, key, &error), qPrintable(error));
+	auto* loaded_layer = SketchLayer::findById(loaded, owned->persistentId());
+	QVERIFY(loaded_layer);
+	QCOMPARE(loaded_layer->getNumObjects(), 1);
+	const auto* loaded_path = loaded_layer->getObject(0)->asPath();
+	QVERIFY(loaded_path->parts().front().isClosed());
+	const auto* loaded_area =
+	    dynamic_cast<const SketchSymbol*>(loaded_path->getSymbol());
+	QVERIFY(loaded_area && loaded_area->isFilled());
+	QCOMPARE(loaded_area->fillColor().rgba64(), fill.rgba64());
+}
+
+void SketchLayerTest::eraserCutsStrokes()
+{
+	Map map;
+	auto* layer = SketchLayer::ensure(map);
+	auto* symbol = SketchLayer::ensureSymbol(
+	    map, QColor(Qt::black), SketchLayer::Width::Medium);
+	const auto half_width =
+	    0.5 * SketchLayer::widthMillimeters(SketchLayer::Width::Medium);
+	auto* stroke = addStroke(
+	    map, layer, symbol, {MapCoord(-50.0, 0.0), MapCoord(50.0, 0.0)});
+	const qreal radius = 2;
+	const auto gap_end = radius + half_width;
+
+	// A pass across the middle leaves two pieces, the caps at the edge of
+	// the eraser.
+	auto across = SketchLayer::erase(
+	    *stroke, {MapCoordF(0, -10), MapCoordF(0, 10)}, radius);
+	QVERIFY(across.has_value());
+	QCOMPARE(across->size(), std::size_t(2));
+	auto ends = pieceEnds(*across);
+	QCOMPARE(ends.front(), qreal(-50));
+	QCOMPARE(ends.back(), qreal(50));
+	QVERIFY(std::abs(ends[1] + gap_end) < 0.02);
+	QVERIFY(std::abs(ends[2] - gap_end) < 0.02);
+
+	// A tap cuts the same gap.
+	auto tap = SketchLayer::erase(*stroke, {MapCoordF(0, 0)}, radius);
+	QVERIFY(tap.has_value());
+	QCOMPARE(tap->size(), std::size_t(2));
+	ends = pieceEnds(*tap);
+	QVERIFY(std::abs(ends[1] + gap_end) < 0.02);
+	QVERIFY(std::abs(ends[2] - gap_end) < 0.02);
+
+	// Trimming an end leaves one piece and no dot beyond the eraser.
+	auto trim = SketchLayer::erase(
+	    *stroke, {MapCoordF(49, -10), MapCoordF(49, 10)}, radius);
+	QVERIFY(trim.has_value());
+	QCOMPARE(trim->size(), std::size_t(1));
+	ends = pieceEnds(*trim);
+	QCOMPARE(ends.front(), qreal(-50));
+	QVERIFY(std::abs(ends.back() - (49 - gap_end)) < 0.02);
+
+	// Scrubbing along the whole stroke removes it.
+	auto scrub = SketchLayer::erase(
+	    *stroke, {MapCoordF(-60, 0.5), MapCoordF(60, -0.5)}, radius);
+	QVERIFY(scrub.has_value());
+	QVERIFY(scrub->empty());
+
+	// A pass that misses changes nothing.
+	QVERIFY(!SketchLayer::erase(
+	             *stroke, {MapCoordF(-10, 5), MapCoordF(10, 5)}, radius)
+	             .has_value());
+}
+
+void SketchLayerTest::eraserCutsClosedLoopsAndAreas()
+{
+	Map map;
+	auto* layer = SketchLayer::ensure(map);
+	const QColor color(Qt::blue);
+	auto* outline = SketchLayer::ensureSymbol(
+	    map, color, SketchLayer::Width::Fine);
+	const auto half_width =
+	    0.5 * SketchLayer::widthMillimeters(SketchLayer::Width::Fine);
+	const MapCoordVector square{
+	    MapCoord(-10.0, -10.0), MapCoord(10.0, -10.0),
+	    MapCoord(10.0, 10.0), MapCoord(-10.0, 10.0)};
+	auto* loop = addStroke(map, layer, outline, square);
+	loop->closeAllParts();
+
+	// A cut away from the start point leaves one open piece, not two.
+	auto opened = SketchLayer::erase(
+	    *loop, {MapCoordF(5, 0), MapCoordF(15, 0)}, 1);
+	QVERIFY(opened.has_value());
+	QCOMPARE(opened->size(), std::size_t(1));
+	QVERIFY(std::abs(pathLength(opened->front())
+	                 - (80 - 2 * (1 + half_width))) < 0.05);
+
+	// An area loses what the eraser covers: a tap inside makes a hole ...
+	auto* area_symbol = SketchLayer::ensureSymbol(
+	    map, color, SketchLayer::Width::Fine, SketchLayer::lassoFill(color));
+	auto* area = addStroke(map, layer, area_symbol, square);
+	area->closeAllParts();
+	auto holed = SketchLayer::erase(*area, {MapCoordF(0, 0)}, 3);
+	QVERIFY(holed.has_value());
+	QCOMPARE(holed->size(), std::size_t(1));
+	PathObject holed_area(area_symbol, holed->front(), &map);
+	QCOMPARE(holed_area.parts().size(), std::size_t(2));
+	for (const auto& part : holed_area.parts())
+		QVERIFY(part.isClosed());
+
+	// ... and a band across splits it into two areas of one object.
+	auto split = SketchLayer::erase(
+	    *area, {MapCoordF(-15, 0), MapCoordF(15, 0)}, 2);
+	QVERIFY(split.has_value());
+	QCOMPARE(split->size(), std::size_t(1));
+	PathObject split_area(area_symbol, split->front(), &map);
+	QCOMPARE(split_area.parts().size(), std::size_t(2));
+
+	// Passing near but outside the area leaves it alone.
+	QVERIFY(!SketchLayer::erase(
+	             *area, {MapCoordF(-15, 13), MapCoordF(15, 13)}, 2)
+	             .has_value());
+
+	// Covering it entirely removes it.
+	auto gone = SketchLayer::erase(
+	    *area, {MapCoordF(-20, 0), MapCoordF(20, 0)}, 15);
+	QVERIFY(gone.has_value());
+	QVERIFY(gone->empty());
+}
+
+void SketchLayerTest::rendersLassoFillUnderOutline()
+{
+	Map map;
+	auto* layer = SketchLayer::ensure(map);
+	const QColor color(240, 38, 50, 220);
+	auto* symbol = SketchLayer::ensureSymbol(
+	    map, color, SketchLayer::Width::Medium, SketchLayer::lassoFill(color));
+	addStroke(
+	    map, layer, symbol,
+	    {MapCoord(-10.0, 0.0), MapCoord(0.0, 5.0), MapCoord(10.0, 0.0)})
+	    ->closeAllParts();
+
+	const auto snapshot = map.publishRenderSnapshot();
+	const auto bounds = render::fromQRectF(
+	    map.calculateExtent(true).adjusted(-2, -2, 2, 2));
+	const auto visible = snapshot->buildIR(
+	    {bounds, 20, RenderConfig::Tool, 1});
+	QCOMPARE(visible->commands.size(), std::size_t(2));
+	const auto* fill =
+	    std::get_if<render::FillPath>(&visible->commands.front());
+	QVERIFY(fill);
+	QCOMPARE(render::toQColor(fill->color).rgba64(),
+	         SketchLayer::lassoFill(color).rgba64());
+	QVERIFY(std::get_if<render::StrokePath>(&visible->commands.back()));
 }
 
 void SketchLayerTest::rendersOnlyWithHelperLayersEnabled()

@@ -14,6 +14,10 @@
 #include <QLineF>
 #include <QLocale>
 
+#include <clipper2/clipper.core.h>
+#include <clipper2/clipper.engine.h>
+#include <clipper2/clipper.offset.h>
+
 #include "core/map.h"
 #include "core/map_part.h"
 #include "core/objects/object.h"
@@ -25,6 +29,92 @@ namespace OpenOrienteering {
 namespace {
 
 constexpr auto layer_name = "Sketch";
+
+Clipper2Lib::Point64 toNative(const MapCoordF& coord)
+{
+	const MapCoord native(coord);
+	return {native.nativeX(), native.nativeY()};
+}
+
+MapCoord fromNative(const Clipper2Lib::Point64& point,
+                    MapCoord::Flags flags = {})
+{
+	return MapCoord::fromNative(qint32(point.x), qint32(point.y), flags);
+}
+
+qreal nativeLength(const Clipper2Lib::Path64& path)
+{
+	qreal length = 0;
+	for (std::size_t i = 1; i < path.size(); ++i)
+		length += std::hypot(qreal(path[i].x - path[i - 1].x),
+		                     qreal(path[i].y - path[i - 1].y));
+	return length;
+}
+
+/// The area within delta (native units) of a continuous eraser path.
+Clipper2Lib::Paths64 eraserRegion(
+        const std::vector<MapCoordF>& eraser, double delta)
+{
+	Clipper2Lib::Path64 path;
+	path.reserve(eraser.size());
+	for (const auto& coord : eraser)
+	{
+		const auto point = toNative(coord);
+		if (path.empty() || path.back() != point)
+			path.push_back(point);
+	}
+	Clipper2Lib::Paths64 region;
+	if (path.size() == 1)
+	{
+		// A tap: a disc, independent of how Clipper offsets a single point.
+		constexpr int steps = 48;
+		Clipper2Lib::Path64 disc;
+		disc.reserve(steps);
+		for (int i = 0; i < steps; ++i)
+		{
+			const auto angle = 2 * 3.14159265358979323846 * i / steps;
+			disc.emplace_back(
+			    path.front().x + std::llround(delta * std::cos(angle)),
+			    path.front().y + std::llround(delta * std::sin(angle)));
+		}
+		region.push_back(std::move(disc));
+		return region;
+	}
+	Clipper2Lib::ClipperOffset offset;
+	offset.ArcTolerance(std::max(2.0, 0.005 * delta));
+	offset.AddPath(path, Clipper2Lib::JoinType::Round,
+	               Clipper2Lib::EndType::Round);
+	offset.Execute(delta, region);
+	return region;
+}
+
+bool boundsOverlap(const Clipper2Lib::Paths64& a,
+                   const Clipper2Lib::Paths64& b)
+{
+	const auto ra = Clipper2Lib::GetBounds(a);
+	const auto rb = Clipper2Lib::GetBounds(b);
+	return ra.left <= rb.right && rb.left <= ra.right
+	    && ra.top <= rb.bottom && rb.top <= ra.bottom;
+}
+
+/// Joins the two pieces of a closed loop that meet at its start point.
+void rejoinAtSeam(Clipper2Lib::Paths64& pieces,
+                  const Clipper2Lib::Point64& seam)
+{
+	auto ends_at = pieces.end();
+	auto starts_at = pieces.end();
+	for (auto piece = pieces.begin(); piece != pieces.end(); ++piece)
+	{
+		if (piece->back() == seam && ends_at == pieces.end())
+			ends_at = piece;
+		else if (piece->front() == seam && starts_at == pieces.end())
+			starts_at = piece;
+	}
+	if (ends_at == pieces.end() || starts_at == pieces.end())
+		return;
+	ends_at->insert(ends_at->end(), starts_at->begin() + 1, starts_at->end());
+	pieces.erase(starts_at);
+}
 
 qreal distanceSquaredToSegment(
         const MapCoordF& point, const MapCoordF& start, const MapCoordF& end)
@@ -232,35 +322,49 @@ int SketchLayer::partIndex(const Map& map) noexcept
 }
 
 SketchSymbol* SketchLayer::findSymbol(
-        Map& map, const QColor& color, Width width) noexcept
+        Map& map, const QColor& color, Width width,
+        const QColor& fill) noexcept
 {
 	const auto width_native =
 	    qRound(1000 * widthMillimeters(width));
+	const auto filled = fill.isValid() && fill.alpha() > 0;
 	for (int i = 0; i < map.getNumSymbols(); ++i)
 	{
 		auto* symbol = dynamic_cast<SketchSymbol*>(map.getSymbol(i));
 		if (symbol && symbol->strokeColor().rgba64() == color.rgba64()
-		    && symbol->getLineWidth() == width_native)
+		    && symbol->getLineWidth() == width_native
+		    && symbol->isFilled() == filled
+		    && (!filled
+		        || symbol->fillColor().rgba64() == fill.rgba64()))
 			return symbol;
 	}
 	return nullptr;
 }
 
 SketchSymbol* SketchLayer::ensureSymbol(
-        Map& map, const QColor& color, Width width)
+        Map& map, const QColor& color, Width width, const QColor& fill)
 {
-	if (auto* existing = findSymbol(map, color, width))
+	if (auto* existing = findSymbol(map, color, width, fill))
 		return existing;
 	auto* symbol = new SketchSymbol;
 	symbol->setStrokeColor(color.isValid() ? color : QColor(Qt::black));
+	symbol->setFillColor(fill);
 	symbol->setLineWidth(widthMillimeters(width));
 	symbol->setName(
-	    QStringLiteral("Sketch %1 — %2")
+	    QStringLiteral(symbol->isFilled() ? "Sketch area %1 — %2"
+	                                      : "Sketch %1 — %2")
 	        .arg(symbol->strokeColor().name(QColor::HexRgb).toUpper(),
 	             widthName(width)));
 	symbol->setDescription(QStringLiteral("mapper-sketch-v1"));
 	map.addSymbol(symbol, map.getNumSymbols());
 	return symbol;
+}
+
+QColor SketchLayer::lassoFill(const QColor& color)
+{
+	auto fill = color.isValid() ? color : QColor(Qt::black);
+	fill.setAlpha(77);  // 30 %: templates and other strokes stay legible
+	return fill;
 }
 
 std::vector<MapCoordF> SketchLayer::simplify(
@@ -326,6 +430,111 @@ bool SketchLayer::intersectsStroke(
 		}
 	}
 	return false;
+}
+
+std::optional<std::vector<MapCoordVector>> SketchLayer::erase(
+        const PathObject& object,
+        const std::vector<MapCoordF>& eraser, qreal radius)
+{
+	using namespace Clipper2Lib;
+	const auto* symbol = dynamic_cast<const SketchSymbol*>(object.getSymbol());
+	if (!symbol || eraser.empty() || radius <= 0)
+		return std::nullopt;
+	object.update();
+	const auto& parts = object.parts();
+	if (parts.empty())
+		return std::nullopt;
+	const auto width_native = qreal(symbol->getLineWidth());
+	const auto filled = symbol->isFilled()
+	    && std::all_of(parts.begin(), parts.end(),
+	                   [](const PathPart& part) { return part.isClosed(); });
+
+	if (filled)
+	{
+		// Areas lose what the eraser covers; their outline follows the cut.
+		Paths64 subject;
+		for (const auto& part : parts)
+		{
+			Path64 polygon;
+			for (const auto& coord : part.path_coords)
+				polygon.push_back(toNative(coord.pos));
+			if (polygon.size() > 1 && polygon.front() == polygon.back())
+				polygon.pop_back();
+			if (polygon.size() >= 3)
+				subject.push_back(std::move(polygon));
+		}
+		const auto region = eraserRegion(eraser, 1000 * radius);
+		if (subject.empty() || region.empty() || !boundsOverlap(subject, region))
+			return std::nullopt;
+		Clipper64 clipper;
+		clipper.AddSubject(subject);
+		clipper.AddClip(region);
+		Paths64 remaining;
+		clipper.Execute(ClipType::Difference, FillRule::NonZero, remaining);
+		Clipper64 merge;
+		merge.AddSubject(subject);
+		Paths64 merged;
+		merge.Execute(ClipType::Union, FillRule::NonZero, merged);
+		const auto before = std::abs(Area(merged));
+		const auto after = std::abs(Area(remaining));
+		if (before - after <= 1e-6 * std::max(before, 1.0))
+			return std::nullopt;
+		std::vector<MapCoordVector> result;
+		MapCoordVector coords;
+		const auto minimum_area = 0.25 * width_native * width_native;
+		for (const auto& polygon : remaining)
+		{
+			if (polygon.size() < 3 || std::abs(Area(polygon)) < minimum_area)
+				continue;
+			for (const auto& point : polygon)
+				coords.push_back(fromNative(point));
+			coords.push_back(fromNative(
+			    polygon.front(),
+			    MapCoord::Flags(MapCoord::ClosePoint) | MapCoord::HolePoint));
+		}
+		if (!coords.empty())
+			result.push_back(std::move(coords));
+		return result;
+	}
+
+	// The centerline is cut back by half the stroke width more than the
+	// eraser radius, so that the round caps end at the eraser's edge.
+	const auto tolerance = radius + 0.0005 * width_native;
+	if (!intersectsStroke(eraser, object, tolerance))
+		return std::nullopt;
+	const auto region = eraserRegion(eraser, 1000 * tolerance);
+	std::vector<MapCoordVector> result;
+	for (const auto& part : parts)
+	{
+		Path64 line;
+		for (const auto& coord : part.path_coords)
+		{
+			const auto point = toNative(coord.pos);
+			if (line.empty() || line.back() != point)
+				line.push_back(point);
+		}
+		if (line.size() == 1)
+			line.push_back(line.front());
+		Clipper64 clipper;
+		clipper.AddOpenSubject({line});
+		clipper.AddClip(region);
+		Paths64 closed, pieces;
+		clipper.Execute(ClipType::Difference, FillRule::NonZero, closed, pieces);
+		if (part.isClosed())
+			rejoinAtSeam(pieces, line.front());
+		for (const auto& piece : pieces)
+		{
+			// Leftovers shorter than the stroke is wide would only be dots.
+			if (piece.size() < 2 || nativeLength(piece) < width_native)
+				continue;
+			MapCoordVector coords;
+			coords.reserve(piece.size());
+			for (const auto& point : piece)
+				coords.push_back(fromNative(point));
+			result.push_back(std::move(coords));
+		}
+	}
+	return result;
 }
 
 }  // namespace OpenOrienteering

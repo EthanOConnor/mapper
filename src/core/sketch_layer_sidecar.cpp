@@ -204,8 +204,11 @@ bool SketchLayerSidecar::load(
 			            .toArray(),
 			        coordinates))
 				continue;
+			// Optional: files from builds without lasso areas have no fill.
+			const QColor fill(
+			    stroke_json.value(QStringLiteral("fill")).toString());
 			auto* symbol =
-			    SketchLayer::ensureSymbol(map, color, width);
+			    SketchLayer::ensureSymbol(map, color, width, fill);
 			map.addObject(
 			    new PathObject(symbol, std::move(coordinates), &map),
 			    map.findPartIndex(layer));
@@ -233,12 +236,16 @@ bool SketchLayerSidecar::save(
 			                   : nullptr;
 			if (!path || !symbol)
 				continue;
-			strokes.append(QJsonObject{
+			QJsonObject stroke{
 			    {QStringLiteral("color"),
 			     symbol->strokeColor().name(QColor::HexArgb)},
 			    {QStringLiteral("width"), symbol->getLineWidth()},
 			    {QStringLiteral("coordinates"), coordinateJson(*path)},
-			});
+			};
+			if (symbol->isFilled())
+				stroke.insert(QStringLiteral("fill"),
+				              symbol->fillColor().name(QColor::HexArgb));
+			strokes.append(stroke);
 		}
 		layers.append(QJsonObject{
 		    {QStringLiteral("id"), layer->persistentId()},
