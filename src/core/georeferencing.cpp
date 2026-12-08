@@ -449,6 +449,15 @@ bool ProjTransform::isValid() const noexcept
 	return pj != nullptr;
 }
 
+bool ProjTransform::isDynamicCrs() const
+{
+#if PROJ_VERSION_MAJOR > 9 || (PROJ_VERSION_MAJOR == 9 && PROJ_VERSION_MINOR >= 9)
+	return pj && proj_crs_is_dynamic(context.get(), pj) != 0;
+#else
+	return false;
+#endif
+}
+
 bool ProjTransform::isGeographic() const
 {
 	auto type = pj ? proj_get_type(pj) : PJ_TYPE_UNKNOWN;
@@ -1331,6 +1340,31 @@ void Georeferencing::setGeographicFrame(const QString& frame_id, double epoch)
 			updateGridCompensation();
 	}
 	emit projectionChanged();
+}
+
+bool Georeferencing::isCoordinateEpochUnknown() const
+{
+	// Never in the legacy WGS84 ensemble mode.
+	if (geographic_frame.isEmpty() || coordinate_epoch > 0 || getState() != Geospatial)
+		return false;
+
+#if PROJ_VERSION_MAJOR > 9 || (PROJ_VERSION_MAJOR == 9 && PROJ_VERSION_MINOR >= 9)
+	return ProjTransform::crs(geographicCrsSpecForFrame(geographic_frame)).isDynamicCrs()
+	       || ProjTransform::crs(projected_crs_spec).isDynamicCrs();
+#else
+	// The only supported geographic frame, ITRF2014, is dynamic.
+	return true;
+#endif
+}
+
+QString Georeferencing::coordinateEpochNote() const
+{
+	if (!isCoordinateEpochUnknown())
+		return {};
+	return tr("Note: The coordinate epoch of %1 is unknown. Positions are transformed at the reference epoch "
+	          "of the transformation, which may differ by decimeters from the actual epoch. "
+	          "Set the epoch to remove this note.")
+	       .arg(geographic_frame);
 }
 
 namespace {

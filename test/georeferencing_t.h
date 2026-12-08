@@ -100,6 +100,12 @@ private slots:
 	void testGeographicOperationInfo();
 
 	/**
+	 * Tests that a geographic frame without coordinate epoch keeps its
+	 * transformation and state, with an informative note only.
+	 */
+	void testFrameWithoutEpoch();
+
+	/**
 	 * Tests the grid compensation (proj_factors) against finite differences.
 	 */
 	void testGridCompensationFactors();

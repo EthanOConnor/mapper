@@ -98,7 +98,14 @@ struct ProjTransform
 	
 	bool isValid() const noexcept;
 	bool isGeographic() const;
-	
+
+	/**
+	 * Returns true if this CRS object has a dynamic reference frame
+	 * (proj_crs_is_dynamic, PROJ >= 9.9; the WGS84 ensemble is not regarded
+	 * as dynamic). Always false with older PROJ.
+	 */
+	bool isDynamicCrs() const;
+
 	QPointF forward(const LatLon& lat_lon, bool* ok) const;
 	LatLon inverse(const QPointF& projected, bool* ok) const;
 	
@@ -529,7 +536,28 @@ public:
 	 * Returns the coordinate epoch as a decimal year, or 0 when unset.
 	 */
 	double getCoordinateEpoch() const { return coordinate_epoch; }
-	
+
+	/**
+	 * Returns true when geographic coordinates refer to a dynamic geographic
+	 * frame, but no coordinate epoch is set.
+	 *
+	 * Such georeferencings (e.g. from files which store a frame without an
+	 * epoch) remain usable: PROJ evaluates time-dependent operations at their
+	 * reference epoch, exactly as before. This is informative only.
+	 *
+	 * With PROJ >= 9.9, proj_crs_is_dynamic decides whether the frame's CRS
+	 * or the projected CRS is dynamic. With older PROJ, any frame counts as
+	 * dynamic (ITRF2014, the only supported frame, is). Always false in the
+	 * legacy WGS84 mode (no frame) and for non-geospatial georeferencings.
+	 */
+	bool isCoordinateEpochUnknown() const;
+
+	/**
+	 * Returns a user-visible note when isCoordinateEpochUnknown() is true,
+	 * or an empty string otherwise.
+	 */
+	QString coordinateEpochNote() const;
+
 	/**
 	 * Creates the transformation between geographic and projected coordinates
 	 * which a georeferencing with the given projected CRS specification,

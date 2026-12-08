@@ -444,6 +444,10 @@ void GeoreferencingDialog::projectionChanged()
 				            .arg(georef->getGeographicFrame(), operation.name.toHtmlEscaped())
 				          + QLatin1String("</b>");
 			}
+			// Inform only: a frame without epoch keeps working as before.
+			auto const epoch_note = georef->coordinateEpochNote();
+			if (!epoch_note.isEmpty())
+				status += QLatin1String("<br/>") + epoch_note.toHtmlEscaped();
 		}
 		status_field->setText(status);
 	}

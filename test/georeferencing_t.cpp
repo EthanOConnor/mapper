@@ -667,6 +667,97 @@ void GeoreferencingTest::testGeographicOperationInfo()
 
 
 
+void GeoreferencingTest::testFrameWithoutEpoch()
+{
+	auto const test_point = LatLon { 47.5886, -122.232 };  // Mercer Island, WA
+
+	Georeferencing georef;
+	georef.setScaleDenominator(10000);
+	QVERIFY(georef.setProjectedCRS(QStringLiteral("EPSG"), QStringLiteral("+init=epsg:6596"), { QStringLiteral("6596") }));
+	georef.setGeographicFrame(Georeferencing::itrf2014_frame_id, 0);
+	georef.setGeographicRefPoint(test_point);
+
+	// Usable, not broken.
+	QCOMPARE(georef.getState(), Georeferencing::Geospatial);
+
+	// The transformation is exactly the one which a frame without epoch has
+	// always used: ITRF2014 to EPSG:6596, evaluated at PROJ's reference epoch.
+	auto const reference = ProjTransform(QStringLiteral("EPSG:6596"), QStringLiteral("EPSG:9000"), 0);
+	QVERIFY(reference.isValid());
+	auto const verify_unchanged = [&reference, &test_point](const Georeferencing& actual) {
+		bool ok_expected = false;
+		bool ok_actual = false;
+		auto const expected = reference.forward(test_point, &ok_expected);
+		auto const projected = actual.toProjectedCoords(test_point, &ok_actual);
+		QVERIFY(ok_expected);
+		QVERIFY(ok_actual);
+		// Bit for bit, not fuzzy.
+		QVERIFY2(projected.x() == expected.x(), QByteArray::number(projected.x() - expected.x(), 'g', 3).constData());
+		QVERIFY2(projected.y() == expected.y(), QByteArray::number(projected.y() - expected.y(), 'g', 3).constData());
+
+		auto const probe = QPointF { expected.x() + 123.4, expected.y() - 56.7 };
+		auto const expected_inverse = reference.inverse(probe, &ok_expected);
+		auto const actual_inverse = actual.toGeographicCoords(probe, &ok_actual);
+		QVERIFY(ok_expected);
+		QVERIFY(ok_actual);
+		QVERIFY(actual_inverse.latitude() == expected_inverse.latitude());
+		QVERIFY(actual_inverse.longitude() == expected_inverse.longitude());
+	};
+	verify_unchanged(georef);
+
+	// The note appears, naming the frame.
+	QVERIFY(georef.isCoordinateEpochUnknown());
+	QVERIFY(georef.coordinateEpochNote().contains(Georeferencing::itrf2014_frame_id));
+
+	// The same for a georeferencing loaded from a file which stores the frame
+	// without epoch.
+	QBuffer buffer;
+	QVERIFY(buffer.open(QIODevice::ReadWrite));
+	{
+		QXmlStreamWriter xml { &buffer };
+		xml.writeStartDocument();
+		georef.save(xml);
+		xml.writeEndDocument();
+	}
+	QVERIFY(buffer.data().contains("frame=\"ITRF2014\""));
+	QVERIFY(!buffer.data().contains("epoch="));
+	QVERIFY(buffer.seek(0));
+	Georeferencing loaded_georef;
+	{
+		QXmlStreamReader xml { &buffer };
+		QVERIFY(xml.readNextStartElement());
+		loaded_georef.load(xml, false);
+	}
+	QCOMPARE(loaded_georef.getState(), Georeferencing::Geospatial);
+	QCOMPARE(loaded_georef.getGeographicFrame(), Georeferencing::itrf2014_frame_id);
+	QCOMPARE(loaded_georef.getCoordinateEpoch(), 0.0);
+	verify_unchanged(loaded_georef);
+	QVERIFY(loaded_georef.isCoordinateEpochUnknown());
+	QVERIFY(!loaded_georef.coordinateEpochNote().isEmpty());
+
+	// With an epoch, there is no note.
+	georef.setGeographicFrame(Georeferencing::itrf2014_frame_id, 2026.245);
+	QCOMPARE(georef.getState(), Georeferencing::Geospatial);
+	QVERIFY(!georef.isCoordinateEpochUnknown());
+	QVERIFY(georef.coordinateEpochNote().isEmpty());
+
+	// Never in the legacy WGS84 mode, even for a dynamic projected CRS.
+	georef.setGeographicFrame({}, 0);
+	QVERIFY(!georef.isCoordinateEpochUnknown());
+	QVERIFY(georef.coordinateEpochNote().isEmpty());
+	Georeferencing legacy_dynamic;
+	legacy_dynamic.setProjectedCRS(QStringLiteral("PROJ.4"), QStringLiteral("EPSG:9989"));  // ITRF2020
+	QVERIFY(!legacy_dynamic.isCoordinateEpochUnknown());
+
+#if PROJ_VERSION_MAJOR > 9 || (PROJ_VERSION_MAJOR == 9 && PROJ_VERSION_MINOR >= 9)
+	QVERIFY(ProjTransform::crs(QStringLiteral("EPSG:9000")).isDynamicCrs());
+	QVERIFY(!ProjTransform::crs(QStringLiteral("EPSG:6596")).isDynamicCrs());
+	QVERIFY(!ProjTransform::crs(Georeferencing::geographic_crs_spec).isDynamicCrs());
+#endif
+}
+
+
+
 void GeoreferencingTest::testGridCompensationFactors_data()
 {
 	QTest::addColumn<QString>("spec");
