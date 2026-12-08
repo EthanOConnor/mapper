@@ -380,12 +380,11 @@ public:
 					if (!op.image || op.image->bytes().empty())
 						throw std::logic_error("Vello received invalid immutable image data");
 					auto const image = retainImage(op.image);
-					auto const accepted = ffi::scene_draw_image(
+					// Throws rust::Error with Vello's reason.
+					ffi::scene_draw_image(
 						*builder, *image->image, ffiRect(op.source),
 						ffiTransform(op.image_to_scene), op.opacity
 					);
-					if (!accepted)
-						throw std::logic_error("Vello rejected immutable image data");
 				}
 				else if constexpr (std::is_same_v<T, DrawLinePattern>)
 				{
@@ -744,15 +743,25 @@ std::optional<VelloImage> VelloRenderer::renderOffscreen(
 		auto generation = impl_->encodeGeneration(frame);
 		return impl_->buildFrame(*generation, view);
 	}();
-	auto pixels = ffi::renderer_render_offscreen(*impl_->renderer, std::move(request));
-	auto const expected_size = std::size_t(width) * std::size_t(height) * 4;
-	if (pixels.size() != expected_size)
-		return std::nullopt;
-	return VelloImage {
+	auto image = VelloImage {
 		width,
 		height,
-		{ pixels.begin(), pixels.end() },
+		std::vector<std::uint8_t>(std::size_t(width) * std::size_t(height) * 4),
 	};
+	try
+	{
+		// Vello writes the rows straight into the image; lastError() keeps
+		// the reason for a failure.
+		ffi::renderer_render_offscreen(
+			*impl_->renderer, std::move(request),
+			rust::Slice<std::uint8_t> { image.rgba8.data(), image.rgba8.size() }
+		);
+	}
+	catch (const rust::Error&)
+	{
+		return std::nullopt;
+	}
+	return image;
 }
 
 std::optional<VelloFrameResult> VelloRenderer::takeResult()

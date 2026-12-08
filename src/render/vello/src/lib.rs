@@ -150,14 +150,14 @@ mod ffi {
             height: u32,
             stride: u32,
             alpha_type: u8,
-        ) -> Box<RetainedImage>;
+        ) -> Result<Box<RetainedImage>>;
         fn scene_draw_image(
             scene: &mut SceneBuilder,
             image: &RetainedImage,
             source: Rect,
             image_to_scene: Transform,
             opacity: f64,
-        ) -> bool;
+        ) -> Result<()>;
         fn scene_draw_line_pattern(
             scene: &mut SceneBuilder,
             fill_rule: u8,
@@ -181,7 +181,11 @@ mod ffi {
         fn new_renderer() -> Box<Renderer>;
         fn renderer_set_surface(renderer: &Renderer, state: SurfaceState) -> bool;
         fn renderer_submit(renderer: &Renderer, frame: Box<FrameBuilder>) -> bool;
-        fn renderer_render_offscreen(renderer: &Renderer, frame: Box<FrameBuilder>) -> Vec<u8>;
+        fn renderer_render_offscreen(
+            renderer: &Renderer,
+            frame: Box<FrameBuilder>,
+            out: &mut [u8],
+        ) -> Result<()>;
         fn renderer_try_take_result(renderer: &Renderer) -> FrameResult;
         fn renderer_last_error(renderer: &Renderer) -> String;
         fn inject_frame_failures(count: u32);
@@ -237,7 +241,7 @@ pub struct RetainedScene {
 }
 
 pub struct RetainedImage {
-    image: Option<ImageData>,
+    image: ImageData,
 }
 
 pub struct FrameBuilder {
@@ -253,9 +257,29 @@ struct FramePass {
     transform: Affine,
 }
 
+/// The caller's output buffer for one offscreen render. The caller blocks
+/// until the render thread answers the request, and the render thread only
+/// touches the buffer while handling it, so the borrow outlives every use.
+struct OffscreenOutput {
+    data: *mut u8,
+    len: usize,
+}
+
+// SAFETY: see the type documentation; the buffer is used by one thread at a
+// time.
+unsafe impl Send for OffscreenOutput {}
+
+impl OffscreenOutput {
+    /// SAFETY: only while the request owning this output is being handled.
+    unsafe fn as_mut_slice(&mut self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.data, self.len) }
+    }
+}
+
 struct OffscreenRequest {
     frame: Box<FrameBuilder>,
-    response: Sender<Result<Vec<u8>, String>>,
+    output: OffscreenOutput,
+    response: Sender<Result<(), String>>,
 }
 
 fn finite_transform(value: ffi::Transform) -> Option<Affine> {
@@ -806,26 +830,21 @@ fn new_retained_image(
     height: u32,
     stride: u32,
     alpha_type: u8,
-) -> Box<RetainedImage> {
-    let Some(row_bytes) = width.checked_mul(4) else {
-        return Box::new(RetainedImage { image: None });
-    };
-    let Some(required) = usize::try_from(stride)
+) -> Result<Box<RetainedImage>, String> {
+    let invalid = || format!("Vello rejected a {width}x{height} image with {stride} bytes per row");
+    let row_bytes = width.checked_mul(4).ok_or_else(invalid)?;
+    let required = usize::try_from(stride)
         .ok()
         .and_then(|stride| stride.checked_mul(usize::try_from(height).ok()?))
-    else {
-        return Box::new(RetainedImage { image: None });
-    };
+        .ok_or_else(invalid)?;
     if width == 0 || height == 0 || stride < row_bytes || required > image_bytes.len() {
-        return Box::new(RetainedImage { image: None });
+        return Err(invalid());
     }
 
     let tight_length = usize::try_from(row_bytes)
         .ok()
-        .and_then(|row| row.checked_mul(usize::try_from(height).ok()?));
-    let Some(tight_length) = tight_length else {
-        return Box::new(RetainedImage { image: None });
-    };
+        .and_then(|row| row.checked_mul(usize::try_from(height).ok()?))
+        .ok_or_else(invalid)?;
     let mut pixels = Vec::with_capacity(tight_length);
     let stride = stride as usize;
     let row_bytes = row_bytes as usize;
@@ -834,8 +853,8 @@ fn new_retained_image(
         pixels.extend_from_slice(&image_bytes[start..start + row_bytes]);
     }
 
-    Box::new(RetainedImage {
-        image: Some(ImageData {
+    Ok(Box::new(RetainedImage {
+        image: ImageData {
             data: Blob::from(pixels),
             format: ImageFormat::Rgba8,
             alpha_type: if alpha_type == 1 {
@@ -845,8 +864,8 @@ fn new_retained_image(
             },
             width,
             height,
-        }),
-    })
+        },
+    }))
 }
 
 fn scene_draw_image(
@@ -855,21 +874,16 @@ fn scene_draw_image(
     source: ffi::Rect,
     image_to_scene: ffi::Transform,
     opacity: f64,
-) -> bool {
+) -> Result<(), String> {
     scene.command_count += 1;
     scene.split_before_append();
-    let Some(source) = rect(source) else {
-        return false;
-    };
-    let Some(image_to_scene) = finite_transform(image_to_scene) else {
-        return false;
-    };
-    let Some(image) = retained.image.clone() else {
-        return false;
-    };
+    let source = rect(source).ok_or("Vello rejected an image source rectangle")?;
+    let image_to_scene =
+        finite_transform(image_to_scene).ok_or("Vello rejected a non-finite image transform")?;
     if !opacity.is_finite() {
-        return false;
+        return Err("Vello rejected a non-finite image opacity".to_owned());
     }
+    let image = retained.image.clone();
     let width = image.width;
     let height = image.height;
     let source = Rect::new(
@@ -879,7 +893,7 @@ fn scene_draw_image(
         source.y1.min(f64::from(height)),
     );
     if source.width() <= 0.0 || source.height() <= 0.0 {
-        return false;
+        return Err("Vello rejected an image source rectangle outside the image".to_owned());
     }
     let image_scale = affine_scale(scene.transform() * image_to_scene);
     scene.load.add(LoadTally {
@@ -905,7 +919,7 @@ fn scene_draw_image(
         None,
         &source,
     );
-    true
+    Ok(())
 }
 
 fn scene_draw_line_pattern(
@@ -2811,9 +2825,26 @@ fn render_frame(target: &mut SurfaceTarget, frame: &FrameBuilder) -> Result<(), 
     Ok(())
 }
 
-fn render_offscreen(target: &mut OffscreenTarget, frame: &FrameBuilder) -> Result<Vec<u8>, String> {
+/// Renders `frame` and writes its tightly packed RGBA8 rows into `output`,
+/// which must hold exactly `width * height * 4` bytes.
+fn render_offscreen(
+    target: &mut OffscreenTarget,
+    frame: &FrameBuilder,
+    output: &mut [u8],
+) -> Result<(), String> {
     let width = frame.header.width.max(1);
     let height = frame.header.height.max(1);
+    let output_size = usize::try_from(width)
+        .ok()
+        .and_then(|width| width.checked_mul(usize::try_from(height).ok()?))
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or("offscreen output byte count overflow")?;
+    if output.len() != output_size {
+        return Err(format!(
+            "offscreen output holds {} bytes instead of {output_size}",
+            output.len()
+        ));
+    }
     let steps = compose_steps(frame).map_err(str::to_owned)?;
     let recreate = target
         .resources
@@ -2950,16 +2981,12 @@ fn render_offscreen(target: &mut OffscreenTarget, frame: &FrameBuilder) -> Resul
     let mapped = slice
         .get_mapped_range()
         .map_err(|error| format!("offscreen readback range failed: {error}"))?;
-    let output_size = usize::try_from(resources.unpadded_bytes_per_row)
-        .ok()
-        .and_then(|row| row.checked_mul(height as usize))
-        .ok_or("offscreen output byte count overflow")?;
-    let mut output = Vec::with_capacity(output_size);
-    for row in mapped
+    let row_bytes = resources.unpadded_bytes_per_row as usize;
+    for (source, destination) in mapped
         .chunks_exact(resources.padded_bytes_per_row as usize)
-        .take(height as usize)
+        .zip(output.chunks_exact_mut(row_bytes))
     {
-        output.extend_from_slice(&row[..resources.unpadded_bytes_per_row as usize]);
+        destination.copy_from_slice(&source[..row_bytes]);
     }
     drop(mapped);
     resources.buffer.unmap();
@@ -2967,7 +2994,35 @@ fn render_offscreen(target: &mut OffscreenTarget, frame: &FrameBuilder) -> Resul
     if let Some(timer) = target.timer.as_mut() {
         timer.collect(&target.device);
     }
-    Ok(output)
+    Ok(())
+}
+
+/// Renders one offscreen request on the render thread, recreating the
+/// headless device for the next request after any failure.
+fn handle_offscreen(offscreen_target: &mut Option<OffscreenTarget>, mut request: OffscreenRequest) {
+    let mut result = (|| {
+        if offscreen_target.is_none() {
+            *offscreen_target = Some(create_offscreen_target()?);
+        }
+        let target = offscreen_target.as_mut().expect("offscreen target exists");
+        // SAFETY: the caller blocks until this request is answered below.
+        let output = unsafe { request.output.as_mut_slice() };
+        panic::catch_unwind(AssertUnwindSafe(|| {
+            render_offscreen(target, &request.frame, output)
+        }))
+        .unwrap_or_else(|_| Err("Vello panicked while rendering offscreen".to_owned()))
+    })();
+    if let Some(fault) = offscreen_target
+        .as_ref()
+        .and_then(|target| target.fault.take())
+    {
+        result = Err(fault);
+    }
+    if result.is_err() {
+        // Recreate the headless device on the next request.
+        *offscreen_target = None;
+    }
+    let _ = request.response.send(result);
 }
 
 enum RenderEvent {
@@ -3166,16 +3221,7 @@ fn render_thread(
         }
 
         if let Ok(request) = offscreen_rx.try_recv() {
-            let result = (|| {
-                if offscreen_target.is_none() {
-                    offscreen_target = Some(create_offscreen_target()?);
-                }
-                render_offscreen(
-                    offscreen_target.as_mut().expect("offscreen target exists"),
-                    &request.frame,
-                )
-            })();
-            let _ = request.response.send(result);
+            handle_offscreen(&mut offscreen_target, request);
             continue;
         }
 
@@ -3207,29 +3253,7 @@ fn render_thread(
                 &last_error,
                 &prepared_descriptor,
             ),
-            RenderEvent::Offscreen(Ok(request)) => {
-                let mut result = (|| {
-                    if offscreen_target.is_none() {
-                        offscreen_target = Some(create_offscreen_target()?);
-                    }
-                    let target = offscreen_target.as_mut().expect("offscreen target exists");
-                    panic::catch_unwind(AssertUnwindSafe(|| {
-                        render_offscreen(target, &request.frame)
-                    }))
-                    .unwrap_or_else(|_| Err("Vello panicked while rendering offscreen".to_owned()))
-                })();
-                if let Some(fault) = offscreen_target
-                    .as_ref()
-                    .and_then(|target| target.fault.take())
-                {
-                    result = Err(fault);
-                }
-                if result.is_err() {
-                    // Recreate the headless device on the next request.
-                    offscreen_target = None;
-                }
-                let _ = request.response.send(result);
-            }
+            RenderEvent::Offscreen(Ok(request)) => handle_offscreen(&mut offscreen_target, request),
         }
     }
 }
@@ -3338,36 +3362,34 @@ fn renderer_submit(renderer: &Renderer, frame: Box<FrameBuilder>) -> bool {
     accepted
 }
 
-fn renderer_render_offscreen(renderer: &Renderer, frame: Box<FrameBuilder>) -> Vec<u8> {
+fn renderer_render_offscreen(
+    renderer: &Renderer,
+    frame: Box<FrameBuilder>,
+    out: &mut [u8],
+) -> Result<(), String> {
     let (response_tx, response_rx) = flume::bounded(1);
-    if renderer
-        .offscreen_tx
-        .send(OffscreenRequest {
-            frame,
-            response: response_tx,
+    let request = OffscreenRequest {
+        frame,
+        output: OffscreenOutput {
+            data: out.as_mut_ptr(),
+            len: out.len(),
+        },
+        response: response_tx,
+    };
+    // Block until the render thread answers or drops the request: it holds
+    // a pointer into `out`.
+    let result = if renderer.offscreen_tx.send(request).is_err() {
+        Err("Vello render thread is not running".to_owned())
+    } else {
+        response_rx.recv().unwrap_or_else(|_| {
+            Err("Vello render thread stopped before offscreen rendering completed".to_owned())
         })
-        .is_err()
-    {
-        set_error(&renderer.last_error, "Vello render thread is not running");
-        return Vec::new();
-    }
-    match response_rx.recv() {
-        Ok(Ok(pixels)) => {
-            set_error(&renderer.last_error, "");
-            pixels
-        }
-        Ok(Err(error)) => {
-            set_error(&renderer.last_error, error);
-            Vec::new()
-        }
-        Err(_) => {
-            set_error(
-                &renderer.last_error,
-                "Vello render thread stopped before offscreen rendering completed",
-            );
-            Vec::new()
-        }
-    }
+    };
+    set_error(
+        &renderer.last_error,
+        result.as_ref().err().cloned().unwrap_or_default(),
+    );
+    result
 }
 
 fn renderer_try_take_result(renderer: &Renderer) -> ffi::FrameResult {

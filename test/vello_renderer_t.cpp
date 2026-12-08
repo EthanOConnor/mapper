@@ -288,6 +288,74 @@ void VelloRendererTest::contentEncodingIsAsynchronous()
 	QVERIFY(!renderer.contentPending());
 }
 
+void VelloRendererTest::invalidImageReportsVelloReason()
+{
+	// Non-empty pixels whose row stride is too short for the width pass the
+	// C++ checks; Vello rejects them through a rust::Error with its reason.
+	auto pixels = std::make_shared<const std::vector<std::uint8_t>>(16, std::uint8_t(255));
+	auto image = std::make_shared<const render::ImageData>(render::ImageData {
+		2, 2, 4, std::move(pixels), {}
+	});
+	render::RenderIRBuilder builder(92, { 0, 0, 32, 32 });
+	builder.drawImage(std::move(image), { 0, 0, 32, 32 });
+	auto frame = std::make_shared<render::FramePacket>();
+	frame->id = 92;
+	frame->revision = 92;
+	frame->view = { 32, 32, 1, {} };
+	frame->vector_passes.push_back({ builder.finish() });
+
+	render::VelloRenderer renderer;
+	QVERIFY_THROWS_EXCEPTION(std::exception, renderer.renderOffscreen(frame));
+
+	presentation::NativeSurfaceState surface;
+	surface.sequence = 1;
+	surface.phase = presentation::SurfacePhase::Exposed;
+	surface.native.window = 1;
+	surface.physical_width = 32;
+	surface.physical_height = 32;
+	QVERIFY(renderer.setSurface(surface));
+	QVERIFY(renderer.submit(frame, surface));
+	std::optional<render::VelloFrameResult> result;
+	QElapsedTimer elapsed;
+	elapsed.start();
+	while (!result && elapsed.elapsed() < 2000)
+	{
+		result = renderer.takeResult();
+		QTest::qWait(5);
+	}
+	QVERIFY2(result, renderer.lastError().c_str());
+	QCOMPARE(result->completion.status, render::FrameStatus::Failed);
+	QVERIFY2(QString::fromStdString(renderer.lastError()).contains(
+		QStringLiteral("Vello rejected a 2x2 image")), renderer.lastError().c_str());
+}
+
+void VelloRendererTest::offscreenOutputIsTightlyPacked()
+{
+	// 33 pixels make 132 bytes per row, which wgpu pads to 256 for the copy:
+	// the output must carry exactly the unpadded rows.
+	render::RenderIRBuilder builder(93, { 0, 0, 33, 5 });
+	builder.fillPath(rectangle(0, 0, 33, 5), render::fromQColor(Qt::white));
+	builder.fillPath(rectangle(32, 0, 33, 5), render::fromQColor(Qt::red));
+	auto frame = std::make_shared<render::FramePacket>();
+	frame->id = 93;
+	frame->revision = 93;
+	frame->view = { 33, 5, 1, {} };
+	frame->vector_passes.push_back({ builder.finish() });
+
+	render::VelloRenderer renderer;
+	auto const rendered = renderer.renderOffscreen(frame);
+	QVERIFY2(rendered, renderer.lastError().c_str());
+	QCOMPARE(rendered->rgba8.size(), std::size_t(33 * 5 * 4));
+	auto const image = imageFromVello(*rendered);
+	for (auto y = 0; y < 5; ++y)
+	{
+		QCOMPARE(image.pixelColor(0, y), QColor(Qt::white));
+		QCOMPARE(image.pixelColor(31, y), QColor(Qt::white));
+		QCOMPARE(image.pixelColor(32, y), QColor(Qt::red));
+	}
+	QVERIFY(renderer.lastError().empty());
+}
+
 void VelloRendererTest::missingNativeTargetIsRetriable()
 {
 	auto const frame = completeOperationFrame(3);
