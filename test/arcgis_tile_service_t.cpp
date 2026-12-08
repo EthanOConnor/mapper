@@ -15,6 +15,8 @@
 #include <QtTest>
 
 #include "imagery/arcgis_tile_service.h"
+#include "imagery/crs_identity.h"
+#include "imagery/imagery_source_snapshot.h"
 
 using namespace OpenOrienteering;
 
@@ -109,6 +111,63 @@ QJsonObject basicWebMercator()
 		-half_world - 1000.0,
 		half_world + 750.0,
 		half_world + 250.0
+	);
+}
+
+/**
+ * A CRS resolver with the answers of the application's PROJ-backed resolver
+ * (PROJ 9.8.1), cf. GeoreferencingTest::testEquivalentEpsgCode().
+ */
+QString fakeCrsResolver(const QString& crs)
+{
+	if (crs == QLatin1String("ESRI:102100"))
+		return QStringLiteral("EPSG:3857");
+	if (crs == QLatin1String("ESRI:103000"))
+		return QStringLiteral("EPSG:6421");
+	if (crs == QLatin1String("ESRI:102748")
+	    || crs == QLatin1String("ESRI:102749"))
+		return crs;
+	return {};
+}
+
+/// A state plane grid (units: US survey feet) in the given CRS.
+QJsonObject statePlaneService(
+	const QJsonObject& crs,
+	const QJsonObject& tile_info_crs = {})
+{
+	constexpr auto origin_x = -1.17432e8;
+	constexpr auto origin_y = 1.36731e8;
+	constexpr auto base_resolution = 4000.0;
+	constexpr auto tile_span = base_resolution * 256;
+	auto service = metadata(
+		crs,
+		origin_x, origin_y, 256, 256,
+		QJsonArray {
+			lod(0, base_resolution),
+			lod(1, base_resolution / 2),
+		},
+		origin_x + 100.25 * tile_span,
+		origin_y - 120.75 * tile_span,
+		origin_x + 102.5 * tile_span,
+		origin_y - 118.5 * tile_span
+	);
+	if (!tile_info_crs.isEmpty())
+	{
+		auto tile_info = service.value(QStringLiteral("tileInfo")).toObject();
+		tile_info.insert(QStringLiteral("spatialReference"), tile_info_crs);
+		service.insert(QStringLiteral("tileInfo"), tile_info);
+	}
+	return service;
+}
+
+imagery::ArcGisTileServiceResult parseService(const QJsonObject& service)
+{
+	return imagery::ArcGisTileService::parse(
+		bytes(service),
+		QUrl(QStringLiteral(
+			"https://gis.example.test/arcgis/rest/services/"
+			"Ortho/MapServer"
+		))
 	);
 }
 
@@ -552,6 +611,165 @@ void ArcGisTileServiceTest::rejectsOversizedMetadata()
 		imagery::ArcGisTileServiceOutcome::Invalid
 	);
 	QVERIFY(result.detail.contains(QStringLiteral("1 MiB")));
+}
+
+void ArcGisTileServiceTest::prefersLatestWkid()
+{
+	// WA state plane south (feet): ArcGIS publishes the ESRI wkid with the
+	// EPSG latestWkid. No resolver is needed.
+	QVERIFY(!imagery::hasCrsResolver());
+	auto const result =
+		parseService(statePlaneService(spatialReference(102749, 2286)));
+	QVERIFY2(result.resolved(), qPrintable(result.detail));
+	QCOMPARE(result.source->tile_matrix_set.crs, QStringLiteral("EPSG:2286"));
+	QCOMPARE(
+		result.source->tile_matrix_set.id,
+		QStringLiteral("ArcGISCacheEPSG2286")
+	);
+
+	// latestWkid still wins when the resolver knows the wkid.
+	imagery::ScopedCrsResolver resolver(&fakeCrsResolver);
+	auto const resolved =
+		parseService(statePlaneService(spatialReference(102749, 2286)));
+	QVERIFY2(resolved.resolved(), qPrintable(resolved.detail));
+	QCOMPARE(resolved.source->tile_matrix_set, result.source->tile_matrix_set);
+}
+
+void ArcGisTileServiceTest::resolvesEsriWkidWithEpsgEquivalent()
+{
+	imagery::ScopedCrsResolver resolver(&fakeCrsResolver);
+	auto const result =
+		parseService(statePlaneService(spatialReference(103000)));
+	QVERIFY2(result.resolved(), qPrintable(result.detail));
+	auto const& source = *result.source;
+	QCOMPARE(source.tile_matrix_set.crs, QStringLiteral("EPSG:6421"));
+	QCOMPARE(
+		source.tile_matrix_set.id,
+		QStringLiteral("ArcGISCacheEPSG6421")
+	);
+	QString error;
+	QVERIFY2(source.validate(&error), qPrintable(error));
+
+	// Identical to the service publishing the EPSG code.
+	auto const epsg =
+		parseService(statePlaneService(spatialReference(6421)));
+	QVERIFY2(epsg.resolved(), qPrintable(epsg.detail));
+	QCOMPARE(source, *epsg.source);
+}
+
+void ArcGisTileServiceTest::retainsEsriWkidWithoutEpsgEquivalent()
+{
+	imagery::ScopedCrsResolver resolver(&fakeCrsResolver);
+	// WA state plane north (feet), as published by older servers without
+	// latestWkid. PROJ finds no exactly equivalent EPSG CRS.
+	auto const result =
+		parseService(statePlaneService(spatialReference(102748)));
+	QVERIFY2(result.resolved(), qPrintable(result.detail));
+	auto const& source = *result.source;
+	QCOMPARE(source.tile_matrix_set.crs, QStringLiteral("ESRI:102748"));
+	QCOMPARE(
+		source.tile_matrix_set.id,
+		QStringLiteral("ArcGISCacheESRI102748")
+	);
+	QCOMPARE(source.tile_matrix_set.matrices.size(), 2);
+	QString error;
+	QVERIFY2(source.validate(&error), qPrintable(error));
+
+	auto const snapshot =
+		imagery::ImagerySourceSnapshotCodec::encode(source, &error);
+	QVERIFY2(snapshot, qPrintable(error));
+	QVERIFY(snapshot->canonical_json.contains("\"ESRI:102748\""));
+	auto const decoded =
+		imagery::ImagerySourceSnapshotCodec::decode(snapshot->canonical_json, &error);
+	QVERIFY2(decoded, qPrintable(error));
+	QCOMPARE(decoded->source, source);
+}
+
+void ArcGisTileServiceTest::rejectsEsriWkidWithoutResolver()
+{
+	QVERIFY(!imagery::hasCrsResolver());
+	for (auto const wkid : { 102748, 103000 })
+	{
+		auto const result =
+			parseService(statePlaneService(spatialReference(wkid)));
+		QCOMPARE(
+			result.outcome,
+			imagery::ArcGisTileServiceOutcome::Unsupported
+		);
+		QVERIFY(!result.source);
+	}
+
+	// An ESRI code unknown to the resolver is still unsupported.
+	imagery::ScopedCrsResolver resolver(&fakeCrsResolver);
+	auto const unknown =
+		parseService(statePlaneService(spatialReference(102999)));
+	QCOMPARE(
+		unknown.outcome,
+		imagery::ArcGisTileServiceOutcome::Unsupported
+	);
+}
+
+void ArcGisTileServiceTest::acceptsLatestWkidOnlyOnTileInfo()
+{
+	// The service and fullExtent publish only the ESRI wkid, tileInfo also
+	// the EPSG latestWkid.
+	auto const service = statePlaneService(
+		spatialReference(102748), spatialReference(102748, 2285)
+	);
+	QVERIFY(!imagery::hasCrsResolver());
+	QCOMPARE(
+		parseService(service).outcome,
+		imagery::ArcGisTileServiceOutcome::Unsupported
+	);
+
+	imagery::ScopedCrsResolver resolver(&fakeCrsResolver);
+	auto const result = parseService(service);
+	QVERIFY2(result.resolved(), qPrintable(result.detail));
+	QCOMPARE(result.source->tile_matrix_set.crs, QStringLiteral("EPSG:2285"));
+
+	// Different CRSs are still rejected.
+	auto const foreign = statePlaneService(
+		spatialReference(102749), spatialReference(102748, 2285)
+	);
+	QCOMPARE(
+		parseService(foreign).outcome,
+		imagery::ArcGisTileServiceOutcome::Unsupported
+	);
+}
+
+void ArcGisTileServiceTest::epsgIdentitiesAreUnchangedByResolver()
+{
+	auto const services = {
+		basicWebMercator(),
+		statePlaneService(spatialReference(2927)),
+		statePlaneService(spatialReference(102748, 2285)),
+	};
+	for (auto const& service : services)
+	{
+		auto const plain = parseService(service);
+		QVERIFY2(plain.resolved(), qPrintable(plain.detail));
+		auto const plain_snapshot =
+			imagery::ImagerySourceSnapshotCodec::encode(*plain.source);
+		QVERIFY(plain_snapshot);
+
+		imagery::ScopedCrsResolver resolver(&fakeCrsResolver);
+		auto const resolved = parseService(service);
+		QVERIFY2(resolved.resolved(), qPrintable(resolved.detail));
+		QCOMPARE(*resolved.source, *plain.source);
+		auto const resolved_snapshot =
+			imagery::ImagerySourceSnapshotCodec::encode(*resolved.source);
+		QVERIFY(resolved_snapshot);
+		QCOMPARE(resolved_snapshot->canonical_json, plain_snapshot->canonical_json);
+	}
+	QCOMPARE(
+		parseService(basicWebMercator()).source->tile_matrix_set.id,
+		QStringLiteral("WebMercatorQuad")
+	);
+	QCOMPARE(
+		parseService(statePlaneService(spatialReference(2927)))
+			.source->tile_matrix_set.id,
+		QStringLiteral("ArcGISCacheEPSG2927")
+	);
 }
 
 QTEST_APPLESS_MAIN(ArcGisTileServiceTest)

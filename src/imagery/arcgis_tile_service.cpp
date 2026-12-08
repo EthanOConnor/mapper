@@ -18,6 +18,7 @@
 #include <QRegularExpression>
 #include <QUrlQuery>
 
+#include "imagery/crs_identity.h"
 #include "imagery/manual_imagery_source.h"
 
 namespace OpenOrienteering::imagery {
@@ -80,7 +81,16 @@ bool finiteMember(
 	return true;
 }
 
-std::optional<int> normalizedEpsg(
+/**
+ * Normalizes an ArcGIS spatial reference to a CRS identity.
+ *
+ * latestWkid takes precedence over wkid. Well-known Web Mercator aliases and
+ * codes up to 99999 map to "EPSG:<code>". Larger (ESRI) codes are resolved
+ * through the installed CRS resolver, which yields "EPSG:<code>" for an exact
+ * EPSG equivalent or "ESRI:<code>" otherwise. Without a resolver, such codes
+ * are not normalized.
+ */
+std::optional<QString> normalizedCrs(
 	const QJsonObject& spatial_reference,
 	bool* malformed)
 {
@@ -99,11 +109,58 @@ std::optional<int> normalizedEpsg(
 			return std::nullopt;
 		}
 		if (wkid == 102100 || wkid == 102113 || wkid == 900913)
-			return 3857;
+			return QStringLiteral("EPSG:3857");
 		if (wkid <= 99999)
-			return int(wkid);
+			return QStringLiteral("EPSG:%1").arg(wkid);
+		auto resolved =
+			resolveEsriCrs(QStringLiteral("ESRI:%1").arg(wkid));
+		if (!resolved.isEmpty())
+			return resolved;
 	}
 	return std::nullopt;
+}
+
+/**
+ * Returns true if two spatial references name the same CRS.
+ *
+ * Either their normalized identities are equal, or, when both normalize with
+ * a CRS resolver installed, they share a published identifier. The latter
+ * covers objects which differ only in the presence of latestWkid, e.g.
+ * {wkid: 102748} and {wkid: 102748, latestWkid: 2285}, which the resolver
+ * normalizes to ESRI:102748 and EPSG:2285.
+ */
+bool sameSpatialReference(
+	const QJsonObject& first,
+	const std::optional<QString>& first_crs,
+	const QJsonObject& second,
+	const QString& second_crs)
+{
+	if (!first_crs)
+		return false;
+	if (*first_crs == second_crs)
+		return true;
+	if (!hasCrsResolver())
+		return false;
+	for (auto const& first_name : {
+		QStringLiteral("latestWkid"), QStringLiteral("wkid")
+	})
+	{
+		qint64 first_wkid = 0;
+		if (!exactInteger(first.value(first_name), 1, 999999999, &first_wkid))
+			continue;
+		for (auto const& second_name : {
+			QStringLiteral("latestWkid"), QStringLiteral("wkid")
+		})
+		{
+			qint64 second_wkid = 0;
+			if (exactInteger(second.value(second_name), 1, 999999999, &second_wkid)
+			    && first_wkid == second_wkid)
+			{
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 bool validServiceUrl(const QUrl& url)
@@ -421,8 +478,10 @@ ArcGisTileServiceResult ArcGisTileService::parse(
 		));
 	}
 	bool malformed_crs = false;
-	auto const epsg = normalizedEpsg(
-		tile_info.value(QStringLiteral("spatialReference")).toObject(),
+	auto const tile_spatial_reference =
+		tile_info.value(QStringLiteral("spatialReference")).toObject();
+	auto const crs = normalizedCrs(
+		tile_spatial_reference,
 		&malformed_crs
 	);
 	if (malformed_crs)
@@ -431,7 +490,7 @@ ArcGisTileServiceResult ArcGisTileService::parse(
 			"ArcGIS spatial reference identifiers are malformed."
 		));
 	}
-	if (!epsg)
+	if (!crs)
 	{
 		return unsupported(tr(
 			"ArcGIS tile metadata uses a spatial reference that cannot be normalized to EPSG."
@@ -446,8 +505,10 @@ ArcGisTileServiceResult ArcGisTileService::parse(
 			));
 		}
 		bool malformed_root_crs = false;
-		auto const root_epsg = normalizedEpsg(
-			root.value(QStringLiteral("spatialReference")).toObject(),
+		auto const root_spatial_reference =
+			root.value(QStringLiteral("spatialReference")).toObject();
+		auto const root_crs = normalizedCrs(
+			root_spatial_reference,
 			&malformed_root_crs
 		);
 		if (malformed_root_crs)
@@ -456,7 +517,9 @@ ArcGisTileServiceResult ArcGisTileService::parse(
 				"ArcGIS service spatial reference is malformed."
 			));
 		}
-		if (!root_epsg || *root_epsg != *epsg)
+		if (!sameSpatialReference(
+			    root_spatial_reference, root_crs,
+			    tile_spatial_reference, *crs))
 		{
 			return unsupported(tr(
 				"ArcGIS service and tileInfo use different spatial references."
@@ -516,9 +579,11 @@ ArcGisTileServiceResult ArcGisTileService::parse(
 			));
 		}
 		bool malformed_extent_crs = false;
-		auto const extent_epsg = normalizedEpsg(
+		auto const extent_spatial_reference =
 			full_extent.value(
-				QStringLiteral("spatialReference")).toObject(),
+				QStringLiteral("spatialReference")).toObject();
+		auto const extent_crs = normalizedCrs(
+			extent_spatial_reference,
 			&malformed_extent_crs
 		);
 		if (malformed_extent_crs)
@@ -527,7 +592,9 @@ ArcGisTileServiceResult ArcGisTileService::parse(
 				"ArcGIS fullExtent spatial reference is malformed."
 			));
 		}
-		if (!extent_epsg || *extent_epsg != *epsg)
+		if (!sameSpatialReference(
+			    extent_spatial_reference, extent_crs,
+			    tile_spatial_reference, *crs))
 		{
 			return unsupported(tr(
 				"ArcGIS fullExtent and tileInfo use different spatial references."
@@ -669,7 +736,7 @@ ArcGisTileServiceResult ArcGisTileService::parse(
 	qint64 base_matrix_height = 0;
 	constexpr auto web_mercator_half_world = 20037508.342789244;
 	auto const canonical_web_mercator =
-		*epsg == 3857 && rows == columns
+		*crs == QLatin1String("EPSG:3857") && rows == columns
 		&& std::abs(origin_x + web_mercator_half_world) <= 0.02
 		&& std::abs(origin_y - web_mercator_half_world) <= 0.02
 		&& std::abs(
@@ -739,9 +806,8 @@ ArcGisTileServiceResult ArcGisTileService::parse(
 		? QStringLiteral("WebMercatorQuad")
 		: canonical_web_mercator && columns == 512
 		  ? QStringLiteral("WebMercatorQuad512")
-		  : QStringLiteral("ArcGISCacheEPSG%1").arg(*epsg);
-	matrix_set.crs =
-		QStringLiteral("EPSG:%1").arg(*epsg);
+		  : QStringLiteral("ArcGISCache") + QString(*crs).remove(QLatin1Char(':'));
+	matrix_set.crs = *crs;
 	matrix_set.matrices.reserve(lods.size());
 	QVector<TileMatrixLimits> limits;
 	limits.reserve(lods.size());

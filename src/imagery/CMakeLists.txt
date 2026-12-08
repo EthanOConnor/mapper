@@ -7,6 +7,8 @@
 set(MAPPER_IMAGERY_CORE_SOURCES
   arcgis_tile_service.cpp
   arcgis_tile_service.h
+  crs_identity.cpp
+  crs_identity.h
   imagery_catalog_store.cpp
   imagery_catalog_store.h
   manual_imagery_source.cpp

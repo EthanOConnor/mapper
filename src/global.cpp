@@ -23,14 +23,57 @@
 
 #include "mapper_config.h" // IWYU pragma: keep
 
+#include <QHash>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QString>
+
+#include "core/georeferencing.h"
 #include "fileformats/course_file_format.h"
 #include "fileformats/file_format_registry.h"
 #include "fileformats/xml_file_format.h"
 #include "fileformats/ocd_file_format.h"
 #include "gdal/ogr_file_format.h"
+#include "imagery/crs_identity.h"
 
 
 namespace OpenOrienteering {
+
+namespace {
+
+/**
+ * The PROJ-backed CRS resolver for the PROJ-free imagery code.
+ *
+ * Maps an "ESRI:<code>" identifier to its exactly equivalent EPSG CRS, or
+ * retains it when PROJ knows it as a projected or 2D geographic CRS without
+ * an exact EPSG equivalent.
+ * Results depend only on the PROJ database, so they are cached.
+ */
+QString resolveImageryCrs(const QString& crs)
+{
+	static QMutex mutex;
+	static QHash<QString, QString> cache;
+	{
+		QMutexLocker locker(&mutex);
+		auto const cached = cache.constFind(crs);
+		if (cached != cache.constEnd())
+			return *cached;
+	}
+
+	QString result;
+	if (ProjTransform::crs(crs).isHorizontalCrs())
+	{
+		auto const epsg = ProjTransform::equivalentEpsgCode(crs);
+		result = epsg > 0 ? QStringLiteral("EPSG:%1").arg(epsg) : crs;
+	}
+
+	QMutexLocker locker(&mutex);
+	cache.insert(crs, result);
+	return result;
+}
+
+}  // namespace
+
 
 void doStaticInitializations()
 {
@@ -47,6 +90,9 @@ void doStaticInitializations()
 #endif
 	for (auto&& format : CourseFileFormat::makeAll())
 		FileFormats.registerFormat(format.release());
+
+	// Let imagery sources use ESRI CRS codes, through PROJ
+	imagery::setCrsResolver(&resolveImageryCrs);
 }
 
 

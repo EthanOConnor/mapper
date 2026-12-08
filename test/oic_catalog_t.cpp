@@ -6,6 +6,7 @@
 
 #include "oic_catalog_t.h"
 
+#include <cmath>
 #include <functional>
 #include <limits>
 
@@ -18,6 +19,8 @@
 
 #include "test_config.h"
 
+#include "imagery/crs_identity.h"
+#include "imagery/imagery_source_snapshot.h"
 #include "imagery/oic_catalog.h"
 
 using namespace OpenOrienteering;
@@ -177,6 +180,70 @@ bool hasDiagnostic(
 		}
 	}
 	return false;
+}
+
+/**
+ * A CRS resolver with the answers of the application's PROJ-backed resolver
+ * (PROJ 9.8.1), cf. GeoreferencingTest::testEquivalentEpsgCode().
+ */
+QString fakeCrsResolver(const QString& crs)
+{
+	if (crs == QLatin1String("ESRI:102100"))
+		return QStringLiteral("EPSG:3857");
+	if (crs == QLatin1String("ESRI:103000"))
+		return QStringLiteral("EPSG:6421");
+	if (crs == QLatin1String("ESRI:102748")
+	    || crs == QLatin1String("ESRI:102749"))
+		return crs;
+	return {};
+}
+
+/// The OGC WorldCRS84Quad pyramid, zooms 0 and 1, with the given CRS.
+QJsonObject worldCrs84Quad(const QString& crs)
+{
+	QJsonArray matrices;
+	for (int zoom = 0; zoom < 2; ++zoom)
+	{
+		auto const factor = std::ldexp(1.0, zoom);
+		matrices.push_back(QJsonObject {
+			{ QStringLiteral("id"), QString::number(zoom) },
+			{ QStringLiteral("scaleDenominator"), 279541132.0143589 / factor },
+			{ QStringLiteral("cellSize"), 0.703125 / factor },
+			{ QStringLiteral("pointOfOrigin"), QJsonArray { -180.0, 90.0 } },
+			{ QStringLiteral("cornerOfOrigin"), QStringLiteral("topLeft") },
+			{ QStringLiteral("tileWidth"), 256 },
+			{ QStringLiteral("tileHeight"), 256 },
+			{ QStringLiteral("matrixWidth"), 2 * factor },
+			{ QStringLiteral("matrixHeight"), factor },
+		});
+	}
+	return {
+		{ QStringLiteral("id"), QStringLiteral("WorldCRS84Quad") },
+		{ QStringLiteral("crs"), crs },
+		{ QStringLiteral("tileMatrices"), matrices },
+	};
+}
+
+QByteArray sourceWithMatrixSet(const QJsonObject& matrix_set)
+{
+	return changedSource([&matrix_set](QJsonObject& source) {
+		source.remove(QStringLiteral("tileMatrixSetURI"));
+		source.insert(QStringLiteral("tileMatrixSet"), matrix_set);
+	});
+}
+
+QJsonObject inlineMatrixSetWithCrs(const QString& crs)
+{
+	auto matrix_set = inlineMatrixSet();
+	matrix_set.insert(QStringLiteral("crs"), crs);
+	return matrix_set;
+}
+
+QString firstDiagnostic(const imagery::OicCatalogReadResult& result)
+{
+	return result.diagnostics.isEmpty()
+	       ? QString()
+	       : result.diagnostics.first().displayText();
 }
 
 }  // namespace
@@ -1219,6 +1286,245 @@ void OicCatalogTest::fullFingerprintRetainsMatrixSetDescription()
 		baseline.catalog.sources.first().operational_fingerprint,
 		renamed.catalog.sources.first().operational_fingerprint
 	);
+}
+
+void OicCatalogTest::acceptsCrs84WithLongitudeFirst()
+{
+	auto const result = imagery::OicCatalogReader::read(
+		sourceWithMatrixSet(worldCrs84Quad(QStringLiteral("OGC:CRS84")))
+	);
+	QVERIFY2(result.accepted(), qPrintable(firstDiagnostic(result)));
+	auto const& source = result.catalog.sources.first();
+	QVERIFY2(source.supported, qPrintable(firstDiagnostic(result)));
+	QCOMPARE(
+		source.tile_matrix_set.matrix_set.crs,
+		QStringLiteral("EPSG:4326")
+	);
+	QCOMPARE(
+		source.tile_matrix_set.ordered_axes,
+		QStringList({ QStringLiteral("Lon"), QStringLiteral("Lat") })
+	);
+	QVERIFY(source.resolved_source);
+	auto const& matrix_set = source.resolved_source->tile_matrix_set;
+	QCOMPARE(matrix_set.crs, QStringLiteral("EPSG:4326"));
+	// Longitude stays in x, latitude in y.
+	auto const* zoom0 = matrix_set.matrixForZoom(0);
+	QVERIFY(zoom0);
+	QCOMPARE(zoom0->point_of_origin, QPointF(-180.0, 90.0));
+	QCOMPARE(
+		zoom0->tileBounds(0, 0),
+		(imagery::CrsBounds { -180.0, -90.0, 0.0, 90.0 })
+	);
+	auto const* zoom1 = matrix_set.matrixForZoom(1);
+	QVERIFY(zoom1);
+	// The tile containing Seattle (47.6 N, 122.3 W).
+	auto const seattle = zoom1->tileBounds(0, 0);
+	QCOMPARE(seattle, (imagery::CrsBounds { -180.0, 0.0, -90.0, 90.0 }));
+	QVERIFY(seattle.west < -122.3 && -122.3 < seattle.east);
+	QVERIFY(seattle.south < 47.6 && 47.6 < seattle.north);
+	QCOMPARE(
+		zoom1->tileBounds(3, 1),
+		(imagery::CrsBounds { 90.0, -90.0, 180.0, 0.0 })
+	);
+	QString error;
+	QVERIFY2(source.resolved_source->validate(&error), qPrintable(error));
+
+	// The OGC URI is the same identity.
+	auto const uri = imagery::OicCatalogReader::read(
+		sourceWithMatrixSet(worldCrs84Quad(QStringLiteral(
+			"http://www.opengis.net/def/crs/OGC/1.3/CRS84"
+		)))
+	);
+	QVERIFY2(uri.accepted(), qPrintable(firstDiagnostic(uri)));
+	auto const& uri_source = uri.catalog.sources.first();
+	QVERIFY(uri_source.supported);
+	QCOMPARE(
+		uri_source.operational_fingerprint, source.operational_fingerprint
+	);
+	QCOMPARE(
+		uri_source.resolved_source->tile_matrix_set,
+		source.resolved_source->tile_matrix_set
+	);
+
+	// Explicit longitude-first axes are accepted; latitude-first are not.
+	auto with_axes = worldCrs84Quad(QStringLiteral("OGC:CRS84"));
+	with_axes.insert(
+		QStringLiteral("orderedAxes"),
+		QJsonArray { QStringLiteral("Lon"), QStringLiteral("Lat") }
+	);
+	auto const explicit_axes =
+		imagery::OicCatalogReader::read(sourceWithMatrixSet(with_axes));
+	QVERIFY(explicit_axes.accepted());
+	QVERIFY(explicit_axes.catalog.sources.first().supported);
+	QCOMPARE(
+		explicit_axes.catalog.sources.first().operational_fingerprint,
+		source.operational_fingerprint
+	);
+	with_axes.insert(
+		QStringLiteral("orderedAxes"),
+		QJsonArray { QStringLiteral("Lat"), QStringLiteral("Lon") }
+	);
+	auto const flipped =
+		imagery::OicCatalogReader::read(sourceWithMatrixSet(with_axes));
+	QVERIFY(flipped.accepted());
+	QVERIFY(!flipped.catalog.sources.first().supported);
+	QVERIFY(flipped.catalog.sources.first().unsupported_capabilities.contains(
+		QStringLiteral("tile-matrix-set.axis-order.v1")
+	));
+}
+
+void OicCatalogTest::resolvesEsriCrsThroughResolver()
+{
+	imagery::ScopedCrsResolver resolver(&fakeCrsResolver);
+
+	// An ESRI code with an exactly equivalent EPSG CRS becomes that EPSG
+	// identity, with the fingerprints of the EPSG spelling.
+	auto const equivalent = imagery::OicCatalogReader::read(
+		sourceWithMatrixSet(inlineMatrixSetWithCrs(QStringLiteral("ESRI:103000")))
+	);
+	auto const epsg = imagery::OicCatalogReader::read(
+		sourceWithMatrixSet(inlineMatrixSetWithCrs(QStringLiteral("EPSG:6421")))
+	);
+	QVERIFY2(equivalent.accepted(), qPrintable(firstDiagnostic(equivalent)));
+	QVERIFY(epsg.accepted());
+	QCOMPARE(
+		equivalent.catalog.sources.first().tile_matrix_set.matrix_set.crs,
+		QStringLiteral("EPSG:6421")
+	);
+	QCOMPARE(
+		equivalent.catalog.sources.first().operational_fingerprint,
+		epsg.catalog.sources.first().operational_fingerprint
+	);
+	QCOMPARE(
+		equivalent.catalog.sources.first().full_fingerprint,
+		epsg.catalog.sources.first().full_fingerprint
+	);
+
+	// An ESRI code without an exact EPSG equivalent is retained, also in
+	// translation registration frames and in the runtime snapshot.
+	auto const retained = imagery::OicCatalogReader::read(
+		changedSource([](QJsonObject& source) {
+			source.remove(QStringLiteral("tileMatrixSetURI"));
+			source.insert(
+				QStringLiteral("tileMatrixSet"),
+				inlineMatrixSetWithCrs(QStringLiteral("ESRI:102748"))
+			);
+			auto registration = translationRegistration();
+			registration.insert(QStringLiteral("sourceFrame"), QJsonObject {
+				{ QStringLiteral("crs"), QStringLiteral("ESRI:102748") },
+			});
+			auto target = registration.value(
+				QStringLiteral("targetFrame")).toObject();
+			target.insert(QStringLiteral("crs"), QStringLiteral("ESRI:102748"));
+			registration.insert(QStringLiteral("targetFrame"), target);
+			source.insert(QStringLiteral("registration"), registration);
+		})
+	);
+	QVERIFY2(retained.accepted(), qPrintable(firstDiagnostic(retained)));
+	auto const& source = retained.catalog.sources.first();
+	QVERIFY2(source.supported, qPrintable(firstDiagnostic(retained)));
+	QCOMPARE(
+		source.tile_matrix_set.matrix_set.crs,
+		QStringLiteral("ESRI:102748")
+	);
+	QVERIFY(source.resolved_source);
+	QCOMPARE(
+		source.resolved_source->tile_matrix_set.crs,
+		QStringLiteral("ESRI:102748")
+	);
+	QVERIFY(source.resolved_source->registration);
+	QCOMPARE(
+		source.resolved_source->registration->source_crs,
+		QStringLiteral("ESRI:102748")
+	);
+	QString error;
+	QVERIFY2(source.resolved_source->validate(&error), qPrintable(error));
+	auto const snapshot =
+		imagery::ImagerySourceSnapshotCodec::encode(*source.resolved_source, &error);
+	QVERIFY2(snapshot, qPrintable(error));
+	auto const decoded =
+		imagery::ImagerySourceSnapshotCodec::decode(snapshot->canonical_json, &error);
+	QVERIFY2(decoded, qPrintable(error));
+	QCOMPARE(decoded->source.tile_matrix_set.crs, QStringLiteral("ESRI:102748"));
+	QCOMPARE(decoded->sha256, snapshot->sha256);
+
+	// An ESRI code unknown to the resolver is still rejected.
+	auto const unknown = imagery::OicCatalogReader::read(
+		sourceWithMatrixSet(inlineMatrixSetWithCrs(QStringLiteral("ESRI:102999")))
+	);
+	QCOMPARE(unknown.validSourceCount(), 0);
+	QVERIFY(hasDiagnostic(
+		unknown, imagery::OicDiagnosticKind::SourceError,
+		QStringLiteral("invalid-crs")
+	));
+}
+
+void OicCatalogTest::rejectsEsriCrsWithoutResolver()
+{
+	QVERIFY(!imagery::hasCrsResolver());
+	for (auto const& crs : {
+		QStringLiteral("ESRI:102748"), QStringLiteral("ESRI:103000"),
+	})
+	{
+		auto const result = imagery::OicCatalogReader::read(
+			sourceWithMatrixSet(inlineMatrixSetWithCrs(crs))
+		);
+		QCOMPARE(result.validSourceCount(), 0);
+		QVERIFY2(hasDiagnostic(
+			result, imagery::OicDiagnosticKind::SourceError,
+			QStringLiteral("invalid-crs")
+		), qPrintable(crs));
+	}
+
+	// A runtime source carrying an ESRI identity is not valid either.
+	imagery::ResolvedImagerySource retained;
+	{
+		imagery::ScopedCrsResolver resolver(&fakeCrsResolver);
+		auto const result = imagery::OicCatalogReader::read(
+			sourceWithMatrixSet(inlineMatrixSetWithCrs(QStringLiteral("ESRI:102748")))
+		);
+		QVERIFY(result.catalog.sources.first().resolved_source);
+		retained = *result.catalog.sources.first().resolved_source;
+		QVERIFY(retained.validate());
+	}
+	QVERIFY(!imagery::hasCrsResolver());
+	QVERIFY(!retained.validate());
+}
+
+void OicCatalogTest::epsgFingerprintsAreUnchangedByResolver()
+{
+	// Captured at 6ac13b27, before CRS resolution existed.
+	auto const full = QByteArray(
+		"c3be55d3cf05a17a75af8cbf3ad31505bdbce5e53360321f78e14d87ebf20ff2"
+	);
+	auto const operational = QByteArray(
+		"a18575ec58428cfd3b757a678da92f806e6abb6efbc4dbe6e762ec42b0b820fb"
+	);
+	auto const snapshot_sha256 = QByteArray(
+		"1f71e72edc1f7935c802abef05c8ab3efdd28637c954481b87ec56208e694e9f"
+	);
+	auto const bytes =
+		fixture(QStringLiteral("valid/custom-dyadic-epsg2927.oic"));
+	QVERIFY(!bytes.isEmpty());
+
+	auto verify = [&]() {
+		auto const result = imagery::OicCatalogReader::read(bytes);
+		QVERIFY2(result.accepted(), qPrintable(firstDiagnostic(result)));
+		auto const& source = result.catalog.sources.first();
+		QCOMPARE(source.tile_matrix_set.matrix_set.crs, QStringLiteral("EPSG:2927"));
+		QCOMPARE(source.full_fingerprint, full);
+		QCOMPARE(source.operational_fingerprint, operational);
+		QVERIFY(source.resolved_source);
+		auto const snapshot =
+			imagery::ImagerySourceSnapshotCodec::encode(*source.resolved_source);
+		QVERIFY(snapshot);
+		QCOMPARE(snapshot->sha256, snapshot_sha256);
+	};
+
+	QVERIFY(!imagery::hasCrsResolver());
+	verify();
+	imagery::ScopedCrsResolver resolver(&fakeCrsResolver);
+	verify();
 }
 
 QTEST_APPLESS_MAIN(OicCatalogTest)

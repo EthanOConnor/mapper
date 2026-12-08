@@ -25,6 +25,7 @@
 #include "core/objects/object.h"
 #include "core/symbols/line_symbol.h"
 #include "global.h"
+#include "imagery/crs_identity.h"
 #include "imagery/imagery_source_snapshot.h"
 #include "templates/online_raster_template.h"
 #include "util/util.h"
@@ -423,6 +424,57 @@ class OnlineRasterTemplateTest : public QObject
 		auto round_trip = online.mapToNominalSource(*map_point);
 		QVERIFY(round_trip);
 		QVERIFY(QLineF(*round_trip, nominal).length() < 1.0e-6);
+	}
+
+	void esriStatePlaneSourceUsesInstalledResolver()
+	{
+		// doStaticInitializations() installs the PROJ-backed CRS resolver.
+		QCOMPARE(imagery::resolveEsriCrs(QStringLiteral("ESRI:102100")), QStringLiteral("EPSG:3857"));
+		QCOMPARE(imagery::resolveEsriCrs(QStringLiteral("ESRI:102748")), QStringLiteral("ESRI:102748"));
+		QVERIFY(imagery::resolveEsriCrs(QStringLiteral("ESRI:102999")).isEmpty());
+
+		// WA state plane north (US survey feet), without an exact EPSG equivalent
+		imagery::TileMatrixSet matrix_set;
+		matrix_set.id = QStringLiteral("ArcGISCacheESRI102748");
+		matrix_set.crs = QStringLiteral("ESRI:102748");
+		for (int zoom = 0; zoom <= 2; ++zoom)
+		{
+			auto const dimension = qint64(1) << zoom;
+			matrix_set.matrices.push_back({
+				QString::number(zoom),
+				zoom,
+				1000.0 / dimension,
+				QPointF(1.0e6, 4.0e5),
+				QSize(4, 4),
+				256 * dimension,
+				128 * dimension,
+			});
+		}
+		auto source = sourceFixture();
+		source.tile_matrix_set = std::move(matrix_set);
+		QString error;
+		QVERIFY2(source.validate(&error), qPrintable(error));
+
+		Map map;
+		georeferenceUtmMap(map);
+		OnlineRasterTemplate online(snapshotFixture(source), &map);
+		online.setTemplateState(Template::Unloaded);
+		QVERIFY2(online.loadTemplateFile(), qPrintable(online.errorString()));
+
+		// 47.5 N, 122 W: easting first, about (1352043, 184569) ft
+		auto const lat_lon = LatLon{47.5, -122.0};
+		bool ok = false;
+		auto const source_point = ProjTransform(QStringLiteral("ESRI:102748")).forward(lat_lon, &ok);
+		QVERIFY(ok);
+		QVERIFY(qAbs(source_point.x() - 1352043.4) < 10.0);
+		QVERIFY(qAbs(source_point.y() - 184569.1) < 10.0);
+		auto const map_point = online.nominalSourceToMap(source_point);
+		QVERIFY(map_point);
+		auto const expected = map.getGeoreferencing().toMapCoordF(lat_lon, &ok);
+		QVERIFY(ok);
+		// Within 1 m (1 mm at 1:1000)
+		QVERIFY2(QLineF(QPointF(expected), *map_point).length() < 1.0,
+		         qPrintable(QStringLiteral("%1 mm off").arg(QLineF(QPointF(expected), *map_point).length())));
 	}
 
 	void windowHonorsMatrixLimits()

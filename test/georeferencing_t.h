@@ -107,6 +107,20 @@ private slots:
 	void testGridCompensationFactors_data();
 
 	/**
+	 * Tests the exact EPSG equivalence used for ESRI CRS codes in imagery.
+	 */
+	void testEquivalentEpsgCode();
+
+	void testEquivalentEpsgCode_data();
+
+	/**
+	 * Tests that imagery CRS identities (ESRI codes without an EPSG
+	 * equivalent, EPSG:4326 for OGC CRS84) transform with the east-west
+	 * coordinate first.
+	 */
+	void testImageryCrsAxisOrder();
+
+	/**
 	 * Tests the determination of the UTM zone from the given latitude and longitude.
 	 */
 	void testUTMZoneCalculation();

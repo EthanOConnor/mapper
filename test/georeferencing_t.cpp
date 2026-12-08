@@ -838,6 +838,71 @@ void GeoreferencingTest::testGeographicFrame()
 	QVERIFY(QLineF(loaded_projected, itrf_projected).length() < 0.001);
 }
 
+void GeoreferencingTest::testEquivalentEpsgCode_data()
+{
+	QTest::addColumn<QString>("spec");
+	QTest::addColumn<int>("epsg");
+	QTest::addColumn<bool>("horizontal");
+
+	// Equivalent definitions, apart from names (proj_identify: 70..90%)
+	QTest::newRow("ESRI:102100") << QStringLiteral("ESRI:102100") << 3857 << true;
+	QTest::newRow("ESRI:103000") << QStringLiteral("ESRI:103000") << 6421 << true;
+	QTest::newRow("ESRI:102039") << QStringLiteral("ESRI:102039") << 5070 << true;
+	QTest::newRow("EPSG:2285") << QStringLiteral("EPSG:2285") << 2285 << true;
+	// WA state plane feet: the false easting differs by 0.1 mm from
+	// EPSG:2285 (North) and EPSG:2286 (South) (proj_identify: 25%).
+	QTest::newRow("ESRI:102748") << QStringLiteral("ESRI:102748") << 0 << true;
+	QTest::newRow("ESRI:102749") << QStringLiteral("ESRI:102749") << 0 << true;
+	// No EPSG counterpart
+	QTest::newRow("ESRI:102003") << QStringLiteral("ESRI:102003") << 0 << true;
+	// Not a horizontal CRS
+	QTest::newRow("ESRI:115700") << QStringLiteral("ESRI:115700") << 0 << false;
+}
+
+void GeoreferencingTest::testEquivalentEpsgCode()
+{
+	QFETCH(QString, spec);
+	QFETCH(int, epsg);
+	QFETCH(bool, horizontal);
+
+	QCOMPARE(ProjTransform::crs(spec).isHorizontalCrs(), horizontal);
+	QCOMPARE(ProjTransform::equivalentEpsgCode(spec), epsg);
+}
+
+void GeoreferencingTest::testImageryCrsAxisOrder()
+{
+	auto const lat_lon = LatLon{47.5, -122.0};
+	bool ok = false;
+
+	// OGC CRS84 is normalized to EPSG:4326 by the imagery catalog. Both
+	// put longitude first in imagery coordinates.
+	for (auto const& spec : { QStringLiteral("EPSG:4326"), QStringLiteral("OGC:CRS84") })
+	{
+		ProjTransform transform(spec);
+		QVERIFY2(transform.isValid(), qPrintable(spec));
+		auto const point = transform.forward(lat_lon, &ok);
+		QVERIFY(ok);
+		QVERIFY2(qAbs(point.x() - lat_lon.longitude()) < 1e-9, qPrintable(spec));
+		QVERIFY2(qAbs(point.y() - lat_lon.latitude()) < 1e-9, qPrintable(spec));
+		auto const back = transform.inverse(QPointF{-122.0, 47.5}, &ok);
+		QVERIFY(ok);
+		QVERIFY(qAbs(back.latitude() - 47.5) < 1e-9);
+		QVERIFY(qAbs(back.longitude() - -122.0) < 1e-9);
+	}
+
+	// An ESRI identity which is retained by the imagery CRS resolver:
+	// easting before northing, in US survey feet. cs2cs (PROJ 9.8.1):
+	// 1352043.375 184569.110. The tolerance allows for datum operations.
+	ProjTransform esri(QStringLiteral("ESRI:102748"));
+	QVERIFY(esri.isValid());
+	auto const projected = esri.forward(lat_lon, &ok);
+	QVERIFY(ok);
+	QVERIFY2(qAbs(projected.x() - 1352043.375) < 10.0, qPrintable(QString::number(projected.x(), 'f', 3)));
+	QVERIFY2(qAbs(projected.y() - 184569.110) < 10.0, qPrintable(QString::number(projected.y(), 'f', 3)));
+}
+
+
+
 void GeoreferencingTest::testUTMZoneCalculation()
 {
 	QFETCH(double, latitude);

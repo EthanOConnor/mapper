@@ -444,9 +444,54 @@ int ProjTransform::identifyEpsgCode(const QString& crs_spec)
 	return code;
 }
 
+// static
+int ProjTransform::equivalentEpsgCode(const QString& crs_spec)
+{
+	auto const object = crs(crs_spec);
+	if (!object.isValid() || !proj_is_crs(object.pj))
+		return 0;
+
+	auto* ctx = object.context.get();
+	int* confidence = nullptr;
+	auto* matches = proj_identify(ctx, object.pj, "EPSG", nullptr, &confidence);
+	int code = 0;
+	if (matches)
+	{
+		auto const count = proj_list_get_count(matches);
+		for (int i = 0; i < count; ++i)
+		{
+			auto const match = ProjTransform{proj_list_get(ctx, matches, i), object.context};
+			if (!match.isValid()
+			    || proj_is_deprecated(match.pj)
+			    || !proj_is_equivalent_to_with_ctx(ctx, object.pj, match.pj, PJ_COMP_EQUIVALENT))
+				continue;
+			auto const* auth = proj_get_id_auth_name(match.pj, 0);
+			auto const* id = proj_get_id_code(match.pj, 0);
+			if (!auth || !id || qstrcmp(auth, "EPSG") != 0)
+				continue;
+			auto const candidate = QByteArray(id).toInt();
+			if (candidate <= 0 || (code != 0 && code != candidate))
+			{
+				code = 0;  // ambiguous
+				break;
+			}
+			code = candidate;
+		}
+		proj_list_destroy(matches);
+	}
+	proj_int_list_destroy(confidence);
+	return code;
+}
+
 bool ProjTransform::isValid() const noexcept
 {
 	return pj != nullptr;
+}
+
+bool ProjTransform::isHorizontalCrs() const
+{
+	auto const type = pj ? proj_get_type(pj) : PJ_TYPE_UNKNOWN;
+	return type == PJ_TYPE_PROJECTED_CRS || type == PJ_TYPE_GEOGRAPHIC_2D_CRS;
 }
 
 bool ProjTransform::isGeographic() const

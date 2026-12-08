@@ -96,7 +96,23 @@ struct ProjTransform
 	 */
 	static int identifyEpsgCode(const QString& crs_spec);
 	
+	/**
+	 * Returns the EPSG code of the CRS which is exactly equivalent to the
+	 * given CRS specification, e.g. 3857 for "ESRI:102100".
+	 *
+	 * Unlike identifyEpsgCode(), this does not rely on proj_identify's
+	 * confidence (which is never 100% across authorities, because names
+	 * differ). It accepts only a single, non-deprecated EPSG CRS for which
+	 * proj_is_equivalent_to() holds with PJ_COMP_EQUIVALENT, i.e. identical
+	 * definitions including axis order, apart from names. Returns 0
+	 * otherwise, e.g. for "ESRI:102748", whose false easting differs from
+	 * EPSG:2285 by 0.1 mm.
+	 */
+	static int equivalentEpsgCode(const QString& crs_spec);
+
 	bool isValid() const noexcept;
+	/// Returns true if this object is a projected or 2D geographic CRS.
+	bool isHorizontalCrs() const;
 	bool isGeographic() const;
 	
 	QPointF forward(const LatLon& lat_lon, bool* ok) const;
