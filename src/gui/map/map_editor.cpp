@@ -201,6 +201,17 @@
 #include "undo/undo_manager.h"
 
 #ifdef MAPPER_USE_GDAL
+#include <atomic>
+#include <memory>
+#include <optional>
+
+#include <QEventLoop>
+#include <QProgressDialog>
+#include <QThreadPool>
+
+#include "gdal/gdal_manager.h"
+#include "gdal/gdal_template.h"
+#include "gdal/mapper_vsi.h"
 #include "gdal/ogr_template.h"
 #endif
 
@@ -424,6 +435,54 @@ void keepMobilePageInsideSafeArea(MainWindow* window, QWidget* page,
 		QObject::connect(host_window, &QWindow::safeAreaMarginsChanged,
 		                 page, apply_margins);
 }
+
+#ifdef MAPPER_USE_GDAL
+/**
+ * Runs job on a pool thread behind a cancellable progress dialog, so that
+ * remote reads which the template then repeats on the application thread
+ * find their data in the /vsimapper/ cache instead of blocking the UI.
+ *
+ * job receives the cancellation predicate and returns an error message
+ * (empty on success). Returns nullopt when the user cancelled.
+ */
+std::optional<QString> runRemoteJob(
+	QWidget* parent, const QString& label,
+	std::function<QString(const std::function<bool()>&)> job)
+{
+	// Binds /vsimapper/ to the application's TileNetworkManager, on this
+	// (the application) thread, before the pool thread uses it.
+	GdalManager();
+	auto cancel = std::make_shared<std::atomic_bool>(false);
+	QProgressDialog progress(label, MapEditorController::tr("Cancel"), 0, 0, parent);
+	progress.setWindowModality(Qt::WindowModal);
+	progress.setMinimumDuration(400);
+	QEventLoop loop;
+	QPointer<QEventLoop> guarded_loop(&loop);
+	auto result = std::make_shared<std::optional<QString>>();
+	QObject::connect(&progress, &QProgressDialog::canceled, &loop, [cancel] {
+		cancel->store(true);
+	});
+	QThreadPool::globalInstance()->start([job = std::move(job), cancel, result, guarded_loop] {
+		auto const error = job([cancel] { return cancel->load(); });
+		if (auto* application = QCoreApplication::instance())
+		{
+			QMetaObject::invokeMethod(application, [result, error, guarded_loop] {
+				*result = error;
+				if (guarded_loop)
+					guarded_loop->quit();
+			}, Qt::QueuedConnection);
+		}
+	});
+	if (!*result)
+		loop.exec();
+	if (cancel->load() || !*result)
+	{
+		cancel->store(true);
+		return std::nullopt;
+	}
+	return *result;
+}
+#endif
 
 }  // namespace
 
@@ -2964,6 +3023,70 @@ void MapEditorController::addOnlineImageryClicked()
 		window->currentPath());
 	if (dialog.exec() != QDialog::Accepted)
 		return;
+
+	if (auto const& remote = dialog.selectedRemoteFile())
+	{
+		// A cloud-optimized GeoTIFF or FlatGeobuf file in its own CRS, read
+		// by GDAL through Mapper's network stack. For Map Studio raster
+		// templates, the rendered tiles remain the fallback.
+		QString remote_error;
+#ifdef MAPPER_USE_GDAL
+		auto const path = MapperVsi::pathForUrl(remote->url);
+		auto const label = tr("Reading %1 from %2…").arg(remote->url.fileName(), remote->url.host());
+		std::optional<QString> prefetched;
+		if (path.isEmpty())
+			prefetched = tr("This URL cannot be opened as a remote file.");
+		else if (remote->kind == OnlineImageryDialog::RemoteFile::Vector)
+		{
+			// Fetch exactly the features the import will read, with the
+			// same spatial filter, off the application thread.
+			auto const filter = OgrTemplate::remoteSpatialFilter(*map);
+			auto const crs_spec = map->getGeoreferencing().getProjectedCRSSpec();
+			prefetched = runRemoteJob(window, label, [path, crs_spec, filter](auto const& is_cancelled) {
+				return OgrTemplate::prefetchRemoteFeatures(path, crs_spec, filter, is_cancelled);
+			});
+		}
+		else
+		{
+			prefetched = runRemoteJob(window, label, [path](auto const& is_cancelled) {
+				return MapperVsi::prefetch(path, is_cancelled);
+			});
+		}
+		if (!prefetched)
+			return;  // cancelled
+		remote_error = *prefetched;
+		if (remote_error.isEmpty())
+		{
+			std::unique_ptr<Template> remote_template;
+			if (remote->kind == OnlineImageryDialog::RemoteFile::Vector)
+				remote_template = std::make_unique<OgrTemplate>(path, map);
+			else
+				remote_template = std::make_unique<GdalTemplate>(path, map);
+			if (remote_template->setupAndLoad(window, map_widget->getMapView()))
+			{
+				map->addTemplate(-1, std::move(remote_template));
+				hideAllTemplates(false);
+				showTemplateWindow(true);
+				return;
+			}
+			remote_error = remote_template->errorString();
+		}
+#else
+		remote_error = tr("This build cannot read remote GeoTIFF or FlatGeobuf files.");
+#endif
+		if (!dialog.hasSelectedSource())
+		{
+			QMessageBox::warning(
+				window,
+				tr("Could not add online imagery"),
+				remote_error);
+			return;
+		}
+		window->showStatusBarMessage(
+			tr("The full-resolution image could not be opened (%1). "
+			   "Using map tiles instead.").arg(remote_error),
+			8000);
+	}
 
 	QString error;
 	auto snapshot = imagery::ImagerySourceSnapshotCodec::encode(

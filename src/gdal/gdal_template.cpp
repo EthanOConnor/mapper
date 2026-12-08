@@ -24,6 +24,7 @@
 #include <cmath>
 #include <climits>
 #include <iterator>
+#include <optional>
 
 #include <Qt>
 #include <QtGlobal>
@@ -56,6 +57,7 @@
 #include "gdal/gdal_file.h"
 #include "gdal/gdal_image_reader.h"
 #include "gdal/gdal_manager.h"
+#include "gdal/mapper_vsi.h"
 #include "gui/util_gui.h"
 #include "util/transformation.h"
 #include "util/util.h"
@@ -226,6 +228,14 @@ const char* GdalTemplate::getTemplateType() const
 
 Template::LookupResult GdalTemplate::tryToFindTemplateFile(const QString& map_path)
 {
+	if (MapperVsi::isMapperVsiPath(template_path))
+	{
+		// A remote raster: finding it must not touch the network. Whether it
+		// can be read (permissions, offline cache) is decided on load.
+		if (template_state != Loaded)
+			template_state = Unloaded;
+		return FoundByAbsPath;
+	}
 #if defined(Q_OS_IOS)
 	const auto resolved_path =
 		AppleDocumentAccess::resolvedAuxiliaryDocumentPath(template_path);
@@ -262,6 +272,8 @@ Template::LookupResult GdalTemplate::tryToFindTemplateFile(const QString& map_pa
 
 bool GdalTemplate::fileExists() const
 {
+	if (MapperVsi::isMapperVsiPath(getTemplatePath()))
+		return true;
 	return GdalFile::exists(getTemplatePath().toUtf8())
 	       || TemplateImage::fileExists();
 }
@@ -281,10 +293,12 @@ QSize GdalTemplate::getRasterPixelSize() const
 
 bool GdalTemplate::loadTemplateFileImpl()
 {
+	auto const remote = MapperVsi::isMapperVsiPath(template_path);
 	GdalImageReader reader(template_path);
 	if (!reader.canRead())
 	{
-		setErrorString(reader.errorString());
+		auto const remote_error = remote ? MapperVsi::lastOpenError() : QString();
+		setErrorString(remote_error.isEmpty() ? reader.errorString() : remote_error);
 		return false;
 	}
 
@@ -294,6 +308,13 @@ bool GdalTemplate::loadTemplateFileImpl()
 	auto georef_options = findAvailableGeoreferencing(reader.readGeoTransform());
 	auto const can_use_tiled_source = !raster_info.block_size.isEmpty()
 	                                  && raster_info.image_format != QImage::Format_Invalid;
+	if (remote && !can_use_tiled_source)
+	{
+		// The untiled path reads the whole raster at once. For a remote file
+		// that is a full download on the UI thread; refuse it instead.
+		setErrorString(tr("Remote rasters must be tiled 8-bit grayscale, palette, RGB or RGBA images."));
+		return false;
+	}
 	if (can_use_tiled_source)
 	{
 		GdalManager();
@@ -780,6 +801,11 @@ QImage GdalTemplate::readTileImage(
 	}
 
 	CPLErrorReset();
+	// Lets a /vsimapper/ read that waits for the network give up as soon as
+	// the tile is no longer wanted (view moved, template unloaded).
+	std::optional<MapperVsi::CancellationScope> network_cancellation;
+	if (cancellation)
+		network_cancellation.emplace([cancellation] { return cancellation->isCancelled(); });
 	auto bands = raster_info.bands;
 	auto result = dataset->RasterIO(
 		GF_Read,

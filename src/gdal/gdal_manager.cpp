@@ -27,24 +27,83 @@
 // IWYU pragma: no_include <type_traits>
 
 #include <cpl_conv.h>
+#include <cpl_error.h>
+#include <cpl_http.h>
+#include <cpl_vsi.h>
 #include <gdal.h>
 #include <ogr_srs_api.h>  // IWYU pragma: keep
 // IWYU pragma: no_include <gdal_version.h>
 
 #include <QtGlobal>
 #include <QByteArray>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QLatin1String>
 #include <QSettings>
 #include <QString>
 #include <QStringList>
+#include <QThread>
 #include <QVariant>
 
 #include "gdal/gdal_extensions.h"
+#include "gdal/mapper_vsi.h"
+#include "imagery/tile_network_manager.h"
 
 
 namespace OpenOrienteering {
+
+namespace {
+
+/**
+ * Answers every CPLHTTPFetch() with an error instead of going to curl.
+ *
+ * GDAL returns to curl when a fetch callback returns null, so this must
+ * return a result.
+ */
+CPLHTTPResult* refuseGdalHttpFetch(
+	const char* url, CSLConstList, GDALProgressFunc, void*,
+	CPLHTTPFetchWriteFunc, void*, void*)
+{
+	auto* result = static_cast<CPLHTTPResult*>(CPLCalloc(1, sizeof(CPLHTTPResult)));
+	result->nStatus = 1;
+	result->pszErrBuf = CPLStrdup("Mapper does not let GDAL access the network");
+	CPLError(CE_Failure, CPLE_AppDefined,
+	         "Mapper does not let GDAL access the network: %s", url ? url : "");
+	return result;
+}
+
+/**
+ * Disables GDAL's own network access.
+ *
+ * Our GDAL is built with curl (vcpkg "recommended-features"), which installs
+ * the /vsicurl/ family of filesystems and lets drivers (HTTP, WMS, WMTS,
+ * VRT sources, ...) fetch with CPLHTTPFetch(). Mapper never uses them: remote
+ * files go through /vsimapper/ and TileNetworkManager. Left enabled, a
+ * user-supplied dataset name or content (a /vsicurl/ template path in a map
+ * file, a VRT or WMS XML referencing remote sources, "/vsicurl?header_file=")
+ * would bypass imagery network permissions, offline mode and proxy handling.
+ *
+ * Without a handler, such paths fall back to the local file system, where
+ * they do not exist.
+ */
+void disableGdalNetworkAccess()
+{
+	for (auto const* prefix : {
+		     "/vsicurl/", "/vsicurl?", "/vsicurl_streaming/",
+		     "/vsis3/", "/vsis3_streaming/", "/vsigs/", "/vsigs_streaming/",
+		     "/vsiaz/", "/vsiaz_streaming/", "/vsiadls/",
+		     "/vsioss/", "/vsioss_streaming/",
+		     "/vsiswift/", "/vsiswift_streaming/", "/vsiwebhdfs/",
+	     })
+	{
+		VSIRemovePluginHandler(prefix);
+	}
+	CPLHTTPSetFetchCallback(refuseGdalHttpFetch, nullptr);
+}
+
+}  // namespace
+
 
 class GdalManager::GdalManagerPrivate
 {
@@ -79,6 +138,7 @@ public:
 		if (!CPLGetConfigOption("GDAL_CACHEMAX", nullptr))
 			CPLSetConfigOption("GDAL_CACHEMAX", "128MB");
 		GDALAllRegister();
+		disableGdalNetworkAccess();
 
 		// Prefer LIBMKL driver to the KML driver if available
 		if (GDALGetDriverByName("LIBKML") != nullptr)
@@ -434,6 +494,15 @@ GdalManager::GdalManager()
 {
 	static GdalManagerPrivate manager;
 	p = &manager;
+	// Route /vsimapper/ through the application's imagery network. Only the
+	// application thread may obtain that instance; templates construct a
+	// GdalManager there before opening anything.
+	auto const* application = QCoreApplication::instance();
+	if (!MapperVsi::isBound() && application
+	    && QThread::currentThread() == application->thread())
+	{
+		MapperVsi::install(imagery::TileNetworkManager::instance());
+	}
 }
 
 void GdalManager::configure()

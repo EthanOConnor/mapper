@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <iosfwd>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <utility>
 
@@ -177,8 +178,53 @@ const char* OgrTemplate::getTemplateType() const
 }
 
 
+QRectF OgrTemplate::remoteSpatialFilter(const Map& map)
+{
+	auto const& georef = map.getGeoreferencing();
+	if (georef.getState() != Georeferencing::Geospatial || map.getNumObjects() == 0)
+		return {};
+	// Helper symbols count: any object marks an area of interest.
+	auto const extent = map.calculateExtent(true, false, nullptr);
+	if (!extent.isValid())
+		return {};  // Nothing with an extent: read everything.
+	auto min_x = std::numeric_limits<double>::max();
+	auto min_y = min_x;
+	auto max_x = std::numeric_limits<double>::lowest();
+	auto max_y = max_x;
+	for (auto const& corner : { extent.topLeft(), extent.topRight(),
+	                            extent.bottomLeft(), extent.bottomRight() })
+	{
+		auto const point = georef.toProjectedCoords(MapCoordF(corner));
+		min_x = std::min(min_x, point.x());
+		min_y = std::min(min_y, point.y());
+		max_x = std::max(max_x, point.x());
+		max_y = std::max(max_y, point.y());
+	}
+	// Room to extend the map without reloading the template: a quarter of
+	// the extent on each side, at least 500 m.
+	auto const margin = std::max(500.0, 0.25 * std::max(max_x - min_x, max_y - min_y));
+	return QRectF(QPointF(min_x - margin, min_y - margin),
+	              QPointF(max_x + margin, max_y + margin));
+}
+
+
+QString OgrTemplate::prefetchRemoteFeatures(const QString& path, const QString& crs_spec,
+                                            const QRectF& filter, const std::function<bool()>& is_cancelled)
+{
+	return OgrFileImport::prefetchFeatures(path, crs_spec, filter, is_cancelled);
+}
+
+
 Template::LookupResult OgrTemplate::tryToFindTemplateFile(const QString& map_path)
 {
+	if (hasRemoteTemplatePath())
+	{
+		// Remote vector data: finding it must not touch the network. Whether
+		// it can be read (permissions, offline cache) is decided on load.
+		if (template_state != Loaded)
+			template_state = Unloaded;
+		return FoundByAbsPath;
+	}
 #if defined(Q_OS_IOS)
 	const auto resolved_path =
 		AppleDocumentAccess::resolvedAuxiliaryDocumentPath(template_path);
@@ -215,6 +261,8 @@ Template::LookupResult OgrTemplate::tryToFindTemplateFile(const QString& map_pat
 
 bool OgrTemplate::fileExists() const
 {
+	if (hasRemoteTemplatePath())
+		return true;
 	return GdalFile::exists(getTemplatePath().toUtf8())
 	       || TemplateMap::fileExists();
 }
@@ -292,6 +340,14 @@ try
 	
 	auto data_georef = std::unique_ptr<Georeferencing>();
 	auto& initial_georef = map->getGeoreferencing();
+	if (hasRemoteTemplatePath() && initial_georef.getState() != Georeferencing::Geospatial)
+	{
+		// Deriving a georeferencing from the data would scan all features.
+		setErrorString(tr("Remote vector data can only be shown in a georeferenced "
+		                  "map whose coordinate reference system it can be "
+		                  "transformed to."));
+		return false;
+	}
 	if (initial_georef.getState() != Georeferencing::Geospatial)
 	{
 		data_georef = getDataGeoreferencing(template_path, initial_georef);
@@ -324,6 +380,17 @@ try
 			track_crs_spec = Georeferencing::geographic_crs_spec;
 			return true;
 		}
+	}
+	
+	if (hasRemoteTemplatePath())
+	{
+		// The fallbacks below scan all features (average coordinates) and
+		// ask for manual positioning. Remote data is read only in the map's
+		// CRS, with a spatial filter.
+		setErrorString(tr("Remote vector data can only be shown in a georeferenced "
+		                  "map whose coordinate reference system it can be "
+		                  "transformed to."));
+		return false;
 	}
 	
 	// Is the template's SRS orthographic, or can it be converted?
@@ -370,6 +437,12 @@ catch (FileFormatException& e)
 bool OgrTemplate::loadTemplateFileImpl()
 try
 {
+	if (hasRemoteTemplatePath() && !is_georeferenced)
+	{
+		setErrorString(tr("Invalid template configuration."));
+		return false;
+	}
+	
 	if (explicit_georef_pending)
 	{
 		// Need to create an orthographic projection during data loading.
@@ -404,6 +477,12 @@ try
 	
 	const auto pp0 = new_template_map->getGeoreferencing().getProjectedRefPoint();
 	importer.setGeoreferencingImportEnabled(false);
+	if (hasRemoteTemplatePath())
+	{
+		// Only the features near the map are fetched. The filter is
+		// recomputed on every load and not saved.
+		importer.setSpatialFilter(remoteSpatialFilter(*map));
+	}
 	if (!importer.doImport())
 	{
 		setErrorString(importer.warnings().back());

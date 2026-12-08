@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <limits>
 
 #include <QByteArray>
@@ -41,6 +42,14 @@ enum class NetworkPayloadKind
 {
 	TileImage,
 	JsonDocument,
+	/**
+	 * One HTTP byte range of a remote file (cloud-optimized raster or vector).
+	 *
+	 * Qt's HTTP cache neither serves Range requests nor stores 206 replies, so
+	 * byte ranges bypass it: offline mode answers OfflineMiss without network
+	 * access, and callers keep blocks with storeCacheBlobs().
+	 */
+	ByteRange,
 };
 
 struct TileNetworkRequest
@@ -58,6 +67,16 @@ struct TileNetworkRequest
 	QByteArray if_modified_since;
 	/** Zero uses Config::max_response_bytes. */
 	qint64 max_response_bytes = 0;
+	/** ByteRange only: first and last byte (inclusive) of the range. */
+	qint64 range_first = -1;
+	qint64 range_last = -1;
+	/**
+	 * ByteRange only: an entity tag sent as If-Range. A 200 reply (the
+	 * server has a different file now) is aborted at its headers and
+	 * reported as PermanentError with http_status 200 and the new etag,
+	 * without downloading the file.
+	 */
+	QByteArray if_range;
 	/**
 	 * Ephemeral credential injected by TileNetworkManager for an explicitly
 	 * trusted origin. Never serialized into an imagery source or map.
@@ -92,6 +111,8 @@ struct TileNetworkResult
 	QUrl final_url;
 	QByteArray etag;
 	QByteArray last_modified;
+	/** Raw Content-Range response header, for ByteRange requests. */
+	QByteArray content_range;
 	int http_status = 0;
 	bool from_cache = false;
 	/** Rejected because a network destination was private/non-global. */
@@ -138,6 +159,17 @@ Q_OBJECT
 
 public:
 	using Token = quint64;
+	/**
+	 * Receives a result on the manager's network thread.
+	 *
+	 * It must not block and must not wait for any other thread. It may call
+	 * submitDirect(), cancel(), and the cache-blob functions, which only queue.
+	 */
+	using DirectCallback = std::function<void(Token, const TileNetworkResult&)>;
+	/** Cache blobs, in key order; a null QByteArray for a missing key. */
+	using CacheBlobsCallback = std::function<void(const QVector<QByteArray>&)>;
+	/** Scheme of the synthetic keys accepted by the cache-blob functions. */
+	static constexpr char cache_blob_scheme[] = "mapper-range";
 
 	struct Config
 	{
@@ -197,6 +229,31 @@ public:
 	static bool isPublicDestinationAddress(const QHostAddress& address);
 
 	Token submit(TileNetworkRequest request);
+	/**
+	 * Submits a request whose result goes to callback on the network thread,
+	 * not through finished().
+	 *
+	 * This is for callers that block a thread, possibly the application
+	 * thread, until the result arrives (GDAL VSI reads). The application
+	 * thread's event loop is never involved, so such a wait cannot deadlock on
+	 * it: direct requests do not take result-delivery slots, which only the
+	 * application thread releases. The callback runs exactly once, with
+	 * Cancelled when the manager shuts down first. Private-network rejections
+	 * are also emitted through finished() so that pending-origin review sees
+	 * them. All policy (offline mode, private origins, credentials, redirects,
+	 * limits) applies as for submit().
+	 */
+	Token submitDirect(TileNetworkRequest request, DirectCallback callback);
+
+	/**
+	 * Stores blobs in the shared HTTP disk cache under synthetic keys.
+	 *
+	 * Keys must use cache_blob_scheme, so they never collide with HTTP
+	 * responses. The cache's size limit and eviction apply. Asynchronous.
+	 */
+	void storeCacheBlobs(QVector<QUrl> keys, QVector<QByteArray> blobs);
+	/** Looks up cache blobs; callback runs on the network thread. */
+	void lookupCacheBlobs(QVector<QUrl> keys, CacheBlobsCallback callback);
 	void cancel(Token token);
 	void cancelClient(
 		quint64 client_id,
@@ -218,6 +275,8 @@ public:
 	void clearBearerCredentials();
 
 signals:
+	/** Emitted at the start of destruction, on the manager's thread. */
+	void aboutToShutDown();
 	void offlineModeChanged(bool offline);
 	void privateOriginApprovalChanged(
 		const QString& origin,

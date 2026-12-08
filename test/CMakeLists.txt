@@ -271,6 +271,8 @@ if(Mapper_USE_GDAL)
 	target_link_libraries(ogr_file_format_t PRIVATE mapper-gdal GDAL::GDAL)
 	add_system_test(tile_matrix_set_gdal_t)
 	target_link_libraries(tile_matrix_set_gdal_t PRIVATE mapper-gdal GDAL::GDAL Mapper::ImageryCore)
+	add_system_test(mapper_vsi_t)
+	target_link_libraries(mapper_vsi_t PRIVATE mapper-gdal GDAL::GDAL Mapper::ImageryNetwork Qt6::Network)
 endif()
 add_system_test(map_t)
 add_system_test(map_hub_protocol_fixture_t)
@@ -315,6 +317,10 @@ set_tests_properties(frame_pipeline_t PROPERTIES RUN_SERIAL TRUE)
 # and deliberately held replies. Run it without competing test processes so
 # hosted scheduler load cannot perturb its controlled delivery boundaries.
 set_tests_properties(tile_network_manager_t PROPERTIES RUN_SERIAL TRUE)
+if(Mapper_USE_GDAL)
+	# Loopback range server plus deliberately held replies, like above.
+	set_tests_properties(mapper_vsi_t PROPERTIES RUN_SERIAL TRUE)
+endif()
 
 # Manual parity helper used to compare exact upstream and modernization
 # checkpoints without adding another product-facing export path.

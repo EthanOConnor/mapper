@@ -36,6 +36,8 @@ private slots:
   void preservesNativeAndWebMercatorMatrixSemantics();
   void rejectsManifestLayersWithoutMatrixMetadata();
   void replacesAuthorizedProjectCatalogsWithoutStaleEntries();
+  void carriesValidatedCogMetadata();
+  void keepsRasterCatalogWithVectorTemplates();
 };
 
 #endif

@@ -27,6 +27,12 @@ namespace OpenOrienteering::imagery {
 enum class ManualImageryOutcome
 {
 	Direct,
+	/**
+	 * A single remote file read through GDAL by HTTP range requests
+	 * (cloud-optimized GeoTIFF, FlatGeobuf vector data).
+	 * See ManualImageryDiscoveryResult::remote_file_url and input_kind.
+	 */
+	RemoteFile,
 	NeedsDiscovery,
 	Unsupported,
 	Invalid,
@@ -40,6 +46,7 @@ enum class ManualImageryInputKind
 	Wms,
 	Wmts,
 	CloudOptimizedGeoTiff,
+	FlatGeobuf,
 	Unknown,
 };
 
@@ -84,6 +91,8 @@ struct ManualImageryDiscoveryResult
 	QString suggested_name;
 	QUrl service_url;
 	QUrl discovery_url;
+	/** For RemoteFile: the file's URL, opened without credentials. */
+	QUrl remote_file_url;
 	QVector<ManualImageryWarning> warnings;
 	QStringList likely_secret_parameters;
 	std::optional<ResolvedImagerySource> source;

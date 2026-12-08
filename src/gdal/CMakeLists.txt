@@ -28,6 +28,7 @@ set(MAPPER_GDAL_SOURCES
   gdal_settings_page.cpp
   gdal_template.cpp
   kmz_groundoverlay_export.cpp
+  mapper_vsi.cpp
   ogr_file_format.cpp
   ogr_template.cpp
   mapper-osmconf.ini
@@ -48,7 +49,7 @@ target_compile_definitions(mapper-gdal INTERFACE MAPPER_USE_GDAL)
 
 target_include_directories(mapper-gdal PRIVATE "${PROJECT_SOURCE_DIR}/src")
 
-target_link_libraries(mapper-gdal PRIVATE GDAL::GDAL Qt6::Core Qt6::Gui Qt6::Widgets Mapper_Common)
+target_link_libraries(mapper-gdal PRIVATE GDAL::GDAL Qt6::Core Qt6::Gui Qt6::Widgets Mapper_Common Mapper::ImageryNetwork)
 
 set_target_properties(mapper-gdal PROPERTIES PREFIX "")
 

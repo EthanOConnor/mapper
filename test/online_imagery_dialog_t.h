@@ -21,6 +21,9 @@ private slots:
 	void switchingToCatalogCancelsStaleDiscovery();
 	void arcGisDiscoveryUsesConfiguredReferer();
 	void exposesMapHubProviderBeforeAdvancedPaths();
+	void selectsManualCogAsRemoteFile();
+	void prefersEightBitCatalogCogOverTiles();
+	void selectsVectorLayersAsRemoteFiles();
 };
 
 #endif

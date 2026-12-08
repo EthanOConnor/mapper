@@ -7,6 +7,7 @@
 #include "map_hub_imagery_catalog.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include <QCryptographicHash>
 #include <QJsonArray>
@@ -175,6 +176,54 @@ bool addMatrixSet(
 		return false;
 	}
 	return true;
+}
+
+/**
+ * The G16 `cog` object of a layer, reduced to what Mapper uses, or an empty
+ * object when absent or not acceptable.
+ *
+ * A COG is additive: an unusable one leaves the tile layer intact. Its URL
+ * must be a credential-free endpoint on the exact Map Studio origin, so the
+ * bearer credential that TileNetworkManager attaches for that origin is
+ * never sent elsewhere.
+ */
+QJsonObject cogMetadata(const QJsonObject& layer, const QUrl& manifest_url)
+{
+	auto const cog = layer.value(QStringLiteral("cog")).toObject();
+	if (cog.isEmpty())
+		return {};
+	auto const url = QUrl(cog.value(QStringLiteral("url")).toString(), QUrl::StrictMode);
+	auto const size = cog.value(QStringLiteral("size_bytes")).toDouble(-1);
+	auto const data_type = cog.value(QStringLiteral("data_type")).toString();
+	auto const crs = cog.value(QStringLiteral("crs")).toString();
+	if (!isCredentialFreeMapHubEndpoint(url, manifest_url)
+	    || url.path().isEmpty()
+	    || size < 1 || size > 9.0e15 || size != std::floor(size)
+	    || data_type.isEmpty() || data_type.size() > 32
+	    || crs.isEmpty() || crs.size() > 16384)
+		return {};
+	QJsonObject result {
+		{ QStringLiteral("url"), url.toString(QUrl::FullyEncoded) },
+		{ QStringLiteral("crs"), crs },
+		{ QStringLiteral("sizeBytes"), size },
+		{ QStringLiteral("dataType"), data_type },
+	};
+	for (auto const& pair : {
+		std::pair { "bands", "bands" },
+		std::pair { "width", "width" },
+		std::pair { "height", "height" },
+	})
+	{
+		auto const value = cog.value(QString::fromLatin1(pair.first));
+		if (value.isDouble() && value.toDouble() >= 1)
+			result.insert(QString::fromLatin1(pair.second), value);
+	}
+	auto const bounds = cog.value(QStringLiteral("bounds_native")).toArray();
+	if (bounds.size() == 4
+	    && std::all_of(bounds.begin(), bounds.end(),
+	                   [](const QJsonValue& v) { return v.isDouble(); }))
+		result.insert(QStringLiteral("boundsNative"), bounds);
+	return result;
 }
 
 }  // namespace
@@ -367,6 +416,9 @@ QJsonObject MapHubImageryCatalog::catalogDocument(
 		auto const bbox = bboxMetadata(layer);
 		for (auto it = bbox.begin(); it != bbox.end(); ++it)
 			metadata.insert(it.key(), it.value());
+		auto const cog = cogMetadata(layer, trusted_manifest_url);
+		if (!cog.isEmpty())
+			metadata.insert(QStringLiteral("cog"), cog);
 		source.insert(
 			QStringLiteral("extensions"),
 			QJsonObject { { QString::fromLatin1(map_hub_extension), metadata } });
@@ -405,9 +457,14 @@ QJsonObject MapHubImageryCatalog::tileLayerFromMapStudioTemplate(
 	const QJsonObject& map_studio_template)
 {
 	auto const& t = map_studio_template;
+	// G16b vector templates have no tile URL. Marked as such, they are
+	// skipped by catalogDocument() instead of invalidating the manifest.
+	auto const is_vector =
+		t.value(QStringLiteral("kind")).toString() == QLatin1String("vector");
 	QJsonObject layer {
 		{ QStringLiteral("id"), t.value(QStringLiteral("id")) },
-		{ QStringLiteral("type"), QStringLiteral("raster") },
+		{ QStringLiteral("type"),
+		  is_vector ? QStringLiteral("vector") : QStringLiteral("raster") },
 		{ QStringLiteral("title"), t.value(QStringLiteral("title")) },
 		{ QStringLiteral("generation_token"), t.value(QStringLiteral("generation_token")) },
 		{ QStringLiteral("url_template"), t.value(QStringLiteral("tile_url_template")) },
@@ -433,6 +490,11 @@ QJsonObject MapHubImageryCatalog::tileLayerFromMapStudioTemplate(
 		if (value.isString() && !value.toString().isEmpty())
 			layer.insert(QString::fromLatin1(key), value);
 	}
+	// G16: an optional native-CRS cloud-optimized GeoTIFF of the same
+	// template, validated by catalogDocument().
+	auto const cog = t.value(QStringLiteral("cog"));
+	if (cog.isObject())
+		layer.insert(QStringLiteral("cog"), cog);
 	return layer;
 }
 
@@ -478,6 +540,48 @@ QJsonObject MapHubImageryCatalog::accountCatalogFromMapStudio(
 		{ QStringLiteral("catalog_generation"), generation },
 		{ QStringLiteral("layers"), layers },
 	};
+}
+
+
+QVector<MapStudioVectorLayer> MapHubImageryCatalog::vectorLayersFromMapStudio(
+	const QJsonArray& templates, const QString& server_url)
+{
+	QVector<MapStudioVectorLayer> layers;
+	auto const origin = QUrl(server_url);
+	if (!origin.isValid()
+	    || !MapHubApiClient::isAcceptableServerUrl(origin.adjusted(
+		       QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment)))
+		return layers;
+	for (auto const& value : templates)
+	{
+		auto const t = value.toObject();
+		if (t.value(QStringLiteral("kind")).toString() != QLatin1String("vector"))
+			continue;
+		auto const vector = t.value(QStringLiteral("vector")).toObject();
+		MapStudioVectorLayer layer;
+		layer.id = t.value(QStringLiteral("id")).toString();
+		layer.title = t.value(QStringLiteral("title")).toString();
+		layer.map_id = t.value(QStringLiteral("map_id")).toString();
+		layer.description = t.value(QStringLiteral("description")).toString();
+		layer.attribution = t.value(QStringLiteral("attribution")).toString();
+		layer.url = QUrl(vector.value(QStringLiteral("url")).toString(), QUrl::StrictMode);
+		layer.crs = vector.value(QStringLiteral("crs")).toString();
+		layer.geometry_type = vector.value(QStringLiteral("geometry_type")).toString();
+		auto const size = vector.value(QStringLiteral("size_bytes")).toDouble(-1);
+		auto const count = vector.value(QStringLiteral("feature_count")).toDouble(-1);
+		if (layer.id.isEmpty()
+		    || !isCredentialFreeMapHubEndpoint(layer.url, origin)
+		    || layer.url.path().isEmpty()
+		    || size < 1 || size > 9.0e15 || size != std::floor(size))
+			continue;
+		layer.size_bytes = qint64(size);
+		if (count >= 0 && count <= 9.0e15 && count == std::floor(count))
+			layer.feature_count = qint64(count);
+		if (layer.title.isEmpty())
+			layer.title = layer.url.fileName();
+		layers.push_back(std::move(layer));
+	}
+	return layers;
 }
 
 

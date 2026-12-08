@@ -59,7 +59,28 @@ public:
 		QString map_path = {});
 	~OnlineImageryDialog() override;
 
+	/**
+	 * A remote file opened through GDAL (MapperVsi), in its own CRS.
+	 */
+	struct RemoteFile
+	{
+		enum Kind { Raster, Vector };
+		Kind kind = Raster;
+		QUrl url;
+	};
+
+	/** True when selectedSource() may be called. */
+	bool hasSelectedSource() const;
 	const imagery::ResolvedImagerySource& selectedSource() const;
+
+	/**
+	 * The remote file to open, preferred over selectedSource().
+	 *
+	 * A user-entered COG URL has only this. A Map Studio template with an
+	 * 8-bit COG has both; selectedSource() is then the XYZ fallback.
+	 */
+	const std::optional<RemoteFile>& selectedRemoteFile() const;
+
 	QString displayName() const;
 
 private:
@@ -69,6 +90,7 @@ private:
 	void cancelManualDiscovery();
 	void showCatalogSource(
 		const imagery::ImagerySourceHandle& handle);
+	void showVectorLayer(const QModelIndex& source_index);
 	void showManualPage();
 	void classifyManual();
 	void scheduleManualClassification();
@@ -96,6 +118,9 @@ private:
 		imagery::ResolvedImagerySource source,
 		const QString& suggested_name);
 	void clearSelectedSource();
+	void setSelectedRemoteFile(
+		RemoteFile file,
+		const QString& suggested_name);
 	imagery::ManualTiledSourceSettings manualSettings(
 		QString* error) const;
 	QVector<QUrl> selectedRequestUrls() const;
@@ -111,6 +136,7 @@ private:
 	imagery::ManualImageryDiscoveryResult manual_result_;
 	std::optional<imagery::ImagerySourceHandle> selected_handle_;
 	std::optional<imagery::ResolvedImagerySource> selected_source_;
+	std::optional<RemoteFile> selected_remote_file_;
 	QString map_path_;
 	QString map_hub_server_url_;
 	QString map_hub_project_id_;

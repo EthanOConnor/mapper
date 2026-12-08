@@ -19,9 +19,11 @@
 #include <QStackedWidget>
 #include <QTemporaryDir>
 #include <QTreeView>
+#include <QUrl>
 #include <QtTest>
 
 #include "gui/imagery/online_imagery_dialog.h"
+#include "gui/imagery/imagery_source_model.h"
 #include "imagery/imagery_catalog_store.h"
 
 using namespace OpenOrienteering;
@@ -38,9 +40,9 @@ imagery::TileNetworkManager::Config configFor(
 	return config;
 }
 
-QByteArray catalogBytes()
+QByteArray catalogBytes(const QJsonObject& source_extensions = {})
 {
-	return QJsonDocument(QJsonObject {
+	auto document = QJsonObject {
 		{ QStringLiteral("format"),
 		  QStringLiteral("org.openorienteering.imagery-catalog") },
 		{ QStringLiteral("version"), 1 },
@@ -69,7 +71,30 @@ QByteArray catalogBytes()
 					  "OGC/1.0/WebMercatorQuad") },
 			},
 		} },
-	}).toJson(QJsonDocument::Compact);
+	};
+	if (!source_extensions.isEmpty())
+	{
+		auto sources = document.value(QStringLiteral("sources")).toArray();
+		auto source = sources.at(0).toObject();
+		source.insert(QStringLiteral("extensions"), source_extensions);
+		sources.replace(0, source);
+		document.insert(QStringLiteral("sources"), sources);
+	}
+	return QJsonDocument(document).toJson(QJsonDocument::Compact);
+}
+
+QJsonObject cogExtension(const QString& url, const QString& data_type)
+{
+	return {
+		{ QStringLiteral("org.cascadeoc.maphub"), QJsonObject {
+			{ QStringLiteral("cog"), QJsonObject {
+				{ QStringLiteral("url"), url },
+				{ QStringLiteral("crs"), QStringLiteral("EPSG:6596") },
+				{ QStringLiteral("sizeBytes"), 1000000 },
+				{ QStringLiteral("dataType"), data_type },
+			} },
+		} },
+	};
 }
 
 }  // namespace
@@ -350,6 +375,162 @@ void OnlineImageryDialogTest::exposesMapHubProviderBeforeAdvancedPaths()
 	QVERIFY(provider->isAncestorOf(status));
 	QVERIFY(status->text().contains(QStringLiteral("Map Studio")));
 	QVERIFY(manual->text().contains(QStringLiteral("URL")));
+}
+
+
+void OnlineImageryDialogTest::selectsManualCogAsRemoteFile()
+{
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	imagery::TileNetworkManager network(configFor(directory));
+	imagery::ImageryCatalogRepository repository(
+		directory.filePath(QStringLiteral("catalogs")),
+		&network);
+	OnlineImageryDialog dialog(repository, network);
+	auto* url = dialog.findChild<QLineEdit*>(
+		QStringLiteral("manual_imagery_url"));
+	auto* add = dialog.findChild<QPushButton*>(
+		QStringLiteral("add_online_imagery"));
+	QVERIFY(url);
+	QVERIFY(add);
+
+	url->setFocus();
+	QTest::keyClicks(
+		url,
+		QStringLiteral("https://data.example.test/ortho/cog.tif"));
+	QTRY_VERIFY_WITH_TIMEOUT(add->isEnabled(), 1500);
+	QVERIFY(!dialog.hasSelectedSource());
+	QVERIFY(dialog.selectedRemoteFile().has_value());
+	QCOMPARE(
+		dialog.selectedRemoteFile()->url,
+		QUrl(QStringLiteral("https://data.example.test/ortho/cog.tif")));
+	QCOMPARE(dialog.displayName(), QStringLiteral("cog.tif"));
+
+	// Back to a tile template: the remote file is no longer selected.
+	url->clear();
+	QTest::keyClicks(
+		url,
+		QStringLiteral("https://tiles.example.test/{z}/{x}/{y}.png"));
+	QTRY_VERIFY_WITH_TIMEOUT(dialog.hasSelectedSource(), 1500);
+	QVERIFY(!dialog.selectedRemoteFile().has_value());
+}
+
+
+void OnlineImageryDialogTest::prefersEightBitCatalogCogOverTiles()
+{
+	struct Case
+	{
+		QString url;
+		QString data_type;
+		bool remote;
+	};
+	auto const same_origin_cog =
+		QStringLiteral("https://catalog.example.test/t/1/cog.tif");
+	for (auto const& item : {
+		Case { same_origin_cog, QStringLiteral("Byte"), true },
+		// Not displayable by Mapper's raster reader: tiles only.
+		Case { same_origin_cog, QStringLiteral("Float32"), false },
+		// A COG on another origin than the tiles is ignored.
+		Case { QStringLiteral("https://other.example.test/cog.tif"),
+		       QStringLiteral("Byte"), false },
+	})
+	{
+		QTemporaryDir directory;
+		QVERIFY(directory.isValid());
+		auto const root =
+			directory.filePath(QStringLiteral("catalogs"));
+		auto const read = imagery::OicCatalogReader::read(
+			catalogBytes(cogExtension(item.url, item.data_type)));
+		QVERIFY(read.accepted());
+		imagery::ImageryCatalogStore store(root);
+		QString error;
+		QVERIFY2(
+			store.install(read, QStringLiteral("local"), {}, {}, &error),
+			qPrintable(error));
+
+		imagery::TileNetworkManager network(configFor(directory));
+		imagery::ImageryCatalogRepository repository(root, &network);
+		QSignalSpy snapshots(
+			&repository,
+			&imagery::ImageryCatalogRepository::snapshotChanged);
+		repository.reload();
+		QTRY_VERIFY_WITH_TIMEOUT(!snapshots.isEmpty(), 3000);
+
+		OnlineImageryDialog dialog(repository, network);
+		auto* tree = dialog.findChild<QTreeView*>(
+			QStringLiteral("imagery_source_tree"));
+		auto* add = dialog.findChild<QPushButton*>(
+			QStringLiteral("add_online_imagery"));
+		QVERIFY(tree);
+		QVERIFY(add);
+		auto const catalog = tree->model()->index(0, 0);
+		auto const source = tree->model()->index(0, 0, catalog);
+		QVERIFY(source.isValid());
+		tree->setCurrentIndex(source);
+		QTRY_VERIFY_WITH_TIMEOUT(add->isEnabled(), 1000);
+		// The tiles always remain as the fallback.
+		QVERIFY(dialog.hasSelectedSource());
+		QCOMPARE(dialog.selectedRemoteFile().has_value(), item.remote);
+		if (item.remote)
+			QCOMPARE(dialog.selectedRemoteFile()->url, QUrl(item.url));
+	}
+}
+
+
+void OnlineImageryDialogTest::selectsVectorLayersAsRemoteFiles()
+{
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	imagery::TileNetworkManager network(configFor(directory));
+	imagery::ImageryCatalogRepository repository(
+		directory.filePath(QStringLiteral("catalogs")),
+		&network);
+	OnlineImageryDialog dialog(repository, network);
+	auto* tree = dialog.findChild<QTreeView*>(
+		QStringLiteral("imagery_source_tree"));
+	auto* add = dialog.findChild<QPushButton*>(
+		QStringLiteral("add_online_imagery"));
+	QVERIFY(tree);
+	QVERIFY(add);
+
+	auto const url = QUrl(QStringLiteral(
+		"https://maps.example.test/api/v2/templates/v1/token/layer.fgb"));
+	dialog.source_model_->setVectorLayers({
+		{ QStringLiteral("Contours"), QStringLiteral("EPSG:6596 · LineString"),
+		  QStringLiteral("0.5 m"), url },
+	});
+	auto const provider = tree->model()->index(0, 0);
+	QVERIFY(provider.isValid());
+	QCOMPARE(provider.data().toString(), QStringLiteral("Map Studio"));
+	auto const vectors = tree->model()->index(0, 0, provider);
+	QVERIFY(vectors.isValid());
+	auto const layer = tree->model()->index(0, 0, vectors);
+	QVERIFY(layer.isValid());
+	QCOMPARE(layer.data().toString(), QStringLiteral("Contours"));
+	tree->setCurrentIndex(layer);
+	QTRY_VERIFY_WITH_TIMEOUT(add->isEnabled(), 1000);
+	QVERIFY(!dialog.hasSelectedSource());
+	QVERIFY(dialog.selectedRemoteFile().has_value());
+	QCOMPARE(dialog.selectedRemoteFile()->kind,
+	         OnlineImageryDialog::RemoteFile::Vector);
+	QCOMPARE(dialog.selectedRemoteFile()->url, url);
+	QCOMPARE(dialog.displayName(), QStringLiteral("Contours"));
+
+	// A user-entered FlatGeobuf URL is a remote vector file too.
+	auto* manual = dialog.findChild<QLineEdit*>(
+		QStringLiteral("manual_imagery_url"));
+	QVERIFY(manual);
+	dialog.showManualPage();
+	manual->setFocus();
+	QTest::keyClicks(
+		manual,
+		QStringLiteral("https://data.example.test/contours.fgb"));
+	QTRY_VERIFY_WITH_TIMEOUT(
+		dialog.selectedRemoteFile().has_value()
+		&& dialog.selectedRemoteFile()->url.fileName() == QLatin1String("contours.fgb"),
+		1500);
+	QCOMPARE(dialog.selectedRemoteFile()->kind,
+	         OnlineImageryDialog::RemoteFile::Vector);
 }
 
 

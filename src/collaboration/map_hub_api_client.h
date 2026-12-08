@@ -94,9 +94,11 @@ public:
                JsonHandler handler);
 
   /** GET /api/v2/templates[?map_id=]: tile layers for a map plus the
-   * club-wide ones, or all of them when map_id is empty. */
+   * club-wide ones, or all of them when map_id is empty. With
+   * include_vector, the listing also has FlatGeobuf vector templates
+   * (G16b, `include=vector`); it has its own ETag. */
   void templates(const QString &map_id, const QString &etag,
-                 SyncStateHandler handler);
+                 SyncStateHandler handler, bool include_vector = false);
 
   void downloadArtifact(const QUrl &url, const QString &expected_sha256,
                         const QString &destination, DownloadHandler handler);

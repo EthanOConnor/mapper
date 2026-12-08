@@ -20,6 +20,7 @@
 #ifndef OPENORIENTEERING_OGR_TEMPLATE_H
 #define OPENORIENTEERING_OGR_TEMPLATE_H
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -56,6 +57,25 @@ public:
 	static const std::vector<QByteArray>& supportedExtensions();
 	
 	static std::unique_ptr<Georeferencing> getDataGeoreferencing(const QString& path, const Georeferencing& initial_georef);
+	
+	/**
+	 * The spatial filter for a remote (/vsimapper/) template in map, in the
+	 * map's projected coordinates: the extent of the map's objects plus a
+	 * margin. Empty (read everything) when the map has no objects or is not
+	 * georeferenced.
+	 */
+	static QRectF remoteSpatialFilter(const Map& map);
+	
+	/**
+	 * Reads the features of a remote file within filter into the
+	 * /vsimapper/ cache, for a following load on the application thread.
+	 * 
+	 * Thread-safe: call it with values taken from the map beforehand
+	 * (remoteSpatialFilter(), the projected CRS spec). Returns an error
+	 * message, or an empty string.
+	 */
+	static QString prefetchRemoteFeatures(const QString& path, const QString& crs_spec,
+	                                      const QRectF& filter, const std::function<bool()>& is_cancelled);
 	
 	
 	OgrTemplate(const QString& path, Map* map);

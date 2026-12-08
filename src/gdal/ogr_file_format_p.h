@@ -29,6 +29,7 @@
 #include <QCoreApplication>
 #include <QFlags>
 #include <QHash>
+#include <QRectF>
 #include <QString>
 #include <QtGlobal>
 
@@ -241,6 +242,28 @@ public:
 	 */
 	void setGeoreferencingImportEnabled(bool enabled);
 	
+	/**
+	 * Limits the import to features intersecting rect.
+	 * 
+	 * rect is in the projected coordinates of the map's georeferencing. It
+	 * is transformed to each layer's spatial reference and set as the
+	 * layer's OGR spatial filter, so that drivers with a spatial index
+	 * (FlatGeobuf) read only the matching features. An empty rect, the
+	 * default, imports everything.
+	 */
+	void setSpatialFilter(const QRectF& rect);
+	
+	/**
+	 * Reads, and discards, the features which an import with the same
+	 * spatial filter would read, filling the /vsimapper/ block cache.
+	 * 
+	 * This is meant to run on a worker thread before importing a remote
+	 * file on the application thread. crs_spec is the map's projected CRS.
+	 * Returns an error message, or an empty string.
+	 */
+	static QString prefetchFeatures(const QString& path, const QString& crs_spec,
+	                                const QRectF& rect, const std::function<bool()>& is_cancelled);
+	
 	
 	/**
 	 * Tests if the file's spatial references can be used with the given georeferencing.
@@ -399,6 +422,9 @@ private:
 	int too_few_coordinates = 0;
 	
 	UnitType unit_type;
+	
+	/// The spatial filter in map projected coordinates, or empty.
+	QRectF spatial_filter;
 	
 	bool georeferencing_import_enabled = true;
 	bool clip_layers;

@@ -31,6 +31,7 @@
 #include <QHostInfo>
 #include <QMetaObject>
 #include <QNetworkAccessManager>
+#include <QNetworkCacheMetaData>
 #include <QNetworkCookie>
 #include <QNetworkCookieJar>
 #include <QNetworkDiskCache>
@@ -366,6 +367,9 @@ QString validateRequest(
 	};
 	if (!valid_header(request.if_none_match)
 	    || !valid_header(request.if_modified_since)
+	    || !valid_header(request.if_range)
+	    || (!request.if_range.isEmpty()
+	        && request.payload_kind != NetworkPayloadKind::ByteRange)
 	    || !valid_header(request.bearer_token)
 	    || !valid_header(request.credential_identity))
 	{
@@ -386,7 +390,27 @@ QString validateRequest(
 		return TileNetworkManager::tr(
 			"The imagery response limit is invalid.");
 	}
+	if (request.payload_kind == NetworkPayloadKind::ByteRange)
+	{
+		auto const limit = request.max_response_bytes > 0
+		                 ? request.max_response_bytes
+		                 : config.max_response_bytes;
+		if (request.range_first < 0
+		    || request.range_last < request.range_first
+		    || request.range_last - request.range_first >= limit)
+		{
+			return TileNetworkManager::tr(
+				"The requested byte range is invalid.");
+		}
+	}
 	return {};
+}
+
+bool isCacheBlobKey(const QUrl& key)
+{
+	return key.isValid()
+	       && key.scheme() == QLatin1String(TileNetworkManager::cache_blob_scheme)
+	       && key.host().isEmpty() && !key.path().isEmpty();
 }
 
 bool isBetterEntry(const TileNetworkRequest& lhs, quint64 lhs_sequence,
@@ -483,6 +507,12 @@ public:
 			QHostInfo::abortHostLookup(lookup_id);
 		destination_lookups_.clear();
 		destination_waiters_.clear();
+		QVector<std::pair<Token, std::shared_ptr<const DirectCallback>>> direct_waiters;
+		for (auto const& entry : std::as_const(entries_))
+		{
+			if (entry->direct)
+				direct_waiters.push_back({ entry->token, entry->direct });
+		}
 		queue_.clear();
 		entries_.clear();
 		active_replies_.clear();
@@ -505,6 +535,80 @@ public:
 			delete network_;
 			network_ = nullptr;
 		}
+		for (auto const& [token, direct] : std::as_const(direct_waiters))
+			cancelDirect(token, *direct);
+	}
+
+	static void cancelDirect(Token token, const DirectCallback& direct)
+	{
+		TileNetworkResult result;
+		result.outcome = TileNetworkResult::Outcome::Cancelled;
+		result.error_string = TileNetworkManager::tr(
+			"The imagery network is shutting down.");
+		direct(token, result);
+	}
+
+	void storeCacheBlobs(
+		const QVector<QUrl>& keys,
+		const QVector<QByteArray>& blobs)
+	{
+		Q_ASSERT(QThread::currentThread() == thread());
+		auto* cache = network_ ? network_->cache() : nullptr;
+		if (shutting_down_ || !cache)
+			return;
+		for (qsizetype index = 0;
+		     index < std::min(keys.size(), blobs.size()); ++index)
+		{
+			auto const& key = keys.at(index);
+			if (!isCacheBlobKey(key) || blobs.at(index).isNull())
+				continue;
+			QNetworkCacheMetaData meta;
+			meta.setUrl(key);
+			meta.setSaveToDisk(true);
+			// QNetworkDiskCache treats an entry without headers as corrupt:
+			// data() deletes it and returns nothing. Content-Length also
+			// lets prepare() refuse a blob too large for the cache, and
+			// this content type keeps the blob uncompressed.
+			meta.setRawHeaders({
+				{ QByteArrayLiteral("Content-Type"), QByteArrayLiteral("application/octet-stream") },
+				{ QByteArrayLiteral("Content-Length"), QByteArray::number(blobs.at(index).size()) },
+			});
+			meta.setLastModified(QDateTime::currentDateTimeUtc());
+			auto* device = cache->prepare(meta);
+			if (!device)
+				continue;
+			if (device->write(blobs.at(index)) != blobs.at(index).size())
+			{
+				cache->remove(key);
+				continue;
+			}
+			cache->insert(device);
+		}
+	}
+
+	void lookupCacheBlobs(
+		const QVector<QUrl>& keys,
+		const CacheBlobsCallback& callback)
+	{
+		Q_ASSERT(QThread::currentThread() == thread());
+		QVector<QByteArray> blobs(keys.size());
+		auto* cache = network_ ? network_->cache() : nullptr;
+		if (!shutting_down_ && cache)
+		{
+			for (qsizetype index = 0; index < keys.size(); ++index)
+			{
+				if (!isCacheBlobKey(keys.at(index)))
+					continue;
+				std::unique_ptr<QIODevice> device(cache->data(keys.at(index)));
+				if (!device)
+					continue;
+				auto blob = device->readAll();
+				if (blob.isNull())
+					blob = QByteArray("");
+				blobs[index] = std::move(blob);
+			}
+		}
+		callback(blobs);
 	}
 
 	void acknowledgeResult(qint64 reserved_response_bytes)
@@ -519,11 +623,23 @@ public:
 		dispatch();
 	}
 
-	void submit(Token token, TileNetworkRequest request)
+	void submit(
+		Token token,
+		TileNetworkRequest request,
+		std::shared_ptr<const DirectCallback> direct = {})
 	{
 		Q_ASSERT(QThread::currentThread() == thread());
 		if (shutting_down_)
+		{
+			if (direct)
+				cancelDirect(token, *direct);
 			return;
+		}
+		if (request.payload_kind == NetworkPayloadKind::ByteRange)
+		{
+			// A missing range is an error, never an empty tile.
+			request.empty_http_status_codes.clear();
+		}
 
 		QUrl private_network_rejected_url;
 		if (auto const error = validateRequest(
@@ -543,7 +659,8 @@ public:
 				std::move(result),
 				false,
 				0,
-				DeliveryGuard {});
+				DeliveryGuard {},
+				direct);
 			return;
 		}
 
@@ -565,7 +682,8 @@ public:
 					std::move(result),
 					false,
 					0,
-					DeliveryGuard {});
+					DeliveryGuard {},
+					direct);
 				return;
 			}
 			negative_cache_.erase(negative);
@@ -591,12 +709,14 @@ public:
 				std::move(result),
 				false,
 				0,
-				DeliveryGuard {});
+				DeliveryGuard {},
+				direct);
 			return;
 		}
 
 		auto entry = std::make_shared<Entry>();
 		entry->token = token;
+		entry->direct = std::move(direct);
 		entry->request = std::move(request);
 		entry->current_url = std::move(url);
 		entry->sequence = next_sequence_++;
@@ -774,6 +894,8 @@ private:
 		QString active_host;
 		bool cancelled = false;
 		bool too_large = false;
+		/** If-Range did not match: the server sent another file (200). */
+		bool range_replaced = false;
 		bool absolute_timeout = false;
 		bool authentication_rejected = false;
 		bool received_metadata = false;
@@ -789,6 +911,8 @@ private:
 		quint64 private_permission_generation = 0;
 		QString validated_origin;
 		qint64 destination_valid_until = 0;
+		/** Result goes to this callback on the network thread. */
+		std::shared_ptr<const DirectCallback> direct;
 	};
 
 	struct DeliveryGuard
@@ -1048,7 +1172,9 @@ private:
 
 	bool hasResultCapacity(const Entry& entry) const
 	{
-		if (entry.result_slot_reserved)
+		// Direct results never wait for the application thread, and their
+		// waiters may be blocking it. They must not depend on its slots.
+		if (entry.result_slot_reserved || entry.direct)
 			return true;
 		auto const response_bytes = responseLimit(entry);
 		return outstanding_results_ < config_.max_outstanding_results
@@ -1059,7 +1185,7 @@ private:
 
 	void reserveResultCapacity(const std::shared_ptr<Entry>& entry)
 	{
-		if (entry->result_slot_reserved)
+		if (entry->result_slot_reserved || entry->direct)
 			return;
 		Q_ASSERT(hasResultCapacity(*entry));
 		entry->result_slot_reserved = true;
@@ -1358,6 +1484,19 @@ private:
 		reserveResultCapacity(entry);
 
 		auto const credentialed = !entry->request.bearer_token.isEmpty();
+		auto const byte_range =
+			entry->request.payload_kind == NetworkPayloadKind::ByteRange;
+		if (cache_only && byte_range)
+		{
+			// Qt's HTTP cache never serves Range requests. Callers keep their
+			// own blocks (storeCacheBlobs), so offline means no request at all.
+			TileNetworkResult result;
+			result.outcome = TileNetworkResult::Outcome::OfflineMiss;
+			result.error_string = TileNetworkManager::tr(
+				"The byte range is not available offline.");
+			finish(entry, std::move(result));
+			return;
+		}
 		if (cache_only && !entry->request.referer.isEmpty())
 		{
 			TileNetworkResult result;
@@ -1396,7 +1535,28 @@ private:
 				QByteArrayLiteral("Authorization"),
 				QByteArrayLiteral("Bearer ") + entry->request.bearer_token);
 		}
-		if (entry->request.payload_kind
+		if (byte_range)
+		{
+			request.setRawHeader(
+				QByteArrayLiteral("Accept"),
+				QByteArrayLiteral("*/*"));
+			request.setRawHeader(
+				QByteArrayLiteral("Range"),
+				QByteArrayLiteral("bytes=")
+				+ QByteArray::number(entry->request.range_first) + '-'
+				+ QByteArray::number(entry->request.range_last));
+			// Compressed transfer would change what the offsets refer to.
+			request.setRawHeader(
+				QByteArrayLiteral("Accept-Encoding"),
+				QByteArrayLiteral("identity"));
+			if (!entry->request.if_range.isEmpty())
+			{
+				request.setRawHeader(
+					QByteArrayLiteral("If-Range"),
+					entry->request.if_range);
+			}
+		}
+		else if (entry->request.payload_kind
 		    == NetworkPayloadKind::JsonDocument)
 		{
 			request.setRawHeader(
@@ -1448,7 +1608,7 @@ private:
 		auto const referer_dependent = !entry->request.referer.isEmpty();
 		request.setAttribute(
 			QNetworkRequest::CacheLoadControlAttribute,
-			referer_dependent
+			referer_dependent || byte_range
 				? QNetworkRequest::AlwaysNetwork
 					: cache_only
 					? QNetworkRequest::AlwaysCache
@@ -1473,6 +1633,16 @@ private:
 			if (!entry->reply)
 				return;
 			entry->received_metadata = true;
+			if (!entry->request.if_range.isEmpty()
+			    && entry->reply->attribute(
+				       QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200)
+			{
+				// The whole replacement file: report the change, don't
+				// download it.
+				entry->range_replaced = true;
+				entry->reply->abort();
+				return;
+			}
 			auto const length = entry->reply->header(
 				QNetworkRequest::ContentLengthHeader).toLongLong();
 			auto const response_limit = responseLimit(*entry);
@@ -1483,7 +1653,7 @@ private:
 			}
 		});
 		connect(reply, &QIODevice::readyRead, this, [this, entry] {
-			if (!entry->reply || entry->too_large || entry->cancelled
+			if (!entry->reply || entry->too_large || entry->range_replaced || entry->cancelled
 			    || entry->offline_abort || entry->permission_revoked)
 				return;
 			auto chunk = entry->reply->readAll();
@@ -1588,6 +1758,8 @@ private:
 		auto const etag = reply->rawHeader(QByteArrayLiteral("ETag"));
 		auto const last_modified =
 			reply->rawHeader(QByteArrayLiteral("Last-Modified"));
+		auto const content_range =
+			reply->rawHeader(QByteArrayLiteral("Content-Range"));
 		auto const final_url = reply->url();
 		releaseActive(entry);
 
@@ -1596,6 +1768,7 @@ private:
 				result.final_url = final_url;
 				result.etag = etag;
 				result.last_modified = last_modified;
+				result.content_range = content_range;
 			};
 
 		if (entry->cancelled)
@@ -1654,6 +1827,18 @@ private:
 			result.outcome = TileNetworkResult::Outcome::OfflineMiss;
 			result.error_string = TileNetworkManager::tr(
 				"The imagery request was stopped because offline mode was enabled.");
+			add_response_metadata(result);
+			finish(entry, std::move(result));
+			dispatch();
+			return;
+		}
+		if (entry->range_replaced)
+		{
+			TileNetworkResult result;
+			result.outcome = TileNetworkResult::Outcome::PermanentError;
+			result.http_status = 200;
+			result.error_string = TileNetworkManager::tr(
+				"The remote file changed on the server.");
 			add_response_metadata(result);
 			finish(entry, std::move(result));
 			dispatch();
@@ -1898,7 +2083,57 @@ private:
 			std::move(result),
 			reserved,
 			reserved_response_bytes,
-			guard);
+			guard,
+			entry->direct);
+	}
+
+	/**
+	 * Re-checks policy that may have changed while the result was in flight.
+	 * Thread-safe: the facade state used here is mutex-protected.
+	 */
+	static void applyDeliveryGuard(
+		const TileNetworkManager& facade,
+		const DeliveryGuard& guard,
+		TileNetworkResult& result)
+	{
+		if (result.outcome == TileNetworkResult::Outcome::Cancelled
+		    || result.outcome == TileNetworkResult::Outcome::Rejected)
+			return;
+		auto const credential_changed =
+			guard.credential_generation != 0
+			&& facade.credentialGeneration(guard.credential_origin)
+			     != guard.credential_generation;
+		auto const private_permission_changed =
+			guard.private_permission_generation != 0
+			&& facade.privateOriginGeneration(guard.private_permission_origin)
+			     != guard.private_permission_generation;
+		if (credential_changed)
+		{
+			result.body.clear();
+			result.outcome = TileNetworkResult::Outcome::Cancelled;
+			result.error_string = TileNetworkManager::tr(
+				"The imagery account changed before the response was delivered.");
+		}
+		else if (private_permission_changed)
+		{
+			result.body.clear();
+			result.outcome = TileNetworkResult::Outcome::Rejected;
+			result.private_network_rejected = true;
+			result.private_network_rejected_url = guard.private_permission_url;
+			result.private_network_permission_revoked = true;
+			result.error_string = TileNetworkManager::tr(
+				"Permission for the private imagery origin changed before the response was delivered.");
+		}
+		else if (!guard.cache_only_request
+		         && guard.network_mode_generation != 0
+		         && facade.networkModeSnapshot().generation
+		              != guard.network_mode_generation)
+		{
+			result.body.clear();
+			result.outcome = TileNetworkResult::Outcome::OfflineMiss;
+			result.error_string = TileNetworkManager::tr(
+				"The imagery request was stopped because offline mode was enabled.");
+		}
 	}
 
 	void deliver(
@@ -1907,14 +2142,44 @@ private:
 		TileNetworkResult result,
 		bool reserved,
 		qint64 reserved_response_bytes,
-		DeliveryGuard guard)
+		DeliveryGuard guard,
+		std::shared_ptr<const DirectCallback> direct = {})
 	{
 		if (shutting_down_)
+		{
+			if (direct)
+				cancelDirect(token, *direct);
 			return;
+		}
 		result.client_id = request.client_id;
 		result.generation = request.generation;
 		result.user_data = request.user_data;
 		auto facade = facade_;
+		if (direct)
+		{
+			// Direct requests never reserve delivery slots (see
+			// hasResultCapacity), so there is nothing to acknowledge.
+			Q_ASSERT(!reserved);
+			if (facade)
+				applyDeliveryGuard(*facade, guard, result);
+			if (facade && result.private_network_rejected
+			    && !result.private_network_permission_revoked)
+			{
+				// Let pending-origin review (ImageryNetworkPermissions) see
+				// the rejection, exactly as for queued requests.
+				TileNetworkResult notice = result;
+				notice.body.clear();
+				QMetaObject::invokeMethod(
+					facade,
+					[facade, token, notice = std::move(notice)] {
+						if (facade)
+							emit facade->finished(token, notice);
+					},
+					Qt::QueuedConnection);
+			}
+			(*direct)(token, result);
+			return;
+		}
 		if (!facade)
 		{
 			if (reserved)
@@ -1928,53 +2193,7 @@ private:
 			 guard = std::move(guard)]() mutable {
 				if (!facade)
 					return;
-				if (result.outcome
-				      != TileNetworkResult::Outcome::Cancelled
-				    && result.outcome
-				      != TileNetworkResult::Outcome::Rejected)
-				{
-					auto const credential_changed =
-						guard.credential_generation != 0
-						&& facade->credentialGeneration(
-							guard.credential_origin)
-						     != guard.credential_generation;
-					auto const private_permission_changed =
-						guard.private_permission_generation != 0
-						&& facade->privateOriginGeneration(
-							guard.private_permission_origin)
-						     != guard.private_permission_generation;
-					if (credential_changed)
-					{
-						result.body.clear();
-						result.outcome =
-							TileNetworkResult::Outcome::Cancelled;
-						result.error_string = TileNetworkManager::tr(
-							"The imagery account changed before the response was delivered.");
-					}
-					else if (private_permission_changed)
-					{
-						result.body.clear();
-						result.outcome =
-							TileNetworkResult::Outcome::Rejected;
-						result.private_network_rejected = true;
-						result.private_network_rejected_url =
-							guard.private_permission_url;
-						result.private_network_permission_revoked = true;
-						result.error_string = TileNetworkManager::tr(
-							"Permission for the private imagery origin changed before the response was delivered.");
-					}
-					else if (!guard.cache_only_request
-					         && guard.network_mode_generation != 0
-					         && facade->networkModeSnapshot().generation
-					              != guard.network_mode_generation)
-					{
-						result.body.clear();
-						result.outcome =
-							TileNetworkResult::Outcome::OfflineMiss;
-						result.error_string = TileNetworkManager::tr(
-							"The imagery request was stopped because offline mode was enabled.");
-					}
-				}
+				applyDeliveryGuard(*facade, guard, result);
 				emit facade->finished(token, result);
 				if (reserved && facade)
 					facade->acknowledgeDeliveredResult(reserved_response_bytes);
@@ -2074,6 +2293,7 @@ TileNetworkManager::TileNetworkManager(Config config, QObject* parent)
 
 TileNetworkManager::~TileNetworkManager()
 {
+	emit aboutToShutDown();
 	if (!network_thread_ || !worker_)
 		return;
 	QMetaObject::invokeMethod(
@@ -2161,6 +2381,67 @@ TileNetworkManager::Token TileNetworkManager::submit(TileNetworkRequest request)
 		},
 		Qt::QueuedConnection);
 	return token;
+}
+
+TileNetworkManager::Token TileNetworkManager::submitDirect(
+	TileNetworkRequest request,
+	DirectCallback callback)
+{
+	Q_ASSERT(callback);
+	request.bearer_token.clear();
+	request.credential_identity.clear();
+	request.credential_origin.clear();
+	request.credential_generation = 0;
+	{
+		QMutexLocker lock(&credentials_mutex_);
+		auto const origin = canonicalOrigin(request.url);
+		auto const credential = bearer_credentials_.constFind(origin);
+		if (credential != bearer_credentials_.cend())
+		{
+			request.bearer_token = credential->token;
+			request.credential_identity = credential->identity;
+			request.credential_origin = origin;
+			request.credential_generation = credential->generation;
+		}
+	}
+	auto const token = next_token_.fetch_add(1);
+	if (token == 0)
+		qFatal("Imagery network token space exhausted");
+	auto direct = std::make_shared<const DirectCallback>(std::move(callback));
+	QMetaObject::invokeMethod(
+		worker_,
+		[worker = worker_, token, request = std::move(request),
+		 direct = std::move(direct)]() mutable {
+			worker->submit(token, std::move(request), std::move(direct));
+		},
+		Qt::QueuedConnection);
+	return token;
+}
+
+void TileNetworkManager::storeCacheBlobs(
+	QVector<QUrl> keys,
+	QVector<QByteArray> blobs)
+{
+	QMetaObject::invokeMethod(
+		worker_,
+		[worker = worker_, keys = std::move(keys), blobs = std::move(blobs)] {
+			worker->storeCacheBlobs(keys, blobs);
+		},
+		Qt::QueuedConnection);
+}
+
+void TileNetworkManager::lookupCacheBlobs(
+	QVector<QUrl> keys,
+	CacheBlobsCallback callback)
+{
+	Q_ASSERT(callback);
+	QMetaObject::invokeMethod(
+		worker_,
+		[worker = worker_, keys = std::move(keys),
+		 callback = std::move(callback)] {
+			worker->lookupCacheBlobs(keys, callback);
+		},
+		Qt::QueuedConnection);
 }
 
 bool TileNetworkManager::setBearerCredential(const QUrl& origin, QByteArray token, QByteArray identity)
