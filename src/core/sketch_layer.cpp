@@ -97,81 +97,27 @@ bool boundsOverlap(const Clipper2Lib::Paths64& a,
 	    && ra.top <= rb.bottom && rb.top <= ra.bottom;
 }
 
-/// Joins the two pieces of a closed loop that meet at its start point.
+/// Joins the two pieces of a closed loop that meet at its start point,
+/// in whichever direction the clipper returned them.
 void rejoinAtSeam(Clipper2Lib::Paths64& pieces,
                   const Clipper2Lib::Point64& seam)
 {
-	auto ends_at = pieces.end();
-	auto starts_at = pieces.end();
-	for (auto piece = pieces.begin(); piece != pieces.end(); ++piece)
+	std::vector<std::size_t> touching;
+	for (std::size_t i = 0; i < pieces.size(); ++i)
 	{
-		if (piece->back() == seam && ends_at == pieces.end())
-			ends_at = piece;
-		else if (piece->front() == seam && starts_at == pieces.end())
-			starts_at = piece;
+		if (pieces[i].front() == seam || pieces[i].back() == seam)
+			touching.push_back(i);
 	}
-	if (ends_at == pieces.end() || starts_at == pieces.end())
+	if (touching.size() != 2)
 		return;
-	ends_at->insert(ends_at->end(), starts_at->begin() + 1, starts_at->end());
-	pieces.erase(starts_at);
-}
-
-qreal distanceSquaredToSegment(
-        const MapCoordF& point, const MapCoordF& start, const MapCoordF& end)
-{
-	const auto segment = end - start;
-	const auto length_squared = segment.lengthSquared();
-	if (length_squared <= 0)
-		return point.distanceSquaredTo(start);
-	const auto projection = std::clamp(
-	    MapCoordF::dotProduct(point - start, segment) / length_squared,
-	    qreal(0), qreal(1));
-	const auto nearest = start + projection * segment;
-	return point.distanceSquaredTo(nearest);
-}
-
-qreal distanceSquaredBetweenSegments(
-        const MapCoordF& a0, const MapCoordF& a1,
-        const MapCoordF& b0, const MapCoordF& b1)
-{
-	QPointF intersection;
-	if (QLineF(a0, a1).intersects(QLineF(b0, b1), &intersection)
-	    == QLineF::BoundedIntersection)
-		return 0;
-	return std::min({
-	    distanceSquaredToSegment(a0, b0, b1),
-	    distanceSquaredToSegment(a1, b0, b1),
-	    distanceSquaredToSegment(b0, a0, a1),
-	    distanceSquaredToSegment(b1, a0, a1),
-	});
-}
-
-void retainDouglasPeucker(
-        const std::vector<MapCoordF>& points, std::size_t first,
-        std::size_t last, qreal tolerance_squared,
-        std::vector<bool>& retained)
-{
-	if (last <= first + 1)
-		return;
-	auto best_index = first;
-	auto best_distance = qreal(0);
-	for (auto i = first + 1; i < last; ++i)
-	{
-		const auto distance =
-		    distanceSquaredToSegment(points[i], points[first], points[last]);
-		if (distance > best_distance)
-		{
-			best_distance = distance;
-			best_index = i;
-		}
-	}
-	if (best_distance <= tolerance_squared)
-		return;
-	retained[best_index] = true;
-	retainDouglasPeucker(
-	    points, first, best_index, tolerance_squared, retained);
-	retainDouglasPeucker(
-	    points, best_index, last, tolerance_squared, retained);
+	auto& first = pieces[touching[0]];
+	auto& second = pieces[touching[1]];
+	if (first.back() != seam)
+		std::reverse(first.begin(), first.end());
+	if (second.front() != seam)
+		std::reverse(second.begin(), second.end());
+	first.insert(first.end(), second.begin() + 1, second.end());
+	pieces.erase(pieces.begin() + std::ptrdiff_t(touching[1]));
 }
 
 }  // namespace
