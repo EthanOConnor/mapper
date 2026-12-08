@@ -260,6 +260,68 @@ private slots:
 		QCOMPARE(rgb.blue(), 0);
 	}
 
+	void importsCodedFieldDomainLabels()
+	{
+		auto* driver = GDALGetDriverByName("GPKG");
+		if (!driver)
+			QSKIP("GDAL GPKG driver not available");
+
+		QTemporaryDir dir;
+		QVERIFY(dir.isValid());
+		auto const path = QDir(dir.path()).filePath(QStringLiteral("domains.gpkg"));
+		{
+			auto* dataset = GDALCreate(driver, path.toUtf8().constData(), 0, 0, 0, GDT_Unknown, nullptr);
+			QVERIFY(dataset);
+			OGRCodedValue values[] = {
+			    { const_cast<char*>("1"), const_cast<char*>("Meadow") },
+			    { const_cast<char*>("2"), const_cast<char*>("Forest") },
+			    { nullptr, nullptr },
+			};
+			auto* domain = OGR_CodedFldDomain_Create("landcover", "Land cover", OFTInteger, OFSTNone, values);
+			QVERIFY(domain);
+			auto const added = GDALDatasetAddFieldDomain(dataset, domain, nullptr);
+			OGR_FldDomain_Destroy(domain);
+			QVERIFY(added);
+
+			auto* layer = GDALDatasetCreateLayer(dataset, "features", nullptr, wkbPoint, nullptr);
+			QVERIFY(layer);
+			auto* field = OGR_Fld_Create("class", OFTInteger);
+			OGR_Fld_SetDomainName(field, "landcover");
+			QCOMPARE(OGR_L_CreateField(layer, field, TRUE), OGRERR_NONE);
+			OGR_Fld_Destroy(field);
+			field = OGR_Fld_Create("plain", OFTInteger);
+			QCOMPARE(OGR_L_CreateField(layer, field, TRUE), OGRERR_NONE);
+			OGR_Fld_Destroy(field);
+
+			auto* feature = OGR_F_Create(OGR_L_GetLayerDefn(layer));
+			OGR_F_SetFieldInteger(feature, OGR_F_GetFieldIndex(feature, "class"), 2);
+			OGR_F_SetFieldInteger(feature, OGR_F_GetFieldIndex(feature, "plain"), 2);
+			auto* point = OGR_G_CreateGeometry(wkbPoint);
+			OGR_G_SetPoint_2D(point, 0, 10.0, 20.0);
+			OGR_F_SetGeometryDirectly(feature, point);
+			auto const created = OGR_L_CreateFeature(layer, feature);
+			OGR_F_Destroy(feature);
+			GDALClose(dataset);
+			QCOMPARE(created, OGRERR_NONE);
+		}
+
+		Map map;
+		auto const* format = FileFormats.findFormat("OGR");
+		QVERIFY(format);
+		auto importer = format->makeImporter(path, &map, nullptr);
+		QVERIFY(bool(importer));
+		importer->setOption(QStringLiteral("Clip layers"), false);
+		QVERIFY(importer->doImport());
+
+		auto const* part = map.getPart(0);
+		QCOMPARE(part->getNumObjects(), 1);
+		auto const* object = part->getObject(0);
+		QCOMPARE(object->getTag(QStringLiteral("class")), QStringLiteral("2"));
+		QCOMPARE(object->getTag(QStringLiteral("class:label")), QStringLiteral("Forest"));
+		QCOMPARE(object->getTag(QStringLiteral("plain")), QStringLiteral("2"));
+		QVERIFY(!object->tags().contains(QStringLiteral("plain:label")));
+	}
+
 };
 
 }  // namespace OpenOrienteering

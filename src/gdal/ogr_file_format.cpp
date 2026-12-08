@@ -823,6 +823,9 @@ bool OgrFileImport::importImplementation()
 		return false;
 	}
 	
+	QScopedValueRollback<OGRDataSourceH> data_source_rollback { current_data_source, data_source.get() };
+	coded_field_domains.clear();
+	
 	if (auto driver = OGR_DS_GetDriver(data_source.get()))
 	{
 		driver_name = OGR_Dr_GetName(driver);
@@ -1175,10 +1178,44 @@ KeyValueContainer OgrFileImport::importFields(OGRFeatureDefnH feature_definition
 			{
 				continue;
 			}
-			tags.insert_or_assign(QString::fromUtf8(name), QString::fromUtf8(value));
+			auto const key = QString::fromUtf8(name);
+			auto const text = QString::fromUtf8(value);
+			tags.insert_or_assign(key, text);
+			
+			// GPKG and FileGDB coded-value domains: keep the code, and add
+			// its human-readable label.
+			auto const* domain_name = OGR_Fld_GetDomainName(field_definition);
+			if (domain_name && *domain_name)
+			{
+				auto const label = codedFieldLabel(domain_name, text);
+				if (!label.isEmpty())
+					tags.insert_or_assign(key + QLatin1String(":label"), label);
+			}
 		}
 	}
 	return tags;
+}
+
+QString OgrFileImport::codedFieldLabel(const char* domain_name, const QString& code)
+{
+	auto const key = QByteArray(domain_name);
+	auto domain = coded_field_domains.find(key);
+	if (domain == coded_field_domains.end())
+	{
+		QHash<QString, QString> labels;
+		// Owned by the dataset.
+		auto field_domain = current_data_source ? GDALDatasetGetFieldDomain(current_data_source, domain_name) : nullptr;
+		if (field_domain && OGR_FldDomain_GetDomainType(field_domain) == OFDT_CODED)
+		{
+			for (auto const* coded = OGR_CodedFldDomain_GetEnumeration(field_domain); coded && coded->pszCode; ++coded)
+			{
+				if (coded->pszValue)
+					labels.insert(QString::fromUtf8(coded->pszCode), QString::fromUtf8(coded->pszValue));
+			}
+		}
+		domain = coded_field_domains.insert(key, labels);
+	}
+	return domain->value(code);
 }
 
 OgrFileImport::ObjectList OgrFileImport::importGeometry(OGRFeatureH feature, OGRGeometryH geometry)

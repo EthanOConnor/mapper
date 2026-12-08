@@ -286,6 +286,12 @@ protected:
 	
 	
 	KeyValueContainer importFields(OGRFeatureDefnH feature_definition, OGRFeatureH feature);
+	
+	/**
+	 * Returns the label of a code in a coded-value field domain, or an empty
+	 * string. Domains are looked up in the dataset being imported, and cached.
+	 */
+	QString codedFieldLabel(const char* domain_name, const QString& code);
 		
 	ObjectList importGeometry(OGRFeatureH feature, OGRGeometryH geometry);
 	
@@ -354,6 +360,12 @@ private:
 	QHash<QByteArray, Symbol*> area_symbols;
 	AreaSymbol* default_area_symbol;
 	QHash<QByteArray, MapColor*> colors;
+	
+	/// Labels of coded-value field domains: domain name -> code -> label.
+	QHash<QByteArray, QHash<QString, QString>> coded_field_domains;
+	
+	/// The dataset during importImplementation(), for field domain lookup.
+	OGRDataSourceH current_data_source = nullptr;
 	MapColor* default_pen_color;
 	
 	MapCoordConstructor to_map_coord;
