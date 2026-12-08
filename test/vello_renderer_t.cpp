@@ -408,6 +408,76 @@ void VelloRendererTest::offscreenGpuMatchesReference()
 	QVERIFY(difference.high_delta_pixels < actual.width() * actual.height() / 50);
 }
 
+void VelloRendererTest::irValueTypesCrossTheBridgeIntact()
+{
+	// Fill rules, a sheared transform, distinct color channels and a
+	// multiply pass each expose a mismatch between the IR types and their
+	// Rust-side reading (swapped enum values, transform or channel order).
+	auto ring = [](double left, render::FillRule rule) {
+		render::PathBuilder path(rule);
+		for (auto inset : { 8.0, 20.0 })
+		{
+			path.moveTo({ left + inset, inset });
+			path.lineTo({ left + 64 - inset, inset });
+			path.lineTo({ left + 64 - inset, 64 - inset });
+			path.lineTo({ left + inset, 64 - inset });
+			path.close();
+		}
+		return path.finish();
+	};
+	auto const orange = render::Color { 51400, 12850, 2570, 65535 };  // (200, 50, 10)
+	render::RenderIRBuilder base(47, { 0, 0, 192, 64 });
+	base.fillPath(ring(0, render::FillRule::OddEven), orange);
+	base.fillPath(ring(64, render::FillRule::Winding), orange);
+	base.pushTransform({ 1, 0, 0.5, 1, 0, 0 });
+	render::PathBuilder bar(render::FillRule::Winding);
+	bar.moveTo({ 136, 8 });
+	bar.lineTo({ 144, 8 });
+	bar.cubicTo({ 144, 24 }, { 144, 40 }, { 144, 56 });
+	bar.lineTo({ 136, 56 });
+	bar.close();
+	base.fillPath(bar.finish(), render::fromQColor(Qt::black));
+	base.popTransform();
+
+	render::RenderIRBuilder tint(48, { 0, 0, 192, 64 });
+	tint.fillPath(rectangle(0, 28, 192, 36), render::Color { 32896, 65535, 32896, 65535 });
+
+	auto frame = std::make_shared<render::FramePacket>();
+	frame->id = 12;
+	frame->revision = 48;
+	frame->view = { 192, 64, 1, {} };
+	frame->vector_passes.push_back({ base.finish() });
+	frame->vector_passes.push_back({ tint.finish(), render::BlendMode::Multiply });
+
+	render::VelloRenderer renderer;
+	auto const rendered = renderer.renderOffscreen(frame);
+	QVERIFY2(rendered, renderer.lastError().c_str());
+	auto const actual = imageFromVello(*rendered);
+	auto const expected = referenceImage(*frame);
+
+	// Even-odd leaves the inner square open; winding fills it.
+	QCOMPARE(actual.pixelColor(32, 24), QColor(Qt::white));
+	QCOMPARE(actual.pixelColor(12, 16), QColor(200, 50, 10));
+	QCOMPARE(actual.pixelColor(96, 24), QColor(200, 50, 10));
+	// The shear (x' = x + 0.5 y) moves the bar's bottom right by 28 px.
+	QVERIFY(actual.pixelColor(140 + 4, 12).lightness() < 30);
+	QVERIFY(actual.pixelColor(140 + 26, 52).lightness() < 30);
+	QCOMPARE(actual.pixelColor(140, 52), QColor(Qt::white));
+	// Multiply by (128, 255, 128): white becomes the tint, orange darkens.
+	auto const tinted_white = actual.pixelColor(32, 32);
+	QVERIFY(std::abs(tinted_white.red() - 128) <= 2 && tinted_white.green() >= 254
+	        && std::abs(tinted_white.blue() - 128) <= 2);
+	auto const tinted_orange = actual.pixelColor(96, 32);
+	QVERIFY(std::abs(tinted_orange.red() - 100) <= 2 && std::abs(tinted_orange.green() - 50) <= 1
+	        && std::abs(tinted_orange.blue() - 5) <= 2);
+
+	auto const difference = compareImages(actual, expected);
+	qInfo() << "IR value types Vello/QPainter mean channel delta" << difference.mean_channel_delta
+	        << "high-delta pixels" << difference.high_delta_pixels;
+	QVERIFY(difference.mean_channel_delta < 1.5);
+	QVERIFY(difference.high_delta_pixels < actual.width() + actual.height());
+}
+
 void VelloRendererTest::cubicBezierRemainsCurvedOnGpu()
 {
 	// Map geometry is retained in millimetres and enlarged by the view transform.

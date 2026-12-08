@@ -21,6 +21,7 @@ private slots:
 	void offscreenOutputIsTightlyPacked();
 	void missingNativeTargetIsRetriable();
 	void offscreenGpuMatchesReference();
+	void irValueTypesCrossTheBridgeIntact();
 	void cubicBezierRemainsCurvedOnGpu();
 	void affineImageSourceCropMatchesReference();
 	void premultipliedImageMatchesReference();
