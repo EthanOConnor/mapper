@@ -2,7 +2,7 @@
 # Build a test package of one Mapper commit on a warm build host and put it
 # where it is tested, as fast as possible.
 #
-#   tools/check/deliver.sh [--no-test] <windows|macos|android> [commit-ish]
+#   tools/check/deliver.sh [--no-test] <windows|macos|android|ios> [commit-ish]
 #
 # The build host compiles the commit incrementally in its check tree (the same
 # tree check-all.sh uses), packages it with CPack and hands the package over.
@@ -22,6 +22,7 @@
 #   windows    windows     ssh:me@winbox:2222:/mnt/c/Users/me
 #   macos      mac-ci      local:~/Applications/Mapper Builds
 #   android    android-m1  adb:~/Downloads/Mapper Builds
+#   ios        ios-m1      devicectl:<device id>:~/Downloads/Mapper Builds
 #
 # build-host names a line of hosts.conf (see check-all.sh). destination is
 # local:<dir> on this Mac, or ssh:<target>:<dir> for a machine reached over
@@ -31,7 +32,11 @@
 # Creator and Android Studio builds from this Mac are), kept in <dir>, and
 # installed over the existing app on the phone attached to adb, keeping its
 # data. If the installed app is signed by another key, the install is refused
-# and nothing is uninstalled. See tools/check/README.md.
+# and nothing is uninstalled. devicectl:<device>:<dir> signs the unsigned iOS
+# app on this Mac with its Apple Development identity and a provisioning
+# profile for the app (renewed through Xcode's automatic signing when it has
+# expired), keeps it in <dir> and installs it on the paired iPhone <device>
+# (an identifier from "xcrun devicectl list devices"). See tools/check/README.md.
 
 set -uo pipefail
 
@@ -112,7 +117,7 @@ package=$(basename "$artifact")
 echo "deliver: built $package  $(stamp)"
 
 staging=$(mktemp -d "${TMPDIR:-/tmp}/mapper-deliver.XXXXXX")
-trap 'rm -rf "$staging"' EXIT
+trap 'rm -rf "${staging:?}"' EXIT
 host_scp "$scp_target:$artifact" "$staging/" || exit 1
 
 # The folder the package unpacks to: version and commit, e.g. Mapper-0.2.5-63b5b407.
@@ -132,7 +137,7 @@ local:*)
     mnt="$staging/mnt"
     [[ -n "${deliver_skipped:-}" ]] || { hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mnt" "$staging/$package" || exit 1
     app=$(ls -d "$mnt"/*.app | head -1)
-    rm -rf "$dest_dir/$name.app.partial"
+    rm -rf "${dest_dir:?}/${name:?}.app.partial"
     ditto "$app" "$dest_dir/$name.app.partial"
     status=$?
     hdiutil detach -quiet "$mnt"
@@ -174,6 +179,101 @@ adb:*)
   fi
   where="$apk, installed on $(adb shell getprop ro.product.model 2>/dev/null | tr -d '\r')"
   ;;
+devicectl:*)
+  rest=${destination#devicectl:}
+  device=${rest%%:*}
+  dest_dir=${rest#*:}; dest_dir=${dest_dir/#\~/$HOME}
+  mkdir -p "$dest_dir" || exit 1
+  ditto -x -k "$staging/$package" "$staging/unpacked" || exit 1
+  app="$staging/unpacked/Mapper.app"
+  bundle_id=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist") || exit 1
+  identity_line=$(security find-identity -v -p codesigning | grep '"Apple Development' | head -1)
+  identity=$(awk '{print $2}' <<<"$identity_line")
+  # The team is the certificate's organizational unit. (The code in brackets in
+  # the identity's name identifies the certificate, not the team.)
+  team=${MAPPER_IOS_TEAM:-$(security find-certificate -a -Z -p -c "Apple Development" | python3 -c '
+import re, subprocess, sys
+want, text = sys.argv[1], sys.stdin.read()
+for sha1, pem in re.findall(r"SHA-1 hash: (\w+)\n(-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----)", text, re.S):
+    if sha1.upper() == want.upper():
+        subject = subprocess.run(["openssl", "x509", "-noout", "-subject", "-nameopt", "multiline"],
+                                 input=pem.encode(), capture_output=True).stdout.decode()
+        m = re.search(r"organizationalUnitName\s*=\s*(\S+)", subject)
+        print(m.group(1) if m else "")
+        break
+' "$identity")}
+  [[ -n "$identity" && -n "$team" ]] || { echo "deliver: no Apple Development signing identity on this Mac"; exit 1; }
+
+  # The newest unexpired development profile for this app and team.
+  find_profile() {
+    python3 -c '
+import datetime, glob, os, plistlib, subprocess, sys
+want, dirs = sys.argv[1], sys.argv[2:]
+best = None
+for d in dirs:
+    for path in glob.glob(os.path.join(d, "*.mobileprovision")):
+        raw = subprocess.run(["security", "cms", "-D", "-i", path], capture_output=True).stdout
+        try:
+            p = plistlib.loads(raw)
+        except Exception:
+            continue
+        app_id = p.get("Entitlements", {}).get("application-identifier", "")
+        expires = p["ExpirationDate"].replace(tzinfo=datetime.timezone.utc)
+        if app_id in (want, want.split(".")[0] + ".*") and expires > datetime.datetime.now(datetime.timezone.utc):
+            if best is None or expires > best[0]:
+                best = (expires, path)
+if best:
+    print(best[1])
+' "$team.$bundle_id" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles" \
+      "$HOME/Library/MobileDevice/Provisioning Profiles"
+  }
+  profile=$(find_profile)
+  if [[ -z "$profile" ]]; then
+    # Free-team profiles last seven days. Xcode renews one when it builds a
+    # project with this bundle identifier under automatic signing.
+    echo "deliver: renewing the provisioning profile for $bundle_id through Xcode"
+    mkdir -p "$staging/provision"
+    printf 'int main(void) { return 0; }\n' >"$staging/provision/main.c"
+    printf '%s\n' 'cmake_minimum_required(VERSION 3.28)' 'project(MapperProvision C)' \
+      'add_executable(Mapper MACOSX_BUNDLE main.c)' \
+      "set_target_properties(Mapper PROPERTIES XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER $bundle_id" \
+      "  XCODE_ATTRIBUTE_DEVELOPMENT_TEAM $team XCODE_ATTRIBUTE_CODE_SIGN_STYLE Automatic)" \
+      >"$staging/provision/CMakeLists.txt"
+    cmake -S "$staging/provision" -B "$staging/provision/build" -G Xcode -DCMAKE_SYSTEM_NAME=iOS \
+      -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 >/dev/null || exit 1
+    xcodebuild -quiet -project "$staging/provision/build/MapperProvision.xcodeproj" -scheme Mapper \
+      -configuration Release -destination 'generic/platform=iOS' -allowProvisioningUpdates build 2>&1 \
+      | grep -E 'error:' | head -3
+    profile=$(find_profile)
+  fi
+  if [[ -z "$profile" ]]; then
+    unsigned="${dest_dir:?}/${name:?}-unsigned.app"
+    rm -rf "${unsigned:?}"; mv "$app" "$unsigned"
+    echo "deliver: no valid provisioning profile for $bundle_id, and Xcode could not renew it."
+    echo "deliver: sign in under Xcode > Settings > Accounts (team $team), then deliver again."
+    echo "deliver: the unsigned app is in $unsigned"
+    exit 1
+  fi
+  security cms -D -i "$profile" >"$staging/profile.plist" || exit 1
+  /usr/libexec/PlistBuddy -x -c 'Print :Entitlements' "$staging/profile.plist" >"$staging/entitlements.plist" || exit 1
+  cp "$profile" "$app/embedded.mobileprovision" || exit 1
+  # Nested code first, then the app with the profile's entitlements.
+  find "$app" -depth -mindepth 1 \( -name '*.framework' -o -name '*.dylib' -o -name '*.appex' \) -print0 \
+    | xargs -0 -n 1 codesign --force --sign "$identity" --timestamp=none 2>/dev/null
+  codesign --force --sign "$identity" --timestamp=none --generate-entitlement-der \
+    --entitlements "$staging/entitlements.plist" "$app" || exit 1
+  signed="${dest_dir:?}/${name:?}.app"
+  rm -rf "${signed:?}"; mv "$app" "$signed" || exit 1
+  where=$signed
+  # devicectl sometimes fails once while it reconnects to the phone.
+  for attempt in 1 2; do
+    if out=$(xcrun devicectl device install app --device "$device" "$signed" 2>&1); then
+      where="$signed, installed on $device"; break
+    fi
+    ((attempt == 2)) && { echo "$out" | tail -4; echo "deliver: signed but not installed: $signed"; exit 1; }
+    sleep 3
+  done
+  ;;
 ssh:*)
   rest=${destination#ssh:}
   dest_dir=/${rest#*:/}
@@ -187,7 +287,7 @@ ssh:*)
 set -e
 dest='$dest_dir/$name'
 if [ -e "\$dest" ]; then rm -f '/tmp/$package'; echo exists; exit 0; fi
-rm -rf "\$dest.partial"; mkdir -p "\$dest.partial"
+rm -rf "\${dest:?}.partial"; mkdir -p "\$dest.partial"
 python3 -m zipfile -e '/tmp/$package' "\$dest.partial"
 rm -f '/tmp/$package'
 inner=\$(ls "\$dest.partial")
