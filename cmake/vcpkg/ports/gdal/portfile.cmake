@@ -1,11 +1,15 @@
 # Temporary latest-release overlay. Delete this port as soon as the pinned
-# vcpkg baseline contains GDAL 3.13.3 or newer.
+# vcpkg baseline contains GDAL 3.13.4 or newer.
 set(gdal_builtin_port_dir "${VCPKG_ROOT_DIR}/ports/gdal")
 
+# 3.13.4RC1 (tag v3.13.4RC1, 8dc7720e) carries the release/3.13 security
+# fixes this overlay used to patch in (#15379, #15386). Release candidates
+# are published on download.osgeo.org only; switch back to the GitHub
+# release asset when v3.13.4 is tagged.
 vcpkg_download_distfile(gdal_archive
-	URLS "https://github.com/OSGeo/gdal/releases/download/v${VERSION}/gdal-${VERSION}.tar.gz"
-	FILENAME "gdal-${VERSION}.tar.gz"
-	SHA512 59549611daa9ee60aed30232c19bc0d45f30fcb2e9b7794c692f5ce3a9dbf7eb29a8f2c12a17d2d073c1388a5ef8351c5256799fb12a9ec8ed1cc548c2b343a1
+	URLS "https://download.osgeo.org/gdal/3.13.4/gdal-3.13.4rc1.tar.gz"
+	FILENAME "gdal-3.13.4rc1.tar.gz"
+	SHA512 282ff9ba2aca159a079083dc56c85a598945eb8c1337c4971970028db133f339e018e7f7b6b772a77245e518803c021b2e3ee46a7e341971404ea959ad3f0a63
 )
 vcpkg_extract_source_archive(
 	SOURCE_PATH
@@ -16,12 +20,8 @@ vcpkg_extract_source_archive(
 		"${gdal_builtin_port_dir}/libarchive.diff"
 		"${gdal_builtin_port_dir}/libkml.patch"
 		"${gdal_builtin_port_dir}/pkgconfig.diff"
-		"${CMAKE_CURRENT_LIST_DIR}/sqlite3-3.13.3.diff"
+		"${CMAKE_CURRENT_LIST_DIR}/sqlite3.diff"
 		"${gdal_builtin_port_dir}/target-is-valid.patch"
-		# Unreleased security fixes from GDAL's release/3.13 branch; drop
-		# them when the overlay moves to a release that contains them.
-		"${CMAKE_CURRENT_LIST_DIR}/gdal-15379-vsicurl-header-file-traversal.patch"
-		"${CMAKE_CURRENT_LIST_DIR}/gdal-15386-cpl-path-traversal-detection.patch"
 )
 
 file(REMOVE "${SOURCE_PATH}/cmake/modules/packages/FindIconv.cmake")
@@ -136,5 +136,5 @@ vcpkg_replace_string(
 file(INSTALL "${gdal_builtin_port_dir}/vcpkg-cmake-wrapper.cmake"
 	DESTINATION "${CURRENT_PACKAGES_DIR}/share/${PORT}")
 # The builtin gdal port no longer ships a static usage file (absent at vcpkg
-# ba33ef1a, 2026-11-27), so this overlay installs none either.
+# ba33ef1a, 2026-11-27, and 828c4e24, 2026-12-07), so this overlay installs none either.
 vcpkg_install_copyright(FILE_LIST "${SOURCE_PATH}/LICENSE.TXT")
