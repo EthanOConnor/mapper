@@ -39,8 +39,10 @@ if ((git config core.autocrlf) -ne 'false') {
     git config core.autocrlf false
     git rm -r --cached --quiet . ; git reset --quiet --hard
 }
-git fetch --quiet $Relay refs/check/head
-git checkout --quiet --detach $Sha; if ($LASTEXITCODE) { exit 1 }
+# Each run pushes its own ref (see check-host.sh); tracked-file edits in this
+# check-only clone come from builds or tests, so checkout overwrites them.
+git fetch --quiet $Relay "refs/check/$Sha"; if ($LASTEXITCODE) { exit 1 }
+git checkout --quiet --force --detach $Sha; if ($LASTEXITCODE) { exit 1 }
 
 # Load the MSVC environment for this process.
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
