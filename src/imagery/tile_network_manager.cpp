@@ -367,6 +367,9 @@ QString validateRequest(
 	};
 	if (!valid_header(request.if_none_match)
 	    || !valid_header(request.if_modified_since)
+	    || !valid_header(request.if_range)
+	    || (!request.if_range.isEmpty()
+	        && request.payload_kind != NetworkPayloadKind::ByteRange)
 	    || !valid_header(request.bearer_token)
 	    || !valid_header(request.credential_identity))
 	{
@@ -883,6 +886,8 @@ private:
 		QString active_host;
 		bool cancelled = false;
 		bool too_large = false;
+		/** If-Range did not match: the server sent another file (200). */
+		bool range_replaced = false;
 		bool absolute_timeout = false;
 		bool authentication_rejected = false;
 		bool received_metadata = false;
@@ -1536,6 +1541,12 @@ private:
 			request.setRawHeader(
 				QByteArrayLiteral("Accept-Encoding"),
 				QByteArrayLiteral("identity"));
+			if (!entry->request.if_range.isEmpty())
+			{
+				request.setRawHeader(
+					QByteArrayLiteral("If-Range"),
+					entry->request.if_range);
+			}
 		}
 		else if (entry->request.payload_kind
 		    == NetworkPayloadKind::JsonDocument)
@@ -1614,6 +1625,16 @@ private:
 			if (!entry->reply)
 				return;
 			entry->received_metadata = true;
+			if (!entry->request.if_range.isEmpty()
+			    && entry->reply->attribute(
+				       QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200)
+			{
+				// The whole replacement file: report the change, don't
+				// download it.
+				entry->range_replaced = true;
+				entry->reply->abort();
+				return;
+			}
 			auto const length = entry->reply->header(
 				QNetworkRequest::ContentLengthHeader).toLongLong();
 			auto const response_limit = responseLimit(*entry);
@@ -1624,7 +1645,7 @@ private:
 			}
 		});
 		connect(reply, &QIODevice::readyRead, this, [this, entry] {
-			if (!entry->reply || entry->too_large || entry->cancelled
+			if (!entry->reply || entry->too_large || entry->range_replaced || entry->cancelled
 			    || entry->offline_abort || entry->permission_revoked)
 				return;
 			auto chunk = entry->reply->readAll();
@@ -1798,6 +1819,18 @@ private:
 			result.outcome = TileNetworkResult::Outcome::OfflineMiss;
 			result.error_string = TileNetworkManager::tr(
 				"The imagery request was stopped because offline mode was enabled.");
+			add_response_metadata(result);
+			finish(entry, std::move(result));
+			dispatch();
+			return;
+		}
+		if (entry->range_replaced)
+		{
+			TileNetworkResult result;
+			result.outcome = TileNetworkResult::Outcome::PermanentError;
+			result.http_status = 200;
+			result.error_string = TileNetworkManager::tr(
+				"The remote file changed on the server.");
 			add_response_metadata(result);
 			finish(entry, std::move(result));
 			dispatch();

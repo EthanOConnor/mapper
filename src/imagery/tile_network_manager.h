@@ -71,6 +71,13 @@ struct TileNetworkRequest
 	qint64 range_first = -1;
 	qint64 range_last = -1;
 	/**
+	 * ByteRange only: an entity tag sent as If-Range. A 200 reply (the
+	 * server has a different file now) is aborted at its headers and
+	 * reported as PermanentError with http_status 200 and the new etag,
+	 * without downloading the file.
+	 */
+	QByteArray if_range;
+	/**
 	 * Ephemeral credential injected by TileNetworkManager for an explicitly
 	 * trusted origin. Never serialized into an imagery source or map.
 	 */

@@ -36,8 +36,9 @@
  * It runs on its own thread, so it keeps answering while the test's main
  * thread is blocked inside a synchronous GDAL read. It implements what the
  * G16 contract requires of Map Studio: GET with a single `Range: bytes=a-b`
- * (206 and Content-Range), plain GET (200), HEAD, ETag and Accept-Ranges, and
- * optionally a required bearer token (401 otherwise).
+ * (206 and Content-Range), plain GET (200), HEAD, ETag and Accept-Ranges,
+ * If-Range (200 with the whole file when the tag differs), and optionally a
+ * required bearer token (401 otherwise).
  */
 class RangeHttpServer
 {
@@ -47,6 +48,7 @@ public:
 		QByteArray method;
 		QString path;
 		QByteArray range;
+		QByteArray if_range;
 		QByteArray authorization;
 		qint64 body_bytes = 0;
 	};
@@ -256,6 +258,7 @@ private:
 			logged.method = first.value(0);
 			logged.path = QString::fromUtf8(first.value(1));
 			logged.range = header(request, "range");
+			logged.if_range = header(request, "if-range");
 			logged.authorization = header(request, "authorization");
 
 			QByteArray status = "404 Not Found";
@@ -281,7 +284,10 @@ private:
 					qint64 last_byte = size - 1;
 					bool partial = false;
 					bool satisfiable = true;
-					if (logged.range.startsWith("bytes="))
+					// If-Range with another entity tag: the whole current file.
+					auto const range_applies = logged.if_range.isEmpty()
+					                           || (!file->etag.isEmpty() && logged.if_range == file->etag);
+					if (range_applies && logged.range.startsWith("bytes="))
 					{
 						auto const spec = logged.range.mid(6).split('-');
 						bool ok_first = false;

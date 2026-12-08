@@ -1268,6 +1268,34 @@ void TileNetworkManagerTest::fetchesByteRangesOutsideTheHttpCache()
 	manager.submit(rangeRequest(server.url(QStringLiteral("/file.bin")), 10, 5));
 	QTRY_COMPARE_WITH_TIMEOUT(spy.size(), 4, 5000);
 	QCOMPARE(resultAt(spy, 3).outcome, TileNetworkResult::Outcome::Rejected);
+
+	// If-Range: a matching tag gets the range.
+	server.clearLog();
+	auto conditional = rangeRequest(server.url(QStringLiteral("/file.bin")), 0, 9);
+	conditional.if_range = "\"v1\"";
+	manager.submit(conditional);
+	QTRY_COMPARE_WITH_TIMEOUT(spy.size(), 5, 5000);
+	QCOMPARE(resultAt(spy, 4).outcome, TileNetworkResult::Outcome::Success);
+	QCOMPARE(resultAt(spy, 4).http_status, 206);
+	QCOMPARE(resultAt(spy, 4).body, content.left(10));
+	QCOMPARE(server.requests().front().if_range, QByteArray("\"v1\""));
+
+	// A replaced file answers 200 with all of it: reported as a change,
+	// with the new tag, and not delivered as a body.
+	server.setFile(QStringLiteral("/file.bin"), sampleBytes(8192), "\"v2\"");
+	manager.submit(conditional);
+	QTRY_COMPARE_WITH_TIMEOUT(spy.size(), 6, 5000);
+	QCOMPARE(resultAt(spy, 5).outcome, TileNetworkResult::Outcome::PermanentError);
+	QCOMPARE(resultAt(spy, 5).http_status, 200);
+	QCOMPARE(resultAt(spy, 5).etag, QByteArray("\"v2\""));
+	QVERIFY(resultAt(spy, 5).body.isEmpty());
+
+	// If-Range is for byte ranges only.
+	auto json = conditional;
+	json.payload_kind = NetworkPayloadKind::JsonDocument;
+	manager.submit(json);
+	QTRY_COMPARE_WITH_TIMEOUT(spy.size(), 7, 5000);
+	QCOMPARE(resultAt(spy, 6).outcome, TileNetworkResult::Outcome::Rejected);
 }
 
 void TileNetworkManagerTest::deliversDirectResultsWhileApplicationThreadBlocks()
