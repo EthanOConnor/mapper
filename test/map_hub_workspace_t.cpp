@@ -1263,6 +1263,14 @@ void MapHubWorkspaceTest::carriesValidatedCogMetadata() {
     QVERIFY(dropped.isEmpty());
   }
 
+  // Amendment 1: the stable, tokenless route is kept exactly as given.
+  auto const stable_url =
+      QStringLiteral("https://maps.example.test/api/v2/templates/t7/cog.tif");
+  QCOMPARE(cogOf(with_cog_field(QStringLiteral("url"), stable_url))
+               .value(QStringLiteral("url"))
+               .toString(),
+           stable_url);
+
   auto without = map_studio_template;
   without.insert(QStringLiteral("cog"), QJsonValue(QJsonValue::Null));
   QVERIFY(cogOf(without).isEmpty());
@@ -1356,6 +1364,21 @@ void MapHubWorkspaceTest::keepsRasterCatalogWithVectorTemplates() {
            QUrl(QString(QStringLiteral("https://maps.example.test/api/v2/templates/v1/") +
                         vector_token + QStringLiteral("/layer.fgb"))));
   QCOMPARE(layers.first().crs, QStringLiteral("EPSG:6596"));
+  {
+    // Amendment 1: a stable, tokenless URL is kept as given.
+    auto stable = vector;
+    auto stable_object = vector_object;
+    stable_object.insert(
+        QStringLiteral("url"),
+        QStringLiteral("https://maps.example.test/api/v2/templates/v1/layer.fgb"));
+    stable.insert(QStringLiteral("vector"), stable_object);
+    auto const stable_layers =
+        MapHubImageryCatalog::vectorLayersFromMapStudio(QJsonArray{stable}, server);
+    QCOMPARE(stable_layers.size(), 1);
+    QCOMPARE(stable_layers.first().url,
+             QUrl(QStringLiteral(
+                 "https://maps.example.test/api/v2/templates/v1/layer.fgb")));
+  }
   QCOMPARE(layers.first().size_bytes, qint64(4567890));
   QCOMPARE(layers.first().feature_count, qint64(81234));
   QCOMPARE(layers.first().geometry_type, QStringLiteral("LineString"));
