@@ -444,6 +444,10 @@ void GeoreferencingDialog::projectionChanged()
 				            .arg(georef->getGeographicFrame(), operation.name.toHtmlEscaped())
 				          + QLatin1String("</b>");
 			}
+			// Inform only: a frame without epoch keeps working as before.
+			auto const epoch_note = georef->coordinateEpochNote();
+			if (!epoch_note.isEmpty())
+				status += QLatin1String("<br/>") + epoch_note.toHtmlEscaped();
 		}
 		status_field->setText(status);
 	}
@@ -715,7 +719,14 @@ void GeoreferencingDialog::crsEdited()
 		Q_ASSERT(crs_template);
 		if (spec.isEmpty())
 			spec = QStringLiteral(" ");  // intentionally non-empty: enforce non-local state.
-		georef_copy.setProjectedCRS(crs_template->id(), spec, crs_selector->parameters());
+		{
+			// For the EPSG template, the file keeps "+init=epsg:n" for older
+			// versions, and records "EPSG:n" for the transformation in this one.
+			auto const enhanced_spec = crs_template->id() == QLatin1String("EPSG")
+			                           ? Georeferencing::epsgSpecForInitSpec(spec)
+			                           : QString{};
+			georef_copy.setProjectedCRS(crs_template->id(), spec, crs_selector->parameters(), enhanced_spec);
+		}
 		Q_ASSERT(georef_copy.getState() != Georeferencing::Local);
 		if (keep_geographic_radio->isChecked())
 			georef_copy.setGeographicRefPoint(georef->getGeographicRefPoint(), !grivation_locked, !scale_factor_locked);

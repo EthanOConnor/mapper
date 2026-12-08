@@ -96,9 +96,22 @@ struct ProjTransform
 	 */
 	static int identifyEpsgCode(const QString& crs_spec);
 	
+	/**
+	 * Returns the CRS specification as single-line, simplified WKT2:2019,
+	 * or an empty string if PROJ cannot parse or export it.
+	 */
+	static QString compactWkt(const QString& crs_spec);
+	
 	bool isValid() const noexcept;
 	bool isGeographic() const;
-	
+
+	/**
+	 * Returns true if this CRS object has a dynamic reference frame
+	 * (proj_crs_is_dynamic, PROJ >= 9.9; the WGS84 ensemble is not regarded
+	 * as dynamic). Always false with older PROJ.
+	 */
+	bool isDynamicCrs() const;
+
 	QPointF forward(const LatLon& lat_lon, bool* ok) const;
 	LatLon inverse(const QPointF& projected, bool* ok) const;
 	
@@ -498,6 +511,55 @@ public:
 	bool setProjectedCRS(const QString& id, QString spec, std::vector< QString > params = std::vector<QString>());
 	
 	/**
+	 * Sets the projected CRS, together with an enhanced specification of
+	 * the same CRS.
+	 * 
+	 * The spec remains the "legacy" specification: it is saved exactly as
+	 * older versions of Mapper write and read it, e.g. "+init=epsg:6596" from
+	 * the EPSG template or a PROJ.4 string from OGR. The enhanced spec, e.g.
+	 * "EPSG:6596" or single-line WKT2, is what this version uses for the
+	 * transformation between geographic and projected coordinates. It is
+	 * saved where older versions skip and drop it, and in the map notes
+	 * record (cf. frameNotesRecord()).
+	 * 
+	 * The enhanced spec is ignored (cleared) when it is empty, longer than
+	 * maxEnhancedCRSSpecLength() in the notes record, when it does not give
+	 * a valid transformation, or when the legacy spec is substituted
+	 * because of a known PROJ issue. The legacy spec is used then.
+	 * 
+	 * Changing the projected CRS by the three-argument variant clears the
+	 * enhanced spec.
+	 */
+	bool setProjectedCRS(const QString& id, QString spec, std::vector< QString > params, QString enhanced_spec);
+	
+	/**
+	 * Returns the enhanced specification of the projected CRS, or an empty
+	 * string, cf. setProjectedCRS().
+	 */
+	QString getEnhancedCRSSpec() const { return enhanced_crs_spec; }
+	
+	/**
+	 * Returns the specification which the transformation between geographic
+	 * and projected coordinates is based on: the enhanced spec if set, or
+	 * else the (legacy) projected CRS spec.
+	 */
+	QString getEffectiveCRSSpec() const;
+	
+	/**
+	 * Returns "EPSG:n" for a legacy spec "+init=epsg:n" (as produced by the
+	 * EPSG CRS template), or an empty string.
+	 */
+	static QString epsgSpecForInitSpec(const QString& spec);
+	
+	/**
+	 * The maximum length of the enhanced spec in the notes record.
+	 * 
+	 * The record is visible in the map notes of older versions, so it is
+	 * kept bounded. Longer specs are not used.
+	 */
+	static constexpr int maxEnhancedCRSSpecLength() { return 2048; }
+	
+	/**
 	 * Calculates the convergence at the reference point.
 	 * 
 	 * The convergence is the angle between grid north and true north.
@@ -529,7 +591,28 @@ public:
 	 * Returns the coordinate epoch as a decimal year, or 0 when unset.
 	 */
 	double getCoordinateEpoch() const { return coordinate_epoch; }
-	
+
+	/**
+	 * Returns true when geographic coordinates refer to a dynamic geographic
+	 * frame, but no coordinate epoch is set.
+	 *
+	 * Such georeferencings (e.g. from files which store a frame without an
+	 * epoch) remain usable: PROJ evaluates time-dependent operations at their
+	 * reference epoch, exactly as before. This is informative only.
+	 *
+	 * With PROJ >= 9.9, proj_crs_is_dynamic decides whether the frame's CRS
+	 * or the projected CRS is dynamic. With older PROJ, any frame counts as
+	 * dynamic (ITRF2014, the only supported frame, is). Always false in the
+	 * legacy WGS84 mode (no frame) and for non-geospatial georeferencings.
+	 */
+	bool isCoordinateEpochUnknown() const;
+
+	/**
+	 * Returns a user-visible note when isCoordinateEpochUnknown() is true,
+	 * or an empty string otherwise.
+	 */
+	QString coordinateEpochNote() const;
+
 	/**
 	 * Creates the transformation between geographic and projected coordinates
 	 * which a georeferencing with the given projected CRS specification,
@@ -561,31 +644,36 @@ public:
 	void setGeographicFrame(const QString& frame_id, double epoch);
 
 	/**
-	 * A geographic frame record which survives older versions of Mapper.
+	 * A record of the enhanced georeferencing which survives older versions
+	 * of Mapper.
 	 *
-	 * Older versions drop the frame and epoch attributes when they save a
-	 * file, but they keep the map notes verbatim. When a frame is set, the
-	 * file format therefore also appends a one-line record to the notes
-	 * (cf. frameNotesRecord()). On loading, the record is removed from the
-	 * notes again, and the frame is restored only if it is still consistent
-	 * with the georeferencing (cf. restoreGeographicFrame()).
+	 * Older versions drop the frame and epoch attributes and the enhanced
+	 * CRS spec when they save a file, but they keep the map notes verbatim.
+	 * When a frame or an enhanced CRS spec is set, the file format therefore
+	 * also appends a one-line record to the notes (cf. frameNotesRecord()).
+	 * On loading, the record is removed from the notes again, and it is
+	 * applied only if it is still consistent with the georeferencing which
+	 * the older version saved (cf. restoreFromNotesRecord()).
 	 */
 	struct FrameNotesRecord
 	{
-		QString frame;      ///< Geographic frame id, e.g. itrf2014_frame_id
+		QString frame;      ///< Geographic frame id, e.g. itrf2014_frame_id, or empty
 		double epoch = 0;   ///< Coordinate epoch as decimal year, or 0
-		LatLon ref_point;   ///< Reference point in the geographic frame
+		LatLon ref_point;   ///< Geographic reference point, in the enhanced interpretation
+		QString crs;        ///< Enhanced CRS spec, or empty
+		QString legacy_fingerprint;  ///< Fingerprint of the legacy spec (with crs)
+		QPointF projected_ref_point; ///< Projected reference point (with crs)
 	};
 
 	/**
-	 * Returns the notes line which records the geographic frame, or an
-	 * empty string when no frame is set or the georeferencing is not
-	 * geospatial.
+	 * Returns the notes line which records the geographic frame and the
+	 * enhanced CRS spec, or an empty string when neither is set or the
+	 * georeferencing is not geospatial.
 	 */
 	QString frameNotesRecord() const;
 
 	/**
-	 * Removes a geographic frame record from the given map notes.
+	 * Removes a georeferencing record from the given map notes.
 	 *
 	 * Returns the parsed record if the notes contained a valid one.
 	 * The notes are left unchanged if they contain no record.
@@ -593,17 +681,27 @@ public:
 	static std::optional<FrameNotesRecord> takeFrameNotesRecord(QString& notes);
 
 	/**
-	 * Restores a geographic frame from a notes record if it is consistent.
+	 * Restores the geographic frame and the enhanced CRS spec from a notes
+	 * record if it is consistent.
 	 *
-	 * The record is consistent when, under the recorded frame and epoch,
-	 * its reference point maps to this georeferencing's projected reference
-	 * point within a few centimeters. An older version which changed the
-	 * reference point or the projected CRS breaks this consistency, and the
-	 * legacy interpretation is kept.
+	 * An enhanced CRS spec is consistent when the fingerprint of the legacy
+	 * spec and the projected reference point still match this
+	 * georeferencing. A geographic frame is consistent when, under the
+	 * recorded frame and epoch (and the enhanced CRS spec, if any), the
+	 * record's reference point maps to this georeferencing's projected
+	 * reference point within a few centimeters. An older version which
+	 * changed the reference point or the projected CRS breaks this
+	 * consistency, and the legacy interpretation is kept entirely.
 	 *
-	 * Returns true if the frame was restored.
+	 * Returns true if the record was applied.
 	 */
-	bool restoreGeographicFrame(const FrameNotesRecord& record);
+	bool restoreFromNotesRecord(const FrameNotesRecord& record);
+
+	/**
+	 * Returns the fingerprint of a legacy CRS spec, as used in the notes
+	 * record.
+	 */
+	static QString legacyCRSFingerprint(const QString& spec);
 
 	/**
 	 * Returns the geographic coordinates of the reference point.
@@ -813,6 +911,11 @@ private:
 	/// Creates the projection for the current CRS spec, frame and epoch.
 	ProjTransform makeProjTransform() const;
 	
+	/// Sets the enhanced CRS spec and updates the transformation, keeping
+	/// everything else. Returns false (leaving the enhanced spec empty) if
+	/// the spec cannot be used.
+	bool applyEnhancedCRSSpec(const QString& spec);
+	
 	State state;
 	
 	unsigned int scale_denominator;
@@ -853,6 +956,11 @@ private:
 	QString projected_crs_id;
 	QString projected_crs_spec;
 	std::vector< QString > projected_crs_parameters;
+	
+	/// Enhanced spec of the projected CRS (e.g. "EPSG:6596" or WKT2), or
+	/// empty. When set, the transformation uses it instead of
+	/// projected_crs_spec, which remains the legacy spec for older versions.
+	QString enhanced_crs_spec;
 
 	/// Geographic frame id (e.g. itrf2014_frame_id), or empty for the
 	/// legacy WGS84 ensemble interpretation. Declared before proj_transform

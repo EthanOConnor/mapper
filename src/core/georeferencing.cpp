@@ -32,6 +32,7 @@
 #include <QtMath>
 #include <QtNumeric>
 #include <QByteArray>
+#include <QCryptographicHash>
 #include <QDebug>
 #include <QDir> // IWYU pragma: keep
 #include <QFileInfo>
@@ -93,6 +94,8 @@ namespace literal
 	static const QLatin1String frame("frame");
 	static const QLatin1String epoch("epoch");
 	static const QLatin1String frame_ref_point_deg("frame_ref_point_deg");
+	static const QLatin1String enhanced_spec("enhanced_spec");
+	static const QLatin1String proj("PROJ");
 }
 
 
@@ -444,9 +447,29 @@ int ProjTransform::identifyEpsgCode(const QString& crs_spec)
 	return code;
 }
 
+// static
+QString ProjTransform::compactWkt(const QString& crs_spec)
+{
+	auto const object = crs(crs_spec);
+	if (!object.isValid())
+		return {};
+	static const char* const options[] = { "MULTILINE=NO", nullptr };
+	auto const* wkt = proj_as_wkt(object.context.get(), object.pj, PJ_WKT2_2019_SIMPLIFIED, options);
+	return wkt ? QString::fromUtf8(wkt) : QString{};
+}
+
 bool ProjTransform::isValid() const noexcept
 {
 	return pj != nullptr;
+}
+
+bool ProjTransform::isDynamicCrs() const
+{
+#if PROJ_VERSION_MAJOR > 9 || (PROJ_VERSION_MAJOR == 9 && PROJ_VERSION_MINOR >= 9)
+	return pj && proj_crs_is_dynamic(context.get(), pj) != 0;
+#else
+	return false;
+#endif
 }
 
 bool ProjTransform::isGeographic() const
@@ -651,6 +674,7 @@ Georeferencing::Georeferencing(const Georeferencing& other)
   projected_crs_id(other.projected_crs_id),
   projected_crs_spec(other.projected_crs_spec),
   projected_crs_parameters(other.projected_crs_parameters),
+  enhanced_crs_spec(other.enhanced_crs_spec),
   geographic_frame(other.geographic_frame),
   coordinate_epoch(other.coordinate_epoch),
   proj_transform(makeProjTransform()),
@@ -682,6 +706,7 @@ Georeferencing& Georeferencing::operator=(const Georeferencing& other)
 	projected_crs_id         = other.projected_crs_id;
 	projected_crs_spec       = other.projected_crs_spec;
 	projected_crs_parameters = other.projected_crs_parameters;
+	enhanced_crs_spec        = other.enhanced_crs_spec;
 	geographic_frame         = other.geographic_frame;
 	coordinate_epoch         = other.coordinate_epoch;
 	proj_transform           = makeProjTransform();
@@ -716,6 +741,7 @@ void Georeferencing::load(QXmlStreamReader& xml, bool load_scale_only)
 	}
 	
 	XmlElementReader georef_element(xml);
+	std::optional<LatLon> frame_ref_point;
 	scale_denominator = georef_element.attribute<int>(literal::scale);
 	if (scale_denominator <= 0)
 		throw FileFormatException(tr("Map scale specification invalid or missing."));
@@ -781,6 +807,13 @@ void Georeferencing::load(QXmlStreamReader& xml, bool load_scale_only)
 						projected_ref_point.setX(current_element.attribute<double>(literal::x));
 						projected_ref_point.setY(current_element.attribute<double>(literal::y));
 					}
+					else if (xml.name() == literal::enhanced_spec)
+					{
+						// Written by this version only; older versions skip it.
+						// An unknown language is ignored, not an error.
+						if (current_element.attribute<QString>(literal::language) == literal::proj)
+							enhanced_crs_spec = xml.readElementText();
+					}
 					else // unknown
 					{
 						; // nothing
@@ -790,7 +823,6 @@ void Georeferencing::load(QXmlStreamReader& xml, bool load_scale_only)
 			else if (xml.name() == literal::geographic_crs)
 			{
 				XmlElementReader geographic_crs_element(xml);
-				std::optional<LatLon> frame_ref_point;
 				if (geographic_crs_element.hasAttribute(literal::frame))
 					geographic_frame = geographic_crs_element.attribute<QString>(literal::frame);
 				if (geographic_crs_element.hasAttribute(literal::epoch))
@@ -833,11 +865,6 @@ void Georeferencing::load(QXmlStreamReader& xml, bool load_scale_only)
 						; // nothing
 					}
 				}
-				// With a frame, ref_point_deg holds the legacy (WGS84 ensemble)
-				// coordinates for older versions. Files written before
-				// frame_ref_point_deg existed hold the frame coordinates there.
-				if (!geographic_frame.isEmpty() && frame_ref_point)
-					geographic_ref_point = *frame_ref_point;
 			}
 			else // unknown
 			{
@@ -852,6 +879,19 @@ void Georeferencing::load(QXmlStreamReader& xml, bool load_scale_only)
 	if (!projected_crs_spec.isEmpty())
 	{
 		proj_transform = makeProjTransform();
+		if (!proj_transform.isValid() && !enhanced_crs_spec.isEmpty())
+		{
+			// Not usable here (e.g. by another PROJ version): use the legacy spec.
+			enhanced_crs_spec.clear();
+			proj_transform = makeProjTransform();
+		}
+		// With a frame or an enhanced CRS spec, ref_point_deg holds the
+		// legacy coordinates for older versions, and frame_ref_point_deg
+		// the coordinates in this version's interpretation. Files written
+		// before frame_ref_point_deg existed hold the frame coordinates in
+		// ref_point_deg.
+		if ((!geographic_frame.isEmpty() || !enhanced_crs_spec.isEmpty()) && frame_ref_point)
+			geographic_ref_point = *frame_ref_point;
 		state = proj_transform.isValid() ? Geospatial : BrokenGeospatial;
 		updateGridCompensation();
 		if (!georef_element.hasAttribute(literal::auxiliary_scale_factor))
@@ -917,6 +957,15 @@ void Georeferencing::save(QXmlStreamWriter& xml) const
 			ref_point_element.writeAttribute(literal::x, projected_ref_point.x(), 6);
 			ref_point_element.writeAttribute(literal::y, projected_ref_point.y(), 6);
 		}
+		
+		// Older versions skip and drop this element, and keep using the
+		// legacy spec above (cf. frameNotesRecord()).
+		if (!enhanced_crs_spec.isEmpty())
+		{
+			XmlElementWriter spec_element(xml, literal::enhanced_spec);
+			spec_element.writeAttribute(literal::language, literal::proj);
+			xml.writeCharacters(enhanced_crs_spec);
+		}
 	}
 	
 	if (getState() == Geospatial)
@@ -935,13 +984,15 @@ void Georeferencing::save(QXmlStreamWriter& xml) const
 			spec_element.writeAttribute(literal::language, literal::proj_4);
 			xml.writeCharacters(geographic_crs_spec);
 		}
-		// Older versions ignore the frame and interpret ref_point_deg as WGS84
-		// ensemble coordinates. Give them the coordinates which they would
-		// compute themselves from the projected reference point, so that the
-		// georeferencing they see is consistent. The frame coordinates follow
-		// in frame_ref_point_deg, which older versions skip.
+		// Older versions ignore the frame and the enhanced CRS spec, and
+		// interpret ref_point_deg as WGS84 ensemble coordinates under the
+		// legacy spec. Give them the coordinates which they would compute
+		// themselves from the projected reference point, so that the
+		// georeferencing they see is consistent. This version's coordinates
+		// follow in frame_ref_point_deg, which older versions skip.
+		auto const enhanced = !geographic_frame.isEmpty() || !enhanced_crs_spec.isEmpty();
 		auto legacy_ref_point = geographic_ref_point;
-		if (!geographic_frame.isEmpty())
+		if (enhanced)
 		{
 			auto const legacy_transform = ProjTransform{projected_crs_spec};
 			bool ok = false;
@@ -961,7 +1012,7 @@ void Georeferencing::save(QXmlStreamWriter& xml) const
 			ref_point_element.writeAttribute(literal::lat, legacy_ref_point.latitude(), 8);
 			ref_point_element.writeAttribute(literal::lon, legacy_ref_point.longitude(), 8);
 		}
-		if (!geographic_frame.isEmpty())
+		if (enhanced)
 		{
 			XmlElementWriter ref_point_element(xml, literal::frame_ref_point_deg);
 			ref_point_element.writeAttribute(literal::lat, geographic_ref_point.latitude(), 8);
@@ -1133,7 +1184,7 @@ void Georeferencing::updateGridCompensation()
 	{
 		double factor_convergence = 0;
 		double factor_scale = 0;
-		auto const crs = ProjTransform::crs(projected_crs_spec);
+		auto const crs = ProjTransform::crs(getEffectiveCRSSpec());
 		if (crs.projectionFactors(geographic_ref_point, factor_convergence, factor_scale))
 		{
 			convergence = factor_convergence;
@@ -1293,7 +1344,22 @@ const QTransform& Georeferencing::projectedToMap() const
 
 ProjTransform Georeferencing::makeProjTransform() const
 {
-	return makeProjTransform(projected_crs_spec, geographic_frame, coordinate_epoch);
+	return makeProjTransform(getEffectiveCRSSpec(), geographic_frame, coordinate_epoch);
+}
+
+QString Georeferencing::getEffectiveCRSSpec() const
+{
+	return enhanced_crs_spec.isEmpty() ? projected_crs_spec : enhanced_crs_spec;
+}
+
+// static
+QString Georeferencing::epsgSpecForInitSpec(const QString& spec)
+{
+	static const QRegularExpression init_epsg(QStringLiteral("^\\s*\\+init=epsg:(\\d+)\\s*$"));
+	auto const match = init_epsg.match(spec);
+	if (!match.hasMatch())
+		return {};
+	return QLatin1String("EPSG:") + match.captured(1);
 }
 
 // static
@@ -1308,10 +1374,9 @@ ProjTransform Georeferencing::makeProjTransform(const QString& projected_crs_spe
 		// WGS84, typically via a low-accuracy (often null) datum shift which
 		// would short-circuit the accurate transformation from the geographic
 		// frame. Use the authority code directly instead.
-		static const QRegularExpression init_epsg(QStringLiteral("^\\s*\\+init=epsg:(\\d+)\\s*$"));
-		const auto match = init_epsg.match(spec);
-		if (match.hasMatch())
-			spec = QLatin1String("EPSG:") + match.captured(1);
+		auto const epsg_spec = epsgSpecForInitSpec(spec);
+		if (!epsg_spec.isEmpty())
+			spec = epsg_spec;
 	}
 	return {spec, geographicCrsSpecForFrame(geographic_frame), coordinate_epoch};
 }
@@ -1333,25 +1398,110 @@ void Georeferencing::setGeographicFrame(const QString& frame_id, double epoch)
 	emit projectionChanged();
 }
 
+bool Georeferencing::isCoordinateEpochUnknown() const
+{
+	// Never in the legacy WGS84 ensemble mode.
+	if (geographic_frame.isEmpty() || coordinate_epoch > 0 || getState() != Geospatial)
+		return false;
+
+#if PROJ_VERSION_MAJOR > 9 || (PROJ_VERSION_MAJOR == 9 && PROJ_VERSION_MINOR >= 9)
+	return ProjTransform::crs(geographicCrsSpecForFrame(geographic_frame)).isDynamicCrs()
+	       || ProjTransform::crs(projected_crs_spec).isDynamicCrs();
+#else
+	// The only supported geographic frame, ITRF2014, is dynamic.
+	return true;
+#endif
+}
+
+QString Georeferencing::coordinateEpochNote() const
+{
+	if (!isCoordinateEpochUnknown())
+		return {};
+	return tr("Note: The coordinate epoch of %1 is unknown. Positions are transformed at the reference epoch "
+	          "of the transformation, which may differ by decimeters from the actual epoch. "
+	          "Set the epoch to remove this note.")
+	       .arg(geographic_frame);
+}
+
 namespace {
 
-/// The start of the notes line which records the geographic frame.
-/// It must stay stable: files carry it through older versions of Mapper.
+/// The start of the notes line which records the geographic frame and the
+/// enhanced CRS spec. It must stay stable: files carry it through older
+/// versions of Mapper, and earlier builds of this version look for it.
 const QLatin1String frame_notes_prefix("Mapper georeferencing data (keeps the reference frame for newer Mapper versions, please do not edit): ");
+
+/**
+ * Escapes a value for the notes record.
+ * 
+ * The result is printable ASCII on a single line: older versions show the
+ * notes in a plain text editor whose toPlainText() normalizes some
+ * characters (e.g. no-break spaces), and the record separates its fields
+ * by ';'. All other bytes of the UTF-8 encoding, '%' and ';' are
+ * percent-encoded.
+ */
+QString escapeRecordValue(const QString& value)
+{
+	QString result;
+	auto const utf8 = value.toUtf8();
+	result.reserve(utf8.size());
+	for (auto const byte : utf8)
+	{
+		auto const c = static_cast<unsigned char>(byte);
+		if (c >= 0x20 && c < 0x7f && c != '%' && c != ';')
+			result.append(QLatin1Char(char(c)));
+		else
+			result.append(QString::asprintf("%%%02X", unsigned(c)));
+	}
+	return result;
+}
+
+QString unescapeRecordValue(QStringView value)
+{
+	return QString::fromUtf8(QByteArray::fromPercentEncoding(value.toLatin1()));
+}
+
+/// The tolerance for the projected reference point in the notes record,
+/// which is recorded with 3 decimals.
+constexpr auto record_projected_tolerance = 0.001;  // projected CRS units, i.e. meters
+
+/// The tolerance for the recorded geographic reference point: the legacy
+/// and the frame interpretations differ by decimeters to meters for the
+/// datums where the frame matters (cf. GeoreferencingTest).
+constexpr auto record_geographic_tolerance = 0.05;  // projected CRS units, i.e. meters
 
 }  // namespace
 
+// static
+QString Georeferencing::legacyCRSFingerprint(const QString& spec)
+{
+	return QString::fromLatin1(QCryptographicHash::hash(spec.toUtf8(), QCryptographicHash::Sha1).toHex().left(8));
+}
+
 QString Georeferencing::frameNotesRecord() const
 {
-	if (geographic_frame.isEmpty() || getState() != Geospatial)
+	if ((geographic_frame.isEmpty() && enhanced_crs_spec.isEmpty()) || getState() != Geospatial)
 		return {};
 	
 	auto const c_locale = QLocale::c();
-	return QString(frame_notes_prefix)
-	       + QLatin1String("frame=") + geographic_frame
-	       + QLatin1String("; epoch=") + c_locale.toString(coordinate_epoch, 'f', 3)
-	       + QLatin1String("; lat=") + c_locale.toString(geographic_ref_point.latitude(), 'f', 8)
-	       + QLatin1String("; lon=") + c_locale.toString(geographic_ref_point.longitude(), 'f', 8);
+	auto record = QString(frame_notes_prefix);
+	if (!geographic_frame.isEmpty())
+	{
+		record += QLatin1String("frame=") + geographic_frame
+		          + QLatin1String("; epoch=") + c_locale.toString(coordinate_epoch, 'f', 3)
+		          + QLatin1String("; ");
+	}
+	record += QLatin1String("lat=") + c_locale.toString(geographic_ref_point.latitude(), 'f', 8)
+	          + QLatin1String("; lon=") + c_locale.toString(geographic_ref_point.longitude(), 'f', 8);
+	if (!enhanced_crs_spec.isEmpty())
+	{
+		// The fingerprint of the legacy spec and the projected reference
+		// point tell whether an older version changed the georeferencing.
+		record += QLatin1String("; crs=") + escapeRecordValue(enhanced_crs_spec)
+		          + QLatin1String("; legacy=") + legacyCRSFingerprint(projected_crs_spec)
+		          + QLatin1String("; x=") + c_locale.toString(projected_ref_point.x(), 'f', 3)
+		          + QLatin1String("; y=") + c_locale.toString(projected_ref_point.y(), 'f', 3);
+	}
+	return record;
 }
 
 std::optional<Georeferencing::FrameNotesRecord> Georeferencing::takeFrameNotesRecord(QString& notes)
@@ -1368,6 +1518,8 @@ std::optional<Georeferencing::FrameNotesRecord> Georeferencing::takeFrameNotesRe
 	FrameNotesRecord record;
 	bool has_lat = false;
 	bool has_lon = false;
+	bool has_x = false;
+	bool has_y = false;
 	auto const c_locale = QLocale::c();
 	for (auto const item : line.split(QLatin1Char(';')))
 	{
@@ -1397,6 +1549,22 @@ std::optional<Georeferencing::FrameNotesRecord> Georeferencing::takeFrameNotesRe
 			auto const lon = c_locale.toDouble(value, &has_lon);
 			record.ref_point = LatLon(record.ref_point.latitude(), lon);
 		}
+		else if (key == QLatin1String("crs"))
+		{
+			record.crs = unescapeRecordValue(value);
+		}
+		else if (key == QLatin1String("legacy"))
+		{
+			record.legacy_fingerprint = value.toString();
+		}
+		else if (key == QLatin1String("x"))
+		{
+			record.projected_ref_point.setX(c_locale.toDouble(value, &has_x));
+		}
+		else if (key == QLatin1String("y"))
+		{
+			record.projected_ref_point.setY(c_locale.toDouble(value, &has_y));
+		}
 	}
 	
 	// Remove the line, and the blank line which separated it from the
@@ -1411,40 +1579,112 @@ std::optional<Georeferencing::FrameNotesRecord> Georeferencing::takeFrameNotesRe
 	}
 	notes.remove(remove_start, remove_end - remove_start);
 	
-	if (record.frame.isEmpty() || !has_lat || !has_lon)
+	// An enhanced CRS spec is valid only with its fingerprint.
+	if (record.legacy_fingerprint.isEmpty() || !has_x || !has_y)
+		record.crs.clear();
+	if ((record.frame.isEmpty() && record.crs.isEmpty()) || !has_lat || !has_lon)
 		return std::nullopt;
 	return record;
 }
 
-bool Georeferencing::restoreGeographicFrame(const FrameNotesRecord& record)
+bool Georeferencing::restoreFromNotesRecord(const FrameNotesRecord& record)
 {
-	if (getState() != Geospatial || record.frame != itrf2014_frame_id)
+	if (getState() != Geospatial)
+		return false;
+	if (!record.frame.isEmpty() && record.frame != itrf2014_frame_id)
+		return false;
+	if (record.frame.isEmpty() && record.crs.isEmpty())
 		return false;
 	
 	auto candidate = Georeferencing{*this};
-	candidate.setGeographicFrame(record.frame, record.epoch);
-	if (candidate.getState() != Geospatial)
-		return false;
+	if (!record.crs.isEmpty())
+	{
+		// The older version must have kept the legacy spec and the
+		// reference point which this version recorded.
+		if (record.legacy_fingerprint != legacyCRSFingerprint(projected_crs_spec))
+			return false;
+		auto const delta = record.projected_ref_point - projected_ref_point;
+		if (std::hypot(delta.x(), delta.y()) > record_projected_tolerance)
+			return false;
+		if (!candidate.applyEnhancedCRSSpec(record.crs))
+			return false;
+	}
+	if (!record.frame.isEmpty())
+	{
+		candidate.setGeographicFrame(record.frame, record.epoch);
+		if (candidate.getState() != Geospatial)
+			return false;
+	}
 	
+	// Within this tolerance, the record's reference point still describes
+	// this georeferencing.
 	bool ok = false;
 	auto const projected = candidate.proj_transform.forward(record.ref_point, &ok);
-	if (!ok)
-		return false;
+	auto const consistent = ok && std::hypot(projected.x() - projected_ref_point.x(), projected.y() - projected_ref_point.y()) <= record_geographic_tolerance;
+	auto ref_point = record.ref_point;
+	if (!consistent)
+	{
+		// The frame is verified only by its reference point.
+		if (!record.frame.isEmpty())
+			return false;
+		// The enhanced CRS spec is verified by its fingerprint. Determine
+		// the reference point (e.g. after a change of the PROJ version).
+		ref_point = candidate.proj_transform.inverse(projected_ref_point, &ok);
+		if (!ok)
+			return false;
+	}
 	
-	// The legacy and the frame interpretations differ by decimeters to
-	// meters for the datums where the frame matters (cf. GeoreferencingTest).
-	// Within this tolerance, the record still describes this georeferencing.
-	constexpr auto tolerance = 0.05;  // projected CRS units, i.e. meters
-	if (std::hypot(projected.x() - projected_ref_point.x(), projected.y() - projected_ref_point.y()) > tolerance)
-		return false;
-	
-	setGeographicFrame(record.frame, record.epoch);
-	geographic_ref_point = record.ref_point;
+	*this = candidate;
+	geographic_ref_point = ref_point;
 	return true;
 }
 
 
+bool Georeferencing::applyEnhancedCRSSpec(const QString& spec)
+{
+	auto const previous = enhanced_crs_spec;
+	enhanced_crs_spec = spec;
+	if (!spec.isEmpty())
+	{
+		if (escapeRecordValue(spec).size() > maxEnhancedCRSSpecLength() || projected_crs_spec.isEmpty())
+		{
+			enhanced_crs_spec.clear();
+		}
+		else
+		{
+			auto transform = makeProjTransform();
+			if (transform.isValid())
+			{
+				proj_transform = std::move(transform);
+				setState(Geospatial);
+				if (enhanced_crs_spec != previous)
+				{
+					updateGridCompensation();
+					emit projectionChanged();
+				}
+				return true;
+			}
+			enhanced_crs_spec.clear();
+		}
+	}
+	if (enhanced_crs_spec != previous && !projected_crs_spec.isEmpty())
+	{
+		proj_transform = makeProjTransform();
+		setState(proj_transform.isValid() ? Geospatial : BrokenGeospatial);
+		if (getState() == Geospatial)
+			updateGridCompensation();
+		emit projectionChanged();
+	}
+	return spec.isEmpty();
+}
+
+
 bool Georeferencing::setProjectedCRS(const QString& id, QString spec, std::vector<QString> params)
+{
+	return setProjectedCRS(id, std::move(spec), std::move(params), {});
+}
+
+bool Georeferencing::setProjectedCRS(const QString& id, QString spec, std::vector<QString> params, QString enhanced_spec)
 {
 	// Default return value if no change is necessary
 	bool ok = (getState() == Geospatial || projected_crs_spec.isEmpty());
@@ -1454,19 +1694,26 @@ bool Georeferencing::setProjectedCRS(const QString& id, QString spec, std::vecto
 		if (QLatin1String(substitution[0]) == spec)
 		{
 			spec = QString::fromLatin1(substitution[1]);
+			// The substitute deliberately differs from the authority's
+			// definition. Don't let the enhanced spec bypass it.
+			enhanced_spec.clear();
 			break;
 		}
 	}
+	if (spec.isEmpty())
+		enhanced_spec.clear();
 	
 	// Changes in params shall already be recorded in spec
 	if (projected_crs_id != id
 	    || projected_crs_spec != spec
 	    || projected_crs_parameters.size() != params.size()
 	    || !std::equal(begin(params), end(params), begin(projected_crs_parameters))
+	    || enhanced_crs_spec != enhanced_spec
 	    || (!ok && !spec.isEmpty()) )
 	{
 		projected_crs_id = id;
 		projected_crs_spec = spec;
+		enhanced_crs_spec.clear();
 		if (projected_crs_spec.isEmpty())
 		{
 			projected_crs_parameters.clear();
@@ -1484,6 +1731,13 @@ bool Georeferencing::setProjectedCRS(const QString& id, QString spec, std::vecto
 				setState(Geospatial);
 			else
 				setState(BrokenGeospatial);
+			// The enhanced spec is optional: without it, the legacy spec
+			// remains in effect.
+			if (ok && !enhanced_spec.isEmpty())
+			{
+				QSignalBlocker block(this);
+				applyEnhancedCRSSpec(enhanced_spec);
+			}
 		}
 		if (getState() == Geospatial)
 			updateGridCompensation();
@@ -1493,6 +1747,7 @@ bool Georeferencing::setProjectedCRS(const QString& id, QString spec, std::vecto
 	
 	return ok;
 }
+
 
 QPointF Georeferencing::toProjectedCoords(const MapCoord& map_coords) const
 {
@@ -1555,6 +1810,20 @@ MapCoordF Georeferencing::toMapCoordF(const Georeferencing* other, const MapCoor
 		return toMapCoordF(other->toProjectedCoords(map_coords));
 	}
 	
+	if (enhanced_crs_spec != other->enhanced_crs_spec
+	    && projected_crs_spec == other->projected_crs_spec
+	    && geographic_frame == other->geographic_frame
+	    && coordinate_epoch == other->coordinate_epoch)
+	{
+		// The same (legacy) CRS, but only one side has the enhanced spec,
+		// e.g. a template which took the map's legacy spec. Their projected
+		// coordinates agree, as in older versions; going through geographic
+		// coordinates with two different operations would not.
+		if (ok)
+			*ok = true;
+		return toMapCoordF(other->toProjectedCoords(map_coords));
+	}
+
 	bool ok_forward = proj_transform.isValid();
 	bool ok_inverse = other->proj_transform.isValid();
 	QPointF projected = other->toProjectedCoords(map_coords);

@@ -469,26 +469,92 @@ private slots:
 		QVERIFY2(std::abs(y - expected.y()) < 1e-6, qPrintable(QString::number(y - expected.y())));
 	}
 
+	void importsEnhancedCrs_data()
+	{
+		QTest::addColumn<QString>("spec");
+		QTest::addColumn<QString>("expected_prefix");
+
+		QTest::newRow("EPSG:6596") << QStringLiteral("EPSG:6596") << QStringLiteral("EPSG:6596");
+		QTest::newRow("custom TM") << QStringLiteral("+proj=tmerc +lat_0=0 +lon_0=-121.7 +k=0.9999 +x_0=200000 +y_0=0 +ellps=GRS80 +units=m +no_defs")
+		                           << QStringLiteral("PROJCRS[");
+	}
+
+	/**
+	 * A map which takes its CRS from an OGR source keeps the PROJ.4 string
+	 * for older versions, and gets an enhanced spec: EPSG:n if the source
+	 * identifies uniquely, else WKT2.
+	 */
+	void importsEnhancedCrs()
+	{
+		if (!GDALGetDriverByName("GPKG"))
+			QSKIP("GDAL GPKG driver not available");
+		QFETCH(QString, spec);
+		QFETCH(QString, expected_prefix);
+
+		QTemporaryDir dir;
+		QVERIFY(dir.isValid());
+		auto const path = QDir(dir.path()).filePath(QStringLiteral("enhanced.gpkg"));
+		{
+			Map map;
+			Georeferencing georef;
+			georef.setScaleDenominator(10000);
+			QVERIFY(georef.setProjectedCRS({}, spec));
+			georef.setGeographicRefPoint({47.6, -122.3});
+			QCOMPARE(georef.getState(), Georeferencing::Geospatial);
+			map.setGeoreferencing(georef);
+			auto* point = new PointObject(addPointSymbol(map, QStringLiteral("Point")));
+			point->setPosition(MapCoord(12.5, -7.25));
+			map.getPart(0)->addObject(point);
+			auto const* format = FileFormats.findFormat("OGR-export-GPKG");
+			QVERIFY(format);
+			auto exporter = format->makeExporter(path, &map, nullptr);
+			QVERIFY(bool(exporter));
+			QVERIFY(exporter->doExport());
+		}  // closes the dataset
+
+		Map map;
+		OgrFileImport importer(path, &map, nullptr);
+		importer.setOption(QStringLiteral("Clip layers"), false);
+		QVERIFY(importer.doImport());
+		auto const& georef = map.getGeoreferencing();
+		QCOMPARE(georef.getState(), Georeferencing::Geospatial);
+		QVERIFY2(georef.getProjectedCRSSpec().startsWith(QLatin1String("+proj=")), qPrintable(georef.getProjectedCRSSpec()));
+		QVERIFY2(georef.getEnhancedCRSSpec().startsWith(expected_prefix), qPrintable(georef.getEnhancedCRSSpec()));
+		QVERIFY(!georef.getEnhancedCRSSpec().contains(QLatin1Char('\n')));
+	}
+
 	void gpxExportAndImportRoundTrip_data()
 	{
 		QTest::addColumn<QString>("spec");
+		QTest::addColumn<bool>("itrf_frame");
+		QTest::addColumn<QString>("enhanced_spec");  // "WKT2" for the compact WKT2 of EPSG:6596
 		QTest::addColumn<double>("latitude");
 		QTest::addColumn<double>("longitude");
 
-		QTest::newRow("UTM 32N") << QStringLiteral("+proj=utm +zone=32 +datum=WGS84 +no_defs") << 50.0 << 9.0;
-		QTest::newRow("EPSG:6342") << QStringLiteral("+init=epsg:6342") << 40.02 << -105.0;
-		QTest::newRow("EPSG:6596") << QStringLiteral("+init=epsg:6596") << 47.6 << -122.3;
+		auto const ogr_proj4 = QStringLiteral("+proj=lcc +lat_0=47 +lon_0=-120.833333333333 +lat_1=48.7333333333333 +lat_2=47.5"
+		                                      " +x_0=500000 +y_0=0 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs");
+		QTest::newRow("UTM 32N") << QStringLiteral("+proj=utm +zone=32 +datum=WGS84 +no_defs") << false << QString{} << 50.0 << 9.0;
+		QTest::newRow("EPSG:6342") << QStringLiteral("+init=epsg:6342") << false << QString{} << 40.02 << -105.0;
+		QTest::newRow("EPSG:6596") << QStringLiteral("+init=epsg:6596") << false << QString{} << 47.6 << -122.3;
+		QTest::newRow("EPSG:6596, ITRF2014") << QStringLiteral("+init=epsg:6596") << true << QString{} << 47.6 << -122.3;
+		QTest::newRow("EPSG:6596, G5 WKT2") << ogr_proj4 << false << QStringLiteral("WKT2") << 47.6 << -122.3;
 	}
 
 	/**
 	 * A GPX file exported from a map returns to the same position when it is
 	 * imported into that map: export and import use the same operation.
+	 * 
+	 * With a geographic frame or an enhanced CRS spec, that operation is
+	 * Georeferencing's own: the exported lon/lat are the coordinates which
+	 * Mapper shows (and which GNSS positions are converted with).
 	 */
 	void gpxExportAndImportRoundTrip()
 	{
 		if (!GDALGetDriverByName("GPX"))
 			QSKIP("GDAL GPX driver not available");
 		QFETCH(QString, spec);
+		QFETCH(bool, itrf_frame);
+		QFETCH(QString, enhanced_spec);
 		QFETCH(double, latitude);
 		QFETCH(double, longitude);
 
@@ -498,7 +564,12 @@ private slots:
 
 		Georeferencing georef;
 		georef.setScaleDenominator(10000);
-		QVERIFY(georef.setProjectedCRS(QStringLiteral("PROJ.4"), spec));
+		if (enhanced_spec == QLatin1String("WKT2"))
+			enhanced_spec = ProjTransform::compactWkt(QStringLiteral("EPSG:6596"));
+		QVERIFY(georef.setProjectedCRS(QStringLiteral("PROJ.4"), spec, {}, enhanced_spec));
+		QCOMPARE(georef.getEnhancedCRSSpec(), enhanced_spec);
+		if (itrf_frame)
+			georef.setGeographicFrame(Georeferencing::itrf2014_frame_id, 2026.9);
 		georef.setGeographicRefPoint({latitude, longitude});
 		QCOMPARE(georef.getState(), Georeferencing::Geospatial);
 
@@ -515,6 +586,58 @@ private slots:
 			auto exporter = format->makeExporter(path, &map, nullptr);
 			QVERIFY(bool(exporter));
 			QVERIFY(exporter->doExport());
+		}
+
+		if (itrf_frame || !enhanced_spec.isEmpty())
+		{
+			// Export: GPX lon/lat are Georeferencing's own coordinates.
+			bool ok = false;
+			auto const expected = georef.toGeographicCoords(MapCoordF(position), &ok);
+			QVERIFY(ok);
+			auto* dataset = GDALOpenEx(path.toUtf8().constData(), GDAL_OF_VECTOR, nullptr, nullptr, nullptr);
+			QVERIFY(dataset);
+			double lon = qQNaN();
+			double lat = qQNaN();
+			if (auto* layer = GDALDatasetGetLayerByName(dataset, "waypoints"))
+			{
+				OGR_L_ResetReading(layer);
+				if (auto* feature = OGR_L_GetNextFeature(layer))
+				{
+					if (auto* geometry = OGR_F_GetGeometryRef(feature))
+					{
+						lon = OGR_G_GetX(geometry, 0);
+						lat = OGR_G_GetY(geometry, 0);
+					}
+					OGR_F_Destroy(feature);
+				}
+			}
+			GDALClose(dataset);
+			QVERIFY2(std::abs(lon - expected.longitude()) < 1e-9, qPrintable(QString::number(lon - expected.longitude(), 'g', 3)));
+			QVERIFY2(std::abs(lat - expected.latitude()) < 1e-9, qPrintable(QString::number(lat - expected.latitude(), 'g', 3)));
+			
+			// For the record: how far GDAL's own operation (used before, and
+			// still used without a frame) places the same lon/lat.
+			auto wgs84 = OSRNewSpatialReference(nullptr);
+			OSRSetWellKnownGeogCS(wgs84, "WGS84");
+			OSRSetAxisMappingStrategy(wgs84, OAMS_TRADITIONAL_GIS_ORDER);
+			auto map_srs = OSRNewSpatialReference(nullptr);
+			if (OSRSetFromUserInput(map_srs, spec.toUtf8().constData()) == OGRERR_NONE)
+			{
+				OSRSetAxisMappingStrategy(map_srs, OAMS_TRADITIONAL_GIS_ORDER);
+				if (auto* transformation = OCTNewCoordinateTransformation(wgs84, map_srs))
+				{
+					double x = lon;
+					double y = lat;
+					if (OCTTransform(transformation, 1, &x, &y, nullptr))
+					{
+						auto const projected = georef.toProjectedCoords(MapCoordF(position));
+						qInfo("%s vs. GDAL operation: %.3f m", QTest::currentDataTag(), std::hypot(x - projected.x(), y - projected.y()));
+					}
+					OCTDestroyCoordinateTransformation(transformation);
+				}
+			}
+			OSRDestroySpatialReference(map_srs);
+			OSRDestroySpatialReference(wgs84);
 		}
 
 		// Within GPX text precision and 1 um map resolution.

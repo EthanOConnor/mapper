@@ -100,6 +100,18 @@ private slots:
 	void testGeographicOperationInfo();
 
 	/**
+	 * Tests that a geographic frame without coordinate epoch keeps its
+	 * transformation and state, with an informative note only.
+	 */
+	void testFrameWithoutEpoch();
+
+	/**
+	 * Tests that a georeferencing with an enhanced CRS spec and one with the
+	 * same legacy spec only (e.g. a template's) agree in projected coordinates.
+	 */
+	void testEnhancedCrsWithLegacyTemplate();
+
+	/**
 	 * Tests the grid compensation (proj_factors) against finite differences.
 	 */
 	void testGridCompensationFactors();

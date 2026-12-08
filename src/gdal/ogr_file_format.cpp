@@ -94,6 +94,63 @@ namespace OpenOrienteering {
 namespace {
 	
 	/**
+	 * Returns the enhanced spec for a map CRS taken from a source SRS.
+	 * 
+	 * The map's legacy spec is the source's PROJ.4 string, which may drop
+	 * the datum (e.g. NAD83(2011) becomes GRS80 with a null towgs84). This
+	 * returns "EPSG:n" when the source identifies with a unique EPSG CRS,
+	 * otherwise single-line WKT2. When the source has an explicit TOWGS84,
+	 * the PROJ.4 string keeps it, and EPSG:n would drop it: no enhanced
+	 * spec then.
+	 */
+	QString enhancedSpecForSrs(OGRSpatialReferenceH srs)
+	{
+		double towgs84[7] = {};
+		if (OSRGetTOWGS84(srs, towgs84, 7) == OGRERR_NONE)
+			return {};
+		
+		auto epsg_spec = [](OGRSpatialReferenceH candidate) -> QString {
+			auto const* authority = OSRGetAuthorityName(candidate, nullptr);
+			auto const* code = OSRGetAuthorityCode(candidate, nullptr);
+			if (authority && code && qstrcmp(authority, "EPSG") == 0)
+				return QLatin1String("EPSG:") + QString::fromLatin1(code);
+			return {};
+		};
+		auto spec = epsg_spec(srs);
+		if (spec.isEmpty())
+		{
+			// Like ProjTransform::identifyEpsgCode: a single best match with
+			// a confidence of at least 70% (i.e. equivalent).
+			int count = 0;
+			int* confidence = nullptr;
+			if (auto* matches = OSRFindMatches(srs, nullptr, &count, &confidence))
+			{
+				if (count > 0 && confidence[0] >= 70
+				    && (count == 1 || confidence[1] < confidence[0]))
+				{
+					spec = epsg_spec(matches[0]);
+				}
+				OSRFreeSRSArray(matches);
+			}
+			CPLFree(confidence);
+		}
+		if (spec.isEmpty())
+		{
+			char* wkt = nullptr;
+			const char* const options[] = { "FORMAT=WKT2_2019", "MULTILINE=NO", nullptr };
+			if (OSRExportToWktEx(srs, &wkt, options) == OGRERR_NONE && wkt)
+			{
+				spec = ProjTransform::compactWkt(QString::fromUtf8(wkt));
+				if (spec.isEmpty())
+					spec = QString::fromUtf8(wkt);
+			}
+			CPLFree(wkt);
+		}
+		return spec;
+	}
+	
+	
+	/**
 	 * Creates the GDAL SRS for the map's projected CRS.
 	 * 
 	 * OSRSetFromUserInputEx accepts the PROJ strings which Mapper stores as
@@ -1022,7 +1079,10 @@ ogr::unique_srs OgrFileImport::importGeoreferencing(GDALDatasetH data_source)
 		// Found a suitable projected SRS
 		auto center = calcAverageCoords(data_source, suitable_srs.get());
 		auto georef = map->getGeoreferencing();  // copy
-		georef.setProjectedCRS(QStringLiteral("PROJ.4"), QString::fromLatin1(projected_srs_spec));
+		// The PROJ.4 string remains the spec which older versions use. This
+		// version transforms with the lossless enhanced spec, if available.
+		georef.setProjectedCRS(QStringLiteral("PROJ.4"), QString::fromLatin1(projected_srs_spec), {},
+		                       enhancedSpecForSrs(suitable_srs.get()));
 		georef.setProjectedRefPoint({std::round(center.x()), std::round(center.y())});
 		map->setGeoreferencing(georef);
 		CPLFree(projected_srs_spec);
@@ -1468,15 +1528,42 @@ std::unique_ptr<OgrFileImport::Clipping> OgrFileImport::getLayerClipping(OGRLaye
 
 bool OgrFileImport::setSRS(OGRSpatialReferenceH srs)
 {
-	to_map_coord = &OgrFileImport::fromProjected;
 	if (srs && data_srs != srs)
 	{
 		// New SRS, indeed.
-		// GDAL selects its own operation to the map CRS, which may differ from
-		// the one used by Georeferencing (e.g. WGS84 to NAD83(2011): null
-		// here, an ESRI Helmert of about 1 m there). Templates in existing
-		// maps depend on GDAL's choice, so don't route through Georeferencing.
-		auto transformation = ogr::unique_transformation{ OCTNewCoordinateTransformation(srs, map_srs.get()) };
+		// For legacy georeferencings, GDAL selects its own operation to the
+		// map CRS, which may differ from the one used by Georeferencing (e.g.
+		// WGS84 to NAD83(2011): null here, an ESRI Helmert of about 1 m
+		// there). Templates in existing maps depend on GDAL's choice, so
+		// don't route through Georeferencing then.
+		auto transformation = ogr::unique_transformation{};
+		auto geographic = false;
+		auto const& georef = map->getGeoreferencing();
+		if (georef.getState() == Georeferencing::Geospatial
+		    && (!georef.getGeographicFrame().isEmpty() || !georef.getEnhancedCRSSpec().isEmpty()))
+		{
+			// With a geographic frame (RTK/GNSS data) or an enhanced CRS spec
+			// (only in maps set up by this version), WGS84 lon/lat (GPX, KML,
+			// GeoJSON, ...) are to be converted exactly like GNSS positions
+			// and everything else in Mapper. GDAL knows neither the frame nor
+			// the enhanced spec, so let Georeferencing convert lon/lat.
+			auto wgs84 = ogr::unique_srs { OSRNewSpatialReference(nullptr) };
+			OSRSetWellKnownGeogCS(wgs84.get(), "WGS84");
+			OSRSetAxisMappingStrategy(wgs84.get(), OAMS_TRADITIONAL_GIS_ORDER);
+			const char* const options[] = {
+			    "IGNORE_DATA_AXIS_TO_SRS_AXIS_MAPPING=YES",
+			    "CRITERION=EQUIVALENT_EXCEPT_AXIS_ORDER_GEOGCRS",
+			    nullptr
+			};
+			if (OSRIsSameEx(srs, wgs84.get(), options))
+			{
+				// Only normalizes the axis order.
+				transformation.reset(OCTNewCoordinateTransformation(srs, wgs84.get()));
+				geographic = bool(transformation);
+			}
+		}
+		if (!transformation)
+			transformation.reset(OCTNewCoordinateTransformation(srs, map_srs.get()));
 		if (!transformation)
 		{
 			++no_transformation;
@@ -1486,8 +1573,10 @@ bool OgrFileImport::setSRS(OGRSpatialReferenceH srs)
 		// Commit change to data srs and coordinate transformation
 		data_srs = srs;
 		data_transform = std::move(transformation);
+		data_is_geographic = geographic;
 	}
 	
+	to_map_coord = (srs && data_is_geographic) ? &OgrFileImport::fromGeographic : &OgrFileImport::fromProjected;
 	if (!srs && unit_type == UnitOnPaper)
 	{
 		to_map_coord = &OgrFileImport::fromDrawing;
@@ -1904,6 +1993,11 @@ MapCoord OgrFileImport::fromProjected(double x, double y) const
 	return MapCoord::load(map->getGeoreferencing().toMapCoordF(QPointF{ x, y }), MapCoord::Flags{});
 }
 
+MapCoord OgrFileImport::fromGeographic(double x, double y) const
+{
+	return MapCoord::load(map->getGeoreferencing().toMapCoordF(LatLon{ y, x }), MapCoord::Flags{});
+}
+
 
 // static
 bool OgrFileImport::checkGeoreferencing(const QString& path, const Georeferencing& georef)
@@ -2263,8 +2357,35 @@ void OgrFileExport::setupGeoreferencing(GDALDriverH po_driver)
 #if GDAL_VERSION_MAJOR >= 3
 		OSRSetAxisMappingStrategy(geo_srs.get(), OAMS_TRADITIONAL_GIS_ORDER);
 #endif
-		transformation = ogr::unique_transformation { OCTNewCoordinateTransformation(map_srs.get(), geo_srs.get()) };
+		if (!local_only && georef.getState() == Georeferencing::Geospatial
+		    && (!georef.getGeographicFrame().isEmpty() || !georef.getEnhancedCRSSpec().isEmpty()))
+		{
+			// With a geographic frame or an enhanced CRS spec, exportCoords()
+			// computes lon/lat with Georeferencing, so that they are exactly
+			// the coordinates which Mapper shows (and imports again, cf.
+			// OgrFileImport). GDAL knows neither the frame nor the spec.
+			map_srs = std::move(geo_srs);
+			wgs84_from_georef = true;
+		}
+		else
+		{
+			// For legacy georeferencings, keep GDAL's own operation: an
+			// exported file must land on its objects when it is used as a
+			// template, also in older versions.
+			transformation = ogr::unique_transformation { OCTNewCoordinateTransformation(map_srs.get(), geo_srs.get()) };
+		}
 	}
+}
+
+QPointF OgrFileExport::exportCoords(const MapCoordF& map_coords) const
+{
+	const auto& georef = map->getGeoreferencing();
+	if (wgs84_from_georef)
+	{
+		auto const lat_lon = georef.toGeographicCoords(map_coords);
+		return { lat_lon.longitude(), lat_lon.latitude() };
+	}
+	return georef.toProjectedCoords(map_coords);
 }
 
 void OgrFileExport::setupQuirks(GDALDriverH po_driver)
@@ -2298,8 +2419,6 @@ void OgrFileExport::setupQuirks(GDALDriverH po_driver)
 
 void OgrFileExport::addPointsToLayer(OGRLayerH layer, const std::function<bool (const Object*)>& condition)
 {
-	const auto& georef = map->getGeoreferencing();
-
 	auto add_feature = [&](const Object* object) {
 		auto symbol = object->getSymbol();
 		auto po_feature = ogr::unique_feature(OGR_F_Create(OGR_L_GetLayerDefn(layer)));
@@ -2307,11 +2426,11 @@ void OgrFileExport::addPointsToLayer(OGRLayerH layer, const std::function<bool (
 		OGR_F_SetFieldString(po_feature.get(), OGR_F_GetFieldIndex(po_feature.get(), symbol_field), symbolFieldValue(symbol).constData());
 
 		auto pt = ogr::unique_geometry(OGR_G_CreateGeometry(wkbPoint));
-		QPointF proj_cord = georef.toProjectedCoords(object->asPoint()->getCoordF());
+		QPointF proj_cord = exportCoords(object->asPoint()->getCoordF());
 
 		OGR_G_SetPoint_2D(pt.get(), 0, proj_cord.x(), proj_cord.y());
 
-		if (quirks & NeedsWgs84)
+		if ((quirks & NeedsWgs84) && !wgs84_from_georef)
 			OGR_G_Transform(pt.get(), transformation.get());
 
 		OGR_F_SetGeometry(po_feature.get(), pt.get());
@@ -2328,8 +2447,6 @@ void OgrFileExport::addPointsToLayer(OGRLayerH layer, const std::function<bool (
 
 void OgrFileExport::addTextToLayer(OGRLayerH layer, const std::function<bool (const Object*)>& condition)
 {
-	const auto& georef = map->getGeoreferencing();
-
 	auto add_feature = [&](const Object* object) {
 		auto symbol = object->getSymbol();
 		auto po_feature = ogr::unique_feature(OGR_F_Create(OGR_L_GetLayerDefn(layer)));
@@ -2347,11 +2464,11 @@ void OgrFileExport::addTextToLayer(OGRLayerH layer, const std::function<bool (co
 		}
 
 		auto pt = ogr::unique_geometry(OGR_G_CreateGeometry(wkbPoint));
-		QPointF proj_cord = georef.toProjectedCoords(object->asText()->getAnchorCoordF());
+		QPointF proj_cord = exportCoords(object->asText()->getAnchorCoordF());
 
 		OGR_G_SetPoint_2D(pt.get(), 0, proj_cord.x(), proj_cord.y());
 
-		if (quirks & NeedsWgs84)
+		if ((quirks & NeedsWgs84) && !wgs84_from_georef)
 			OGR_G_Transform(pt.get(), transformation.get());
 
 		OGR_F_SetGeometry(po_feature.get(), pt.get());
@@ -2376,8 +2493,6 @@ void OgrFileExport::addTextToLayer(OGRLayerH layer, const std::function<bool (co
 
 void OgrFileExport::addLinesToLayer(OGRLayerH layer, const std::function<bool (const Object*)>& condition)
 {
-	const auto& georef = map->getGeoreferencing();
-
 	auto add_feature = [&](const Object* object) {
 		const auto* symbol = object->getSymbol();
 		const auto* path = object->asPath();
@@ -2395,11 +2510,11 @@ void OgrFileExport::addLinesToLayer(OGRLayerH layer, const std::function<bool (c
 
 			for (const auto& coord : part.path_coords)
 			{
-				QPointF proj_cord = georef.toProjectedCoords(coord.pos);
+				QPointF proj_cord = exportCoords(coord.pos);
 				OGR_G_AddPoint_2D(line_string.get(), proj_cord.x(), proj_cord.y());
 			}
 
-			if (quirks & NeedsWgs84)
+			if ((quirks & NeedsWgs84) && !wgs84_from_georef)
 				OGR_G_Transform(line_string.get(), transformation.get());
 
 			OGR_F_SetGeometry(po_feature.get(), line_string.get());
@@ -2417,8 +2532,6 @@ void OgrFileExport::addLinesToLayer(OGRLayerH layer, const std::function<bool (c
 
 void OgrFileExport::addAreasToLayer(OGRLayerH layer, const std::function<bool (const Object*)>& condition)
 {
-	const auto& georef = map->getGeoreferencing();
-
 	auto add_feature = [&](const Object* object) {
 		const auto* symbol = object->getSymbol();
 		const auto* path = object->asPath();
@@ -2437,11 +2550,11 @@ void OgrFileExport::addAreasToLayer(OGRLayerH layer, const std::function<bool (c
 		{
 			for (const auto& coord : part.path_coords)
 			{
-				QPointF proj_cord = georef.toProjectedCoords(coord.pos);
+				QPointF proj_cord = exportCoords(coord.pos);
 				OGR_G_AddPoint_2D(cur_ring.get(), proj_cord.x(), proj_cord.y());
 			}
 			OGR_G_CloseRings(cur_ring.get());
-			if (quirks & NeedsWgs84)
+			if ((quirks & NeedsWgs84) && !wgs84_from_georef)
 				OGR_G_Transform(cur_ring.get(), transformation.get());
 			OGR_G_AddGeometry(polygon.get(), cur_ring.get());
 			cur_ring.reset(OGR_G_CreateGeometry(wkbLinearRing));
