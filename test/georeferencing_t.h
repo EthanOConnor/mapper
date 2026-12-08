@@ -95,6 +95,11 @@ private slots:
 	void testConcurrentProjTransforms();
 
 	/**
+	 * Tests the report of the coordinate operation used in frame mode.
+	 */
+	void testGeographicOperationInfo();
+
+	/**
 	 * Tests the determination of the UTM zone from the given latitude and longitude.
 	 */
 	void testUTMZoneCalculation();

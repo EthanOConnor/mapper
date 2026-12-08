@@ -625,6 +625,48 @@ void GeoreferencingTest::testConcurrentProjTransforms()
 
 
 
+void GeoreferencingTest::testGeographicOperationInfo()
+{
+	auto const epoch = 2026.9;
+	auto const make_georef = [epoch](const QString& code, const LatLon& ref_point) {
+		Georeferencing georef;
+		georef.setProjectedCRS(QStringLiteral("EPSG"), QLatin1String("+init=epsg:") + code, { code });
+		georef.setGeographicFrame(Georeferencing::itrf2014_frame_id, epoch);
+		georef.setGeographicRefPoint(ref_point);
+		return georef;
+	};
+	
+	// NAD83(2011) / Washington North: EPSG has a time-dependent Helmert
+	// transformation from ITRF2014.
+	{
+		auto const georef = make_georef(QStringLiteral("6596"), LatLon{47.6, -122.3});
+		QCOMPARE(georef.getState(), Georeferencing::Geospatial);
+		auto const info = georef.getGeographicOperation();
+		QVERIFY(info.valid);
+		QVERIFY2(!info.ballpark, qPrintable(info.name));
+		QVERIFY(!info.name.isEmpty());
+	}
+	
+	// ETRS89 / UTM 32N in Germany: without national realizations or grids,
+	// PROJ may only have a ballpark offset from ITRF2014. Whatever the EPSG
+	// database offers, the report must be self-consistent.
+	{
+		auto const georef = make_georef(QStringLiteral("25832"), LatLon{50.0, 9.0});
+		QCOMPARE(georef.getState(), Georeferencing::Geospatial);
+		auto const info = georef.getGeographicOperation();
+		QVERIFY(info.valid);
+		QVERIFY(!info.name.isEmpty());
+		QCOMPARE(info.isImprecise(), info.ballpark || info.accuracy < 0);
+		if (info.ballpark)
+			QVERIFY2(info.isImprecise(), qPrintable(info.name));
+	}
+	
+	// Local georeferencing has no operation.
+	QVERIFY(!Georeferencing().getGeographicOperation().valid);
+}
+
+
+
 void GeoreferencingTest::testUTMZoneCalculation_data()
 {
 	// https://en.wikipedia.org/wiki/Universal_Transverse_Mercator_coordinate_system

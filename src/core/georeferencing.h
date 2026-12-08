@@ -46,6 +46,21 @@ namespace OpenOrienteering {
 
 
 /**
+ * Properties of the coordinate operation which PROJ used for a point.
+ */
+struct ProjOperationInfo
+{
+	bool valid = false;     ///< An operation was used.
+	bool ballpark = false;  ///< It contains a ballpark (null or offset-only) datum transformation.
+	double accuracy = -1;   ///< Accuracy in metres, or negative when unknown.
+	QString name;           ///< The operation's name.
+	
+	/// True for a ballpark operation or one with unknown accuracy.
+	bool isImprecise() const noexcept { return valid && (ballpark || accuracy < 0); }
+};
+
+
+/**
  * A utility which encapsulates PROJ API variants and resource management.
  */
 struct ProjTransform
@@ -85,6 +100,12 @@ struct ProjTransform
 	
 	QPointF forward(const LatLon& lat_lon, bool* ok) const;
 	LatLon inverse(const QPointF& projected, bool* ok) const;
+	
+	/**
+	 * Transforms lat_lon forward, and reports the operation which PROJ
+	 * selected for it (proj_trans_get_last_used_operation).
+	 */
+	ProjOperationInfo probeOperation(const LatLon& lat_lon) const;
 	
 	QString errorText() const;
 	
@@ -618,6 +639,17 @@ public:
 	 * Returns the current error text.
 	 */
 	QString getErrorText() const;
+	
+	/**
+	 * Returns the coordinate operation which PROJ uses between geographic
+	 * and projected coordinates at the geographic reference point.
+	 * 
+	 * In particular, this reveals when the operation from a precise
+	 * geographic frame is only a ballpark transformation, or of unknown
+	 * accuracy. The result is informative only; it never changes the
+	 * georeferencing.
+	 */
+	ProjOperationInfo getGeographicOperation() const;
 	
 	/**
 	 * Converts a value from radians to degrees.

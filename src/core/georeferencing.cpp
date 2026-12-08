@@ -491,6 +491,30 @@ LatLon ProjTransform::inverse(const QPointF& projected_coords, bool* ok) const
 	return {pj_coord.lp.phi, pj_coord.lp.lam};
 }
 
+ProjOperationInfo ProjTransform::probeOperation(const LatLon& lat_lon) const
+{
+	ProjOperationInfo info;
+	if (!pj)
+		return info;
+	
+	bool ok = false;
+	forward(lat_lon, &ok);
+	if (!ok)
+		return info;
+	
+	auto* ctx = context.get();
+	auto const operation = ProjTransform{proj_trans_get_last_used_operation(pj), context};
+	if (!operation.isValid())
+		return info;
+	
+	info.valid = true;
+	info.ballpark = proj_coordoperation_has_ballpark_transformation(ctx, operation.pj) != 0;
+	info.accuracy = proj_coordoperation_get_accuracy(ctx, operation.pj);
+	if (auto const* name = proj_get_name(operation.pj))
+		info.name = QString::fromUtf8(name);
+	return info;
+}
+
 QString ProjTransform::errorText() const
 {
 	auto err_no = proj_errno(pj);
@@ -1444,6 +1468,13 @@ MapCoordF Georeferencing::toMapCoordF(const Georeferencing* other, const MapCoor
 QString Georeferencing::getErrorText() const
 {
 	return proj_transform.errorText();
+}
+
+ProjOperationInfo Georeferencing::getGeographicOperation() const
+{
+	if (getState() != Geospatial)
+		return {};
+	return proj_transform.probeOperation(geographic_ref_point);
 }
 
 double Georeferencing::radToDeg(double val)
