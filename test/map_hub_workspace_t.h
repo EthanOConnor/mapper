@@ -37,6 +37,7 @@ private slots:
   void rejectsManifestLayersWithoutMatrixMetadata();
   void replacesAuthorizedProjectCatalogsWithoutStaleEntries();
   void carriesValidatedCogMetadata();
+  void keepsRasterCatalogWithVectorTemplates();
 };
 
 #endif

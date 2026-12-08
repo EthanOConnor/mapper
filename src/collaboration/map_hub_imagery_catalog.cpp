@@ -457,9 +457,14 @@ QJsonObject MapHubImageryCatalog::tileLayerFromMapStudioTemplate(
 	const QJsonObject& map_studio_template)
 {
 	auto const& t = map_studio_template;
+	// G16b vector templates have no tile URL. Marked as such, they are
+	// skipped by catalogDocument() instead of invalidating the manifest.
+	auto const is_vector =
+		t.value(QStringLiteral("kind")).toString() == QLatin1String("vector");
 	QJsonObject layer {
 		{ QStringLiteral("id"), t.value(QStringLiteral("id")) },
-		{ QStringLiteral("type"), QStringLiteral("raster") },
+		{ QStringLiteral("type"),
+		  is_vector ? QStringLiteral("vector") : QStringLiteral("raster") },
 		{ QStringLiteral("title"), t.value(QStringLiteral("title")) },
 		{ QStringLiteral("generation_token"), t.value(QStringLiteral("generation_token")) },
 		{ QStringLiteral("url_template"), t.value(QStringLiteral("tile_url_template")) },
@@ -535,6 +540,48 @@ QJsonObject MapHubImageryCatalog::accountCatalogFromMapStudio(
 		{ QStringLiteral("catalog_generation"), generation },
 		{ QStringLiteral("layers"), layers },
 	};
+}
+
+
+QVector<MapStudioVectorLayer> MapHubImageryCatalog::vectorLayersFromMapStudio(
+	const QJsonArray& templates, const QString& server_url)
+{
+	QVector<MapStudioVectorLayer> layers;
+	auto const origin = QUrl(server_url);
+	if (!origin.isValid()
+	    || !MapHubApiClient::isAcceptableServerUrl(origin.adjusted(
+		       QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment)))
+		return layers;
+	for (auto const& value : templates)
+	{
+		auto const t = value.toObject();
+		if (t.value(QStringLiteral("kind")).toString() != QLatin1String("vector"))
+			continue;
+		auto const vector = t.value(QStringLiteral("vector")).toObject();
+		MapStudioVectorLayer layer;
+		layer.id = t.value(QStringLiteral("id")).toString();
+		layer.title = t.value(QStringLiteral("title")).toString();
+		layer.map_id = t.value(QStringLiteral("map_id")).toString();
+		layer.description = t.value(QStringLiteral("description")).toString();
+		layer.attribution = t.value(QStringLiteral("attribution")).toString();
+		layer.url = QUrl(vector.value(QStringLiteral("url")).toString(), QUrl::StrictMode);
+		layer.crs = vector.value(QStringLiteral("crs")).toString();
+		layer.geometry_type = vector.value(QStringLiteral("geometry_type")).toString();
+		auto const size = vector.value(QStringLiteral("size_bytes")).toDouble(-1);
+		auto const count = vector.value(QStringLiteral("feature_count")).toDouble(-1);
+		if (layer.id.isEmpty()
+		    || !isCredentialFreeMapHubEndpoint(layer.url, origin)
+		    || layer.url.path().isEmpty()
+		    || size < 1 || size > 9.0e15 || size != std::floor(size))
+			continue;
+		layer.size_bytes = qint64(size);
+		if (count >= 0 && count <= 9.0e15 && count == std::floor(count))
+			layer.feature_count = qint64(count);
+		if (layer.title.isEmpty())
+			layer.title = layer.url.fileName();
+		layers.push_back(std::move(layer));
+	}
+	return layers;
 }
 
 

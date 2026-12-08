@@ -20,6 +20,7 @@
 #include <QNetworkRequest>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QStringList>
 #include <QUrlQuery>
 #include <QUuid>
 
@@ -549,15 +550,18 @@ void MapHubApiClient::publish(const QString &map_id,
 }
 
 void MapHubApiClient::templates(const QString &map_id, const QString &etag,
-                                SyncStateHandler handler) {
+                                SyncStateHandler handler, bool include_vector) {
   if (!map_id.isEmpty() && !validStableId(map_id)) {
     handler({}, {}, false, invalidIdentifierError());
     return;
   }
+  QStringList query;
+  if (!map_id.isEmpty())
+    query.push_back(QStringLiteral("map_id=%1").arg(map_id));
+  if (include_vector)
+    query.push_back(QStringLiteral("include=vector"));
   conditionalGet(QStringLiteral("/api/v2/templates"),
-                 map_id.isEmpty() ? QString{}
-                                  : QStringLiteral("map_id=%1").arg(map_id),
-                 etag, std::move(handler));
+                 query.join(QLatin1Char('&')), etag, std::move(handler));
 }
 
 void MapHubApiClient::uploadFieldAsset(
