@@ -23,6 +23,7 @@
 #include <QtTest>
 
 #include "gui/imagery/online_imagery_dialog.h"
+#include "gui/imagery/imagery_source_model.h"
 #include "imagery/imagery_catalog_store.h"
 
 using namespace OpenOrienteering;
@@ -473,6 +474,62 @@ void OnlineImageryDialogTest::prefersEightBitCatalogCogOverTiles()
 		if (item.remote)
 			QCOMPARE(dialog.selectedRemoteFile()->url, QUrl(item.url));
 	}
+}
+
+
+void OnlineImageryDialogTest::selectsVectorLayersAsRemoteFiles()
+{
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	imagery::TileNetworkManager network(configFor(directory));
+	imagery::ImageryCatalogRepository repository(
+		directory.filePath(QStringLiteral("catalogs")),
+		&network);
+	OnlineImageryDialog dialog(repository, network);
+	auto* tree = dialog.findChild<QTreeView*>(
+		QStringLiteral("imagery_source_tree"));
+	auto* add = dialog.findChild<QPushButton*>(
+		QStringLiteral("add_online_imagery"));
+	QVERIFY(tree);
+	QVERIFY(add);
+
+	auto const url = QUrl(QStringLiteral(
+		"https://maps.example.test/api/v2/templates/v1/token/layer.fgb"));
+	dialog.source_model_->setVectorLayers({
+		{ QStringLiteral("Contours"), QStringLiteral("EPSG:6596 · LineString"),
+		  QStringLiteral("0.5 m"), url },
+	});
+	auto const provider = tree->model()->index(0, 0);
+	QVERIFY(provider.isValid());
+	QCOMPARE(provider.data().toString(), QStringLiteral("Map Studio"));
+	auto const vectors = tree->model()->index(0, 0, provider);
+	QVERIFY(vectors.isValid());
+	auto const layer = tree->model()->index(0, 0, vectors);
+	QVERIFY(layer.isValid());
+	QCOMPARE(layer.data().toString(), QStringLiteral("Contours"));
+	tree->setCurrentIndex(layer);
+	QTRY_VERIFY_WITH_TIMEOUT(add->isEnabled(), 1000);
+	QVERIFY(!dialog.hasSelectedSource());
+	QVERIFY(dialog.selectedRemoteFile().has_value());
+	QCOMPARE(dialog.selectedRemoteFile()->kind,
+	         OnlineImageryDialog::RemoteFile::Vector);
+	QCOMPARE(dialog.selectedRemoteFile()->url, url);
+	QCOMPARE(dialog.displayName(), QStringLiteral("Contours"));
+
+	// A user-entered FlatGeobuf URL is a remote vector file too.
+	auto* manual = dialog.findChild<QLineEdit*>(
+		QStringLiteral("manual_imagery_url"));
+	QVERIFY(manual);
+	manual->setFocus();
+	QTest::keyClicks(
+		manual,
+		QStringLiteral("https://data.example.test/contours.fgb"));
+	QTRY_VERIFY_WITH_TIMEOUT(
+		dialog.selectedRemoteFile().has_value()
+		&& dialog.selectedRemoteFile()->url.fileName() == QLatin1String("contours.fgb"),
+		1500);
+	QCOMPARE(dialog.selectedRemoteFile()->kind,
+	         OnlineImageryDialog::RemoteFile::Vector);
 }
 
 

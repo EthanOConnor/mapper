@@ -29,7 +29,8 @@ enum class ManualImageryOutcome
 	Direct,
 	/**
 	 * A single remote file read through GDAL by HTTP range requests
-	 * (cloud-optimized GeoTIFF). See ManualImageryDiscoveryResult::remote_file_url.
+	 * (cloud-optimized GeoTIFF, FlatGeobuf vector data).
+	 * See ManualImageryDiscoveryResult::remote_file_url and input_kind.
 	 */
 	RemoteFile,
 	NeedsDiscovery,
@@ -45,6 +46,7 @@ enum class ManualImageryInputKind
 	Wms,
 	Wmts,
 	CloudOptimizedGeoTiff,
+	FlatGeobuf,
 	Unknown,
 };
 

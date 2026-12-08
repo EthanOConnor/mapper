@@ -64,7 +64,7 @@ public:
 	 */
 	struct RemoteFile
 	{
-		enum Kind { Raster };
+		enum Kind { Raster, Vector };
 		Kind kind = Raster;
 		QUrl url;
 	};
@@ -90,6 +90,7 @@ private:
 	void cancelManualDiscovery();
 	void showCatalogSource(
 		const imagery::ImagerySourceHandle& handle);
+	void showVectorLayer(const QModelIndex& source_index);
 	void showManualPage();
 	void classifyManual();
 	void scheduleManualClassification();

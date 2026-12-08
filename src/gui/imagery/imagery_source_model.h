@@ -17,6 +17,8 @@
 #include <vector>
 
 #include <QAbstractItemModel>
+#include <QVector>
+#include <QUrl>
 
 #include "imagery/imagery_catalog_repository.h"
 
@@ -41,6 +43,19 @@ public:
 		Provider,
 		Catalog,
 		Source,
+		VectorLayer,
+	};
+
+	/**
+	 * A remote vector file listed next to the imagery catalogs (Map Studio
+	 * vector templates). Not part of any installed catalog.
+	 */
+	struct VectorLayer
+	{
+		QString name;
+		QString status;
+		QString description;
+		QUrl url;
 	};
 
 	explicit ImagerySourceModel(
@@ -68,6 +83,11 @@ public:
 	QModelIndex indexForHandle(
 		const imagery::ImagerySourceHandle& handle) const;
 
+	/** Replaces the listed Map Studio vector layers. */
+	void setVectorLayers(QVector<VectorLayer> layers);
+	std::optional<VectorLayer> vectorLayer(
+		const QModelIndex& index) const;
+
 private:
 	struct Node;
 
@@ -80,6 +100,7 @@ private:
 	imagery::ImageryCatalogRepository& repository_;
 	imagery::ImageryCatalogRepositorySnapshotPtr snapshot_;
 	std::vector<std::unique_ptr<Node>> roots_;
+	QVector<VectorLayer> vector_layers_;
 };
 
 }  // namespace OpenOrienteering

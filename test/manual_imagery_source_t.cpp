@@ -234,6 +234,16 @@ void ManualImagerySourceTest::classifiesDiscoveryAndUnsupportedServices()
 	QCOMPARE(keyed.outcome, imagery::ManualImageryOutcome::RemoteFile);
 	QVERIFY(!keyed.warnings.isEmpty());
 
+	// FlatGeobuf vector data takes the same path.
+	auto const fgb = imagery::ManualImagerySource::classify(
+		QStringLiteral("https://data.example.test/contours.FGB"));
+	QCOMPARE(fgb.outcome, imagery::ManualImageryOutcome::RemoteFile);
+	QCOMPARE(fgb.input_kind, imagery::ManualImageryInputKind::FlatGeobuf);
+	QCOMPARE(
+		fgb.remote_file_url,
+		QUrl(QStringLiteral("https://data.example.test/contours.FGB")));
+	QCOMPARE(fgb.suggested_name, QStringLiteral("contours.FGB"));
+
 	// Tile templates ending in .tif stay tile templates.
 	auto const tiles = imagery::ManualImagerySource::classify(
 		QStringLiteral("https://tiles.example.test/{z}/{x}/{y}.tif"));

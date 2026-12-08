@@ -12,6 +12,7 @@
 #include "gui/imagery/online_imagery_dialog.h"
 
 #include <algorithm>
+#include <climits>
 #include <functional>
 
 #include <QComboBox>
@@ -33,6 +34,7 @@
 #include <QSet>
 #include <QSortFilterProxyModel>
 #include <QSpinBox>
+#include <QStringList>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStyle>
@@ -634,16 +636,38 @@ void OnlineImageryDialog::refreshMapHub()
 						map_hub_etag_ = etag;
 					if (not_modified)
 					{
+						// No body: the listed vector layers stay as they are.
 						map_hub_status_->setText(tr("Map Studio imagery is up to date."));
 						map_hub_refresh_->setEnabled(true);
 						return;
 					}
+					auto const templates =
+						response.value(QStringLiteral("templates")).toArray();
+					QVector<ImagerySourceModel::VectorLayer> vector_layers;
+					for (auto const& layer :
+					     MapHubImageryCatalog::vectorLayersFromMapStudio(
+						     templates, map_hub_server_url_))
+					{
+						QStringList status { layer.crs };
+						if (!layer.geometry_type.isEmpty())
+							status.push_back(layer.geometry_type);
+						if (layer.feature_count >= 0)
+							status.push_back(tr("%n feature(s)", nullptr, int(std::min<qint64>(layer.feature_count, INT_MAX))));
+						status.removeAll(QString {});
+						vector_layers.push_back({
+							layer.title,
+							status.join(QStringLiteral(" · ")),
+							layer.description,
+							layer.url,
+						});
+					}
+					source_model_->setVectorLayers(std::move(vector_layers));
 					auto endpoint = map_hub_server_url_;
 					while (endpoint.endsWith(QLatin1Char('/')))
 						endpoint.chop(1);
 					endpoint += QStringLiteral("/api/v2/templates");
 					auto const catalog = MapHubImageryCatalog::accountCatalogFromMapStudio(
-						response.value(QStringLiteral("templates")).toArray(), map_titles);
+						templates, map_titles);
 					auto const result = MapHubImageryCatalog::installAuthorizedCatalog(
 						catalog, endpoint, &repository_);
 					if (!result.error.isEmpty())
@@ -664,7 +688,8 @@ void OnlineImageryDialog::refreshMapHub()
 					map_hub_operation_error_.clear();
 					for (auto const id : result.operation_ids)
 						map_hub_operations_.insert(id);
-				});
+				},
+				/* include_vector: G16b vector templates for the picker */ true);
 		});
 }
 
@@ -735,6 +760,11 @@ void OnlineImageryDialog::selectCatalogIndex(
 		source_filter_->mapToSource(proxy_index);
 	auto const handle =
 		source_model_->sourceHandle(source_index);
+	if (!handle && source_model_->vectorLayer(source_index))
+	{
+		showVectorLayer(source_index);
+		return;
+	}
 	if (!handle)
 	{
 		cancelManualDiscovery();
@@ -885,6 +915,38 @@ void OnlineImageryDialog::showCatalogSource(
 }
 
 
+void OnlineImageryDialog::showVectorLayer(const QModelIndex& source_index)
+{
+	cancelManualDiscovery();
+	pages_->setCurrentIndex(0);
+	selected_handle_.reset();
+	auto const layer = source_model_->vectorLayer(source_index);
+	if (!layer)
+	{
+		clearSelectedSource();
+		return;
+	}
+	detail_title_->setText(layer->name);
+	detail_description_->setText(
+		layer->description.isEmpty()
+			? tr("No description was provided.")
+			: layer->description);
+	detail_status_->setText(tr("Ready"));
+	detail_catalog_->setText(tr("Map Studio vector layer"));
+	detail_dates_->clear();
+	detail_crs_->setText(layer->status);
+	detail_hosts_->setText(layer->url.host());
+	detail_attribution_->setText(tr("Not specified"));
+	detail_terms_->setText(tr("Not specified"));
+	clearSelectedSource();
+	setSelectedRemoteFile({ RemoteFile::Vector, layer->url }, layer->name);
+	setStatus(
+		tr("The features are read in their own coordinate reference "
+		   "system. Only those near the map's objects are loaded."),
+		QStyle::SP_MessageBoxInformation);
+}
+
+
 void OnlineImageryDialog::showManualPage()
 {
 	pages_->setCurrentIndex(1);
@@ -996,21 +1058,29 @@ void OnlineImageryDialog::classifyManual()
 				: QStyle::SP_MessageBoxWarning);
 		break;
 	case imagery::ManualImageryOutcome::RemoteFile:
+	{
+		auto const vector = manual_result_.input_kind
+			== imagery::ManualImageryInputKind::FlatGeobuf;
 		clearSelectedSource();
 		setSelectedRemoteFile(
-			{ RemoteFile::Raster, manual_result_.remote_file_url },
+			{ vector ? RemoteFile::Vector : RemoteFile::Raster,
+			  manual_result_.remote_file_url },
 			manual_result_.suggested_name);
+		auto const kind = vector
+			? tr("FlatGeobuf vector data")
+			: tr("a cloud-optimized GeoTIFF");
 		setStatus(
 			manual_result_.warnings.isEmpty()
-				? tr("Recognized a cloud-optimized GeoTIFF. It is read "
-				     "in its own coordinate reference system.")
-				: tr("Recognized a cloud-optimized GeoTIFF. Its URL "
-				     "contains credential-like query parameters that "
-				     "will be embedded in the map."),
+				? tr("Recognized %1. It is read in its own coordinate "
+				     "reference system.").arg(kind)
+				: tr("Recognized %1. Its URL contains credential-like "
+				     "query parameters that will be embedded in the "
+				     "map.").arg(kind),
 			manual_result_.warnings.isEmpty()
 				? QStyle::SP_DialogApplyButton
 				: QStyle::SP_MessageBoxWarning);
 		break;
+	}
 	case imagery::ManualImageryOutcome::NeedsDiscovery:
 		clearSelectedSource();
 		if (display_name_->text().trimmed().isEmpty())

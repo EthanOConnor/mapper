@@ -374,6 +374,19 @@ ManualImageryDiscoveryResult ManualImagerySource::classify(
 		return result;
 	}
 
+	if (!has_xyz_placeholders
+	    && path.endsWith(QLatin1String(".fgb"), Qt::CaseInsensitive))
+	{
+		// FlatGeobuf vector data, read like a COG (see above).
+		result.outcome = ManualImageryOutcome::RemoteFile;
+		result.input_kind = ManualImageryInputKind::FlatGeobuf;
+		result.remote_file_url = probe;
+		auto const file_name = probe.fileName();
+		if (!file_name.isEmpty())
+			result.suggested_name = file_name;
+		return result;
+	}
+
 	if (!has_xyz_placeholders)
 	{
 		result.detail = tr(

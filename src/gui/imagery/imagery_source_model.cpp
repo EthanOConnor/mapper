@@ -59,6 +59,7 @@ struct ImagerySourceModel::Node
 	QString status;
 	bool supported = true;
 	std::optional<imagery::ImagerySourceHandle> handle;
+	int vector_index = -1;
 	std::vector<std::unique_ptr<Node>> children;
 };
 
@@ -86,10 +87,10 @@ void ImagerySourceModel::rebuild()
 	beginResetModel();
 	snapshot_ = repository_.snapshot();
 	roots_.clear();
+	std::unique_ptr<Node> map_hub;
 	if (snapshot_)
 	{
 		roots_.reserve(snapshot_->catalogs.size() + 1);
-		std::unique_ptr<Node> map_hub;
 		for (auto const& installed : snapshot_->catalogs)
 		{
 			auto catalog = std::make_unique<Node>();
@@ -228,15 +229,74 @@ void ImagerySourceModel::rebuild()
 				roots_.push_back(std::move(catalog));
 			}
 		}
-		if (map_hub)
+	}
+	if (!vector_layers_.isEmpty())
+	{
+		if (!map_hub)
 		{
-			for (auto& root : roots_)
-				++root->row;
-			map_hub->row = 0;
-			roots_.insert(roots_.begin(), std::move(map_hub));
+			map_hub = std::make_unique<Node>();
+			map_hub->type = NodeType::Provider;
+			map_hub->name = tr("Map Studio");
+			map_hub->status = tr("Authorized online imagery");
+			map_hub->search_text = tr("Map Studio authorized online imagery");
 		}
+		auto vectors = std::make_unique<Node>();
+		vectors->type = NodeType::Catalog;
+		vectors->parent = map_hub.get();
+		vectors->row = int(map_hub->children.size());
+		vectors->name = tr("Vector layers");
+		vectors->status = tr("%n layer(s)", nullptr, int(vector_layers_.size()));
+		vectors->tooltip = tr("FlatGeobuf vector data, read in its own coordinate reference system.");
+		vectors->search_text = tr("Map Studio vector layers");
+		for (int index = 0; index < int(vector_layers_.size()); ++index)
+		{
+			auto const& layer = vector_layers_.at(index);
+			auto item = std::make_unique<Node>();
+			item->type = NodeType::VectorLayer;
+			item->parent = vectors.get();
+			item->name = layer.name;
+			item->status = layer.status;
+			item->tooltip = layer.description;
+			item->search_text = layer.name + QLatin1Char(' ') + layer.description;
+			item->vector_index = index;
+			vectors->children.push_back(std::move(item));
+		}
+		std::stable_sort(
+			vectors->children.begin(),
+			vectors->children.end(),
+			[](auto const& left, auto const& right) {
+				return QString::localeAwareCompare(left->name, right->name) < 0;
+			});
+		for (int row = 0; row < int(vectors->children.size()); ++row)
+			vectors->children[row]->row = row;
+		map_hub->children.push_back(std::move(vectors));
+	}
+	if (map_hub)
+	{
+		for (auto& root : roots_)
+			++root->row;
+		map_hub->row = 0;
+		roots_.insert(roots_.begin(), std::move(map_hub));
 	}
 	endResetModel();
+}
+
+
+void ImagerySourceModel::setVectorLayers(QVector<VectorLayer> layers)
+{
+	vector_layers_ = std::move(layers);
+	rebuild();
+}
+
+
+std::optional<ImagerySourceModel::VectorLayer>
+ImagerySourceModel::vectorLayer(const QModelIndex& index) const
+{
+	auto* item = node(index);
+	if (!item || item->type != NodeType::VectorLayer
+	    || item->vector_index < 0 || item->vector_index >= vector_layers_.size())
+		return std::nullopt;
+	return vector_layers_.at(item->vector_index);
 }
 
 
@@ -320,6 +380,8 @@ QVariant ImagerySourceModel::data(
 	case Qt::ToolTipRole:
 		return plainTextToolTip(item->tooltip);
 	case Qt::DecorationRole:
+		if (item->type == NodeType::VectorLayer)
+			return ActionIcon::fromName(u"image");
 		if (item->type != NodeType::Source)
 			return ActionIcon::fromName(u"folder");
 		return item->supported

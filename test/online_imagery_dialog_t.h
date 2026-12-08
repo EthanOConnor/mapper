@@ -23,6 +23,7 @@ private slots:
 	void exposesMapHubProviderBeforeAdvancedPaths();
 	void selectsManualCogAsRemoteFile();
 	void prefersEightBitCatalogCogOverTiles();
+	void selectsVectorLayersAsRemoteFiles();
 };
 
 #endif
