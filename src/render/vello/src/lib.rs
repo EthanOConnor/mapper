@@ -1863,6 +1863,13 @@ fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static>
     {
         required_features |= wgpu::Features::PIPELINE_CACHE;
     }
+    // Offscreen readback can then copy tightly packed rows (wgpu 31).
+    if adapter
+        .features()
+        .contains(wgpu::Features::UNRESTRICTED_BYTES_PER_ROW)
+    {
+        required_features |= wgpu::Features::UNRESTRICTED_BYTES_PER_ROW;
+    }
     wgpu::DeviceDescriptor {
         label: Some("Mapper Vello device"),
         required_features,
@@ -2639,6 +2646,7 @@ impl TimingMarker {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -3188,7 +3196,15 @@ fn render_offscreen(
         let unpadded_bytes_per_row = width
             .checked_mul(4)
             .ok_or("offscreen row byte count overflow")?;
-        let alignment = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let alignment = if target
+            .device
+            .features()
+            .contains(wgpu::Features::UNRESTRICTED_BYTES_PER_ROW)
+        {
+            4
+        } else {
+            wgpu::COPY_BYTES_PER_ROW_ALIGNMENT
+        };
         let padded_bytes_per_row = unpadded_bytes_per_row.div_ceil(alignment) * alignment;
         let buffer_size = u64::from(padded_bytes_per_row)
             .checked_mul(u64::from(height))
@@ -3300,7 +3316,11 @@ fn render_offscreen(
             depth_or_array_layers: 1,
         },
     );
-    target.queue.submit(Some(encoder.finish()));
+    // None means the readback never reached the driver; don't wait for it.
+    let submission = target
+        .queue
+        .submit(Some(encoder.finish()))
+        .ok_or("offscreen readback was not submitted")?;
 
     let slice = resources.buffer.slice(..);
     let (mapped_tx, mapped_rx) = std::sync::mpsc::sync_channel(1);
@@ -3311,7 +3331,7 @@ fn render_offscreen(
     target
         .device
         .poll(wgpu::PollType::Wait {
-            submission_index: None,
+            submission_index: Some(submission),
             timeout: Some(OFFSCREEN_GPU_TIMEOUT),
         })
         .map_err(|error| format!("offscreen GPU wait failed: {error}"))?;
@@ -3323,12 +3343,17 @@ fn render_offscreen(
         .get_mapped_range()
         .map_err(|error| format!("offscreen readback range failed: {error}"))?;
     let row_bytes = resources.unpadded_bytes_per_row as usize;
-    for (source, destination) in mapped
-        .chunks_exact(resources.padded_bytes_per_row as usize)
-        .zip(output.chunks_exact_mut(row_bytes))
-    {
-        destination.copy_from_slice(&source[..row_bytes]);
+    if resources.padded_bytes_per_row == resources.unpadded_bytes_per_row {
+        output.copy_from_slice(&mapped[..output.len()]);
+    } else {
+        for (source, destination) in mapped
+            .chunks_exact(resources.padded_bytes_per_row as usize)
+            .zip(output.chunks_exact_mut(row_bytes))
+        {
+            destination.copy_from_slice(&source[..row_bytes]);
+        }
     }
+    // A mapped view blocks unmap; drop it before unmapping (wgpu 31).
     drop(mapped);
     resources.buffer.unmap();
     // The readback wait above also completed this frame's timing sample.
