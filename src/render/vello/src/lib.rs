@@ -1951,7 +1951,7 @@ fn create_surface_target(
         config.format,
         pipeline_cache.as_ref().map(|file| &file.cache),
     );
-    let timer = GpuTimer::new(&device, &queue, "surface");
+    let timer = GpuTimer::new(&device, &queue, "surface", Duration::from_secs(1));
     Ok(SurfaceTarget {
         _instance: instance,
         surface,
@@ -1999,7 +1999,7 @@ fn create_offscreen_target() -> Result<OffscreenTarget, String> {
         wgpu::TextureFormat::Rgba8Unorm,
         pipeline_cache.as_ref().map(|file| &file.cache),
     );
-    let timer = GpuTimer::new(&device, &queue, "offscreen");
+    let timer = GpuTimer::new(&device, &queue, "offscreen", Duration::ZERO);
     Ok(OffscreenTarget {
         _instance: instance,
         device,
@@ -2571,19 +2571,22 @@ struct TimingQueries {
     capacity: u32,
 }
 
-/// Debug-only GPU timing (`MAPPER_GPU_TIMING`): at most one frame per second
-/// writes pass timestamps around vello submissions and our composite passes;
-/// the resolved result is read back without blocking a later frame and
-/// logged as one line.
+/// Debug-only GPU timing (`MAPPER_GPU_TIMING`): on-screen at most one frame
+/// per second, offscreen every frame, writes pass timestamps around vello
+/// submissions and our composite passes; the resolved result is read back
+/// without blocking a later frame and logged as one line.
 ///
 /// Only `Features::TIMESTAMP_QUERY` is used (pass boundaries), which Apple
 /// GPUs support. A vello submission's own compute passes are not ours, so
 /// its time is the span between the end of the preceding timestamped pass
-/// and the start of the next one; the log line also gives the CPU time of
+/// (or the frame's start marker) and the start of the composite pass that
+/// reads its output; the log line also gives the CPU time of
 /// `render_to_texture` so that GPU idle time can be told apart.
 struct GpuTimer {
     target: &'static str,
+    interval: Duration,
     period_ns: f64,
+    marker: TimingMarker,
     queries: Option<TimingQueries>,
     active: bool,
     spans: Vec<TimingSpan>,
@@ -2594,10 +2597,91 @@ struct GpuTimer {
     last_sample: Option<Instant>,
 }
 
-impl GpuTimer {
-    const INTERVAL: Duration = Duration::from_secs(1);
+/// A 1x1 render target and a pipeline drawing one triangle into it. Metal
+/// writes no timestamps for a pass without work (an empty compute pass
+/// reads back as zero), so the frame start marker is a pass with a draw.
+struct TimingMarker {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    pipeline: wgpu::RenderPipeline,
+}
 
-    fn new(device: &wgpu::Device, queue: &wgpu::Queue, target: &'static str) -> Option<Self> {
+const TIMING_MARKER_SHADER: &str = "\
+@vertex
+fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    let x = f32(i32(index & 1u) * 4 - 1);
+    let y = f32(i32(index >> 1u) * 4 - 1);
+    return vec4<f32>(x, y, 0.0, 1.0);
+}
+
+@fragment
+fn fs_main() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
+}
+";
+
+impl TimingMarker {
+    fn new(device: &wgpu::Device) -> Self {
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Mapper Vello GPU timing marker"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Mapper Vello GPU timing marker"),
+            source: wgpu::ShaderSource::Wgsl(TIMING_MARKER_SHADER.into()),
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Mapper Vello GPU timing marker"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self {
+            _texture: texture,
+            view,
+            pipeline,
+        }
+    }
+}
+
+impl GpuTimer {
+    fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: &'static str,
+        interval: Duration,
+    ) -> Option<Self> {
         if !gpu_timing_requested() {
             return None;
         }
@@ -2613,7 +2697,9 @@ impl GpuTimer {
         }
         Some(Self {
             target,
+            interval,
             period_ns,
+            marker: TimingMarker::new(device),
             queries: None,
             active: false,
             spans: Vec::new(),
@@ -2640,7 +2726,7 @@ impl GpuTimer {
         if self.pending.is_some()
             || self
                 .last_sample
-                .is_some_and(|last| last.elapsed() < Self::INTERVAL)
+                .is_some_and(|last| last.elapsed() < self.interval)
         {
             return;
         }
@@ -2720,8 +2806,7 @@ impl GpuTimer {
         })
     }
 
-    /// Writes one timestamp closing `span` from an otherwise empty compute
-    /// pass, for work in passes we do not create ourselves.
+    /// Writes one timestamp closing `span` from the marker pass.
     fn marker(&mut self, encoder: &mut wgpu::CommandEncoder, span: TimingSpan) {
         if !self.has_room(1) {
             return;
@@ -2730,14 +2815,30 @@ impl GpuTimer {
             return;
         };
         let index = self.spans.len() as u32;
-        encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("Mapper Vello GPU timing marker"),
-            timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
-                query_set: &queries.set,
-                beginning_of_pass_write_index: Some(index),
-                end_of_pass_write_index: None,
-            }),
-        });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Mapper Vello GPU timing marker"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.marker.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Discard,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: Some(wgpu::RenderPassTimestampWrites {
+                    query_set: &queries.set,
+                    beginning_of_pass_write_index: None,
+                    end_of_pass_write_index: Some(index),
+                }),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.marker.pipeline);
+            pass.draw(0..3, 0..1);
+        }
         self.spans.push(span);
     }
 
