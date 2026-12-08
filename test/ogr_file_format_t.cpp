@@ -1,0 +1,167 @@
+/*
+ *    Copyright 2026 Ethan O'Connor
+ *
+ *    This file is part of OpenOrienteering.
+ *
+ *    OpenOrienteering is free software: you can redistribute it and/or modify
+ *    it under the terms of the GNU General Public License as published by
+ *    the Free Software Foundation, either version 3 of the License, or
+ *    (at your option) any later version.
+ *
+ *    OpenOrienteering is distributed in the hope that it will be useful,
+ *    but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *    GNU General Public License for more details.
+ *
+ *    You should have received a copy of the GNU General Public License
+ *    along with OpenOrienteering.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#include <memory>
+
+#include <QtTest>
+#include <QByteArray>
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QString>
+#include <QTemporaryDir>
+
+#include <cpl_conv.h>
+#include <gdal.h>
+#include <ogr_api.h>
+#include <ogr_srs_api.h>
+
+#include "global.h"
+#include "mapper_resource.h"
+#include "core/map.h"
+#include "core/map_part.h"
+#include "core/objects/object.h"
+#include "core/symbols/symbol.h"
+#include "fileformats/file_format.h"
+#include "fileformats/file_format_registry.h"
+#include "fileformats/file_import_export.h"
+#include "gdal/gdal_manager.h"
+
+namespace OpenOrienteering {
+
+namespace {
+
+bool writeFile(const QString& path, const QByteArray& content)
+{
+	QFile file(path);
+	return file.open(QIODevice::WriteOnly | QIODevice::Truncate)
+	       && file.write(content) == content.size();
+}
+
+int linearPointCount(const char* wkt)
+{
+	OGRGeometryH geometry = nullptr;
+	auto* text = const_cast<char*>(wkt);
+	if (OGR_G_CreateFromWkt(&text, nullptr, &geometry) != OGRERR_NONE)
+		return -1;
+	auto* linear = OGR_G_GetLinearGeometry(geometry, 0, nullptr);
+	OGR_G_DestroyGeometry(geometry);
+	if (!linear)
+		return -1;
+	auto* line = linear;
+	if (wkbFlatten(OGR_G_GetGeometryType(line)) == wkbPolygon)
+		line = OGR_G_GetGeometryRef(line, 0);
+	auto const count = OGR_G_GetPointCount(line);
+	OGR_G_DestroyGeometry(linear);
+	return count;
+}
+
+bool hasWarningContaining(const Importer& importer, const QString& text)
+{
+	for (auto const& warning : importer.warnings())
+	{
+		if (warning.contains(text))
+			return true;
+	}
+	return false;
+}
+
+}  // namespace
+
+
+class OgrFileFormatTest : public QObject
+{
+Q_OBJECT
+
+private slots:
+	void initTestCase()
+	{
+		QCoreApplication::setOrganizationName(QStringLiteral("OpenOrienteering.org"));
+		QCoreApplication::setApplicationName(QStringLiteral("OgrFileFormatTest"));
+		// data:/gdal provides GDAL_DATA and mapper-osmconf.ini, like main().
+		MapperResource::setSeachPaths();
+		doStaticInitializations();
+		GdalManager().configure();
+	}
+
+
+	void importsCurveGeometries()
+	{
+		QTemporaryDir dir;
+		QVERIFY(dir.isValid());
+		auto const path = QDir(dir.path()).filePath(QStringLiteral("curves.csv"));
+
+		auto const* arc = "CIRCULARSTRING (0 0,10 10,20 0)";
+		auto const* compound = "COMPOUNDCURVE ((-10 0,0 0),CIRCULARSTRING (0 0,10 10,20 0))";
+		auto const* circle = "CURVEPOLYGON (CIRCULARSTRING (0 0,20 0,0 0))";
+		QVERIFY(writeFile(path, QByteArray("WKT,name\n")
+		                        + '"' + arc + "\",arc\n"
+		                        + '"' + compound + "\",compound\n"
+		                        + '"' + circle + "\",circle\n"));
+
+		Map map;
+		auto const* format = FileFormats.findFormat("OGR");
+		QVERIFY(format);
+		auto importer = format->makeImporter(path, &map, nullptr);
+		QVERIFY(bool(importer));
+		importer->setOption(QStringLiteral("Clip layers"), false);  // keep coordinates as read
+		QVERIFY(importer->doImport());
+		QVERIFY(!hasWarningContaining(*importer, QStringLiteral("unsupported geometry type")));
+
+		auto const* part = map.getPart(0);
+		QCOMPARE(part->getNumObjects(), 3);
+		auto const expected = [&](const QString& name) {
+			if (name == QLatin1String("arc"))
+				return linearPointCount(arc);
+			if (name == QLatin1String("compound"))
+				return linearPointCount(compound);
+			if (name == QLatin1String("circle"))
+				return linearPointCount(circle);
+			return -1;
+		};
+		for (int i = 0; i < part->getNumObjects(); ++i)
+		{
+			auto const* object = part->getObject(i)->asPath();
+			QVERIFY(object);
+			auto const name = object->getTag(QStringLiteral("name"));
+			auto const expected_count = expected(name);
+			QVERIFY2(expected_count > 3, qPrintable(name));
+			auto const count = int(object->getCoordinateCount());
+			if (name == QLatin1String("circle"))
+			{
+				// closeAllParts() may add a closing point.
+				QVERIFY2(count == expected_count || count == expected_count + 1, qPrintable(QString::number(count)));
+				QCOMPARE(object->getSymbol()->getType(), Symbol::Area);
+			}
+			else
+			{
+				QCOMPARE(count, expected_count);
+				QCOMPARE(object->getSymbol()->getType(), Symbol::Line);
+			}
+		}
+	}
+
+};
+
+}  // namespace OpenOrienteering
+
+using OpenOrienteering::OgrFileFormatTest;
+
+QTEST_MAIN(OgrFileFormatTest)
+#include "ogr_file_format_t.moc"

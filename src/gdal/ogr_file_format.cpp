@@ -459,7 +459,14 @@ namespace {
 				break;
 				
 			default:
-				;  // unsupported type, will be reported in importGeometry
+				if (OGR_GT_IsNonLinear(geometry_type))
+				{
+					// Match importGeometry(), which linearizes curves.
+					auto linear = ogr::unique_geometry(OGR_G_GetLinearGeometry(geometry, 0, nullptr));
+					if (linear && !OGR_GT_IsNonLinear(OGR_G_GetGeometryType(linear.get())))
+						handleGeometry(linear.get());
+				}
+				// Other types are unsupported and reported in importGeometry.
 			}
 		}
 		
@@ -1143,6 +1150,18 @@ OgrFileImport::ObjectList OgrFileImport::importGeometry(OGRFeatureH feature, OGR
 		break;
 		
 	default:
+		if (OGR_GT_IsNonLinear(geometry_type))
+		{
+			// Curve geometries (circular strings, compound curves, curve
+			// polygons and their multi variants): import the straight-segment
+			// approximation that GDAL computes with its default step size.
+			auto linear = ogr::unique_geometry(OGR_G_GetLinearGeometry(geometry, 0, nullptr));
+			if (linear && !OGR_GT_IsNonLinear(OGR_G_GetGeometryType(linear.get())))
+			{
+				result = importGeometry(feature, linear.get());
+				break;
+			}
+		}
 		qDebug("OgrFileImport: Unknown or unsupported geometry type: %d", geometry_type);
 		++unsupported_geometry_type;
 	}
