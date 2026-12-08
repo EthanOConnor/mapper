@@ -26,6 +26,7 @@
 #include <memory>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include <QtGlobal>
 #include <QtMath>
@@ -512,6 +513,41 @@ LatLon ProjTransform::inverse(const QPointF& projected_coords, bool* ok) const
 	if (ok)
 		*ok = proj_errno(pj) == 0;
 	return {pj_coord.lp.phi, pj_coord.lp.lam};
+}
+
+namespace {
+
+void transformInPlace(PJ* pj, PJ_DIRECTION direction, double coordinate_epoch, double* x, double* y, std::size_t count)
+{
+	if (!pj)
+	{
+		std::fill(x, x + count, HUGE_VAL);
+		std::fill(y, y + count, HUGE_VAL);
+		return;
+	}
+	// Full-size z and t arrays: proj_trans_generic writes all components
+	// back, so a broadcast (stride 0) value could leak between points.
+	auto z = std::vector<double>(count, 0.0);
+	auto t = std::vector<double>(count, coordinate_epoch > 0 ? coordinate_epoch : HUGE_VAL);
+	auto const stride = sizeof(double);
+	proj_errno_reset(pj);
+	proj_trans_generic(pj, direction,
+	                   x, stride, count,
+	                   y, stride, count,
+	                   z.data(), stride, count,
+	                   t.data(), stride, count);
+}
+
+}  // namespace
+
+void ProjTransform::forwardInPlace(double* x, double* y, std::size_t count) const
+{
+	transformInPlace(pj, PJ_FWD, coordinate_epoch, x, y, count);
+}
+
+void ProjTransform::inverseInPlace(double* x, double* y, std::size_t count) const
+{
+	transformInPlace(pj, PJ_INV, coordinate_epoch, x, y, count);
 }
 
 ProjOperationInfo ProjTransform::probeOperation(const LatLon& lat_lon) const
@@ -1279,6 +1315,12 @@ const QTransform& Georeferencing::projectedToMap() const
 
 
 ProjTransform Georeferencing::makeProjTransform() const
+{
+	return makeProjTransform(projected_crs_spec, geographic_frame, coordinate_epoch);
+}
+
+// static
+ProjTransform Georeferencing::makeProjTransform(const QString& projected_crs_spec, const QString& geographic_frame, double coordinate_epoch)
 {
 	if (geographic_frame.isEmpty())
 		return ProjTransform{projected_crs_spec};

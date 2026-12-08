@@ -22,6 +22,7 @@
 #define OPENORIENTEERING_GEOREFERENCING_H
 
 #include <cmath>
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -109,6 +110,17 @@ struct ProjTransform
 	
 	QPointF forward(const LatLon& lat_lon, bool* ok) const;
 	LatLon inverse(const QPointF& projected, bool* ok) const;
+	
+	/**
+	 * Transforms count points in place, like forward(), using
+	 * proj_trans_generic: x holds longitudes and y latitudes on input,
+	 * projected coordinates on output. Points which cannot be transformed
+	 * become non-finite.
+	 */
+	void forwardInPlace(double* x, double* y, std::size_t count) const;
+	
+	/// Like forwardInPlace(), but in the direction of inverse().
+	void inverseInPlace(double* x, double* y, std::size_t count) const;
 	
 	/**
 	 * Transforms lat_lon forward, and reports the operation which PROJ
@@ -526,6 +538,16 @@ public:
 	 * Returns the coordinate epoch as a decimal year, or 0 when unset.
 	 */
 	double getCoordinateEpoch() const { return coordinate_epoch; }
+	
+	/**
+	 * Creates the transformation between geographic and projected coordinates
+	 * which a georeferencing with the given projected CRS specification,
+	 * geographic frame and coordinate epoch uses.
+	 * 
+	 * This allows other threads to create their own copy of the
+	 * transformation of a georeferencing.
+	 */
+	static ProjTransform makeProjTransform(const QString& projected_crs_spec, const QString& geographic_frame, double coordinate_epoch);
 
 	/**
 	 * Sets the geographic frame and coordinate epoch of geographic coordinates.

@@ -18,6 +18,7 @@
 #include <functional>
 #include <limits>
 #include <utility>
+#include <vector>
 
 #include <QBuffer>
 #include <QCryptographicHash>
@@ -3372,6 +3373,8 @@ std::optional<OnlineRasterTemplate::AtlasBuildRequest> OnlineRasterTemplate::mak
 	accepted_grid.exact_ownership = true;
 	accepted_grid.map_crs =
 		map_georeferencing.getProjectedCRSSpec();
+	accepted_grid.geographic_frame = map_georeferencing.getGeographicFrame();
+	accepted_grid.coordinate_epoch = map_georeferencing.getCoordinateEpoch();
 	accepted_grid.source_crs = source_->tile_matrix_set.crs;
 	accepted_grid.map_to_projected =
 		map_georeferencing.mapToProjected();
@@ -3389,6 +3392,37 @@ std::optional<OnlineRasterTemplate::AtlasBuildRequest> OnlineRasterTemplate::mak
 		QTransform(x_scale, 0, 0, y_scale, map_bounds.left() - x_scale, map_bounds.top() - y_scale);
 	request.map_bounds = map_bounds.adjusted(-x_scale, -y_scale, x_scale, y_scale);
 	return request;
+}
+
+// static
+void OnlineRasterTemplate::exactWarpRow(const AtlasWarpGrid& grid,
+										const ProjTransform& map_projection,
+										const ProjTransform& source_projection, int y,
+										std::vector<double>& source_x,
+										std::vector<double>& source_y)
+{
+	auto const width = std::size_t(std::max(0, grid.output_size.width()));
+	auto const height = std::max(1, grid.output_size.height());
+	source_x.resize(width);
+	source_y.resize(width);
+	auto const map_y = grid.map_bounds.top() + grid.map_bounds.height() * (y + 0.5) / height;
+	for (std::size_t x = 0; x < width; ++x)
+	{
+		auto const map_point = QPointF(
+			grid.map_bounds.left() + grid.map_bounds.width() * (x + 0.5) / width, map_y);
+		auto const projected = grid.map_to_projected.map(map_point);
+		source_x[x] = projected.x();
+		source_y[x] = projected.y();
+	}
+	map_projection.inverseInPlace(source_x.data(), source_y.data(), width);
+	source_projection.forwardInPlace(source_x.data(), source_y.data(), width);
+	for (std::size_t x = 0; x < width; ++x)
+	{
+		auto const nominal_x = source_x[x] - grid.source_registration.x();
+		auto const nominal_y = source_y[x] - grid.source_registration.y();
+		source_x[x] = 1 + (nominal_x - grid.core_west) / grid.cell_size;
+		source_y[x] = 1 + (grid.core_north - nominal_y) / grid.cell_size;
+	}
 }
 
 std::optional<OnlineRasterTemplate::AtlasBuildResult>
@@ -3476,7 +3510,8 @@ OnlineRasterTemplate::buildAtlas(AtlasBuildRequest request,
 		std::optional<ProjTransform> source_projection;
 		if (grid.exact_ownership)
 		{
-			map_projection.emplace(grid.map_crs);
+			map_projection.emplace(Georeferencing::makeProjTransform(
+				grid.map_crs, grid.geographic_frame, grid.coordinate_epoch));
 			source_projection.emplace(grid.source_crs);
 			if (!map_projection->isValid()
 			    || !source_projection->isValid()
@@ -3496,10 +3531,14 @@ OnlineRasterTemplate::buildAtlas(AtlasBuildRequest request,
 			}
 			return double(source.constScanLine(y)[4 * x + channel]);
 		};
+		std::vector<double> exact_x;
+		std::vector<double> exact_y;
 		for (int y = 0; y < output.height(); ++y)
 		{
 			if (is_cancelled())
 				return std::nullopt;
+			if (grid.exact_ownership)
+				exactWarpRow(grid, *map_projection, *source_projection, y, exact_x, exact_y);
 			auto* destination = output.scanLine(y);
 			auto const grid_y = (y + 0.5) * grid.rows / output.height();
 			auto const cell_y = std::min(grid.rows - 1, int(std::floor(grid_y)));
@@ -3520,27 +3559,9 @@ OnlineRasterTemplate::buildAtlas(AtlasBuildRequest request,
 				auto ownership_point = source_point;
 				if (grid.exact_ownership)
 				{
-					auto const map_point = QPointF(
-						grid.map_bounds.left()
-							+ grid.map_bounds.width() * (x + 0.5) / output.width(),
-						grid.map_bounds.top()
-							+ grid.map_bounds.height() * (y + 0.5) / output.height());
-					bool inverse_ok = false;
-					bool forward_ok = false;
-					auto const lat_lon = map_projection->inverse(
-						grid.map_to_projected.map(map_point), &inverse_ok);
-					auto nominal_source = source_projection->forward(lat_lon, &forward_ok);
-					if (!inverse_ok || !forward_ok
-					    || !std::isfinite(nominal_source.x())
-					    || !std::isfinite(nominal_source.y()))
-					{
+					source_point = { exact_x[std::size_t(x)], exact_y[std::size_t(x)] };
+					if (!std::isfinite(source_point.x()) || !std::isfinite(source_point.y()))
 						continue;
-					}
-					nominal_source -= grid.source_registration;
-					source_point = {
-						1 + (nominal_source.x() - grid.core_west) / grid.cell_size,
-						1 + (grid.core_north - nominal_source.y()) / grid.cell_size,
-					};
 					ownership_point = source_point;
 				}
 				// Neighbor pixels exist only as bilinear filter support. Exact
