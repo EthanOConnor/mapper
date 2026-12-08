@@ -100,6 +100,11 @@ private slots:
 	void testGeographicOperationInfo();
 
 	/**
+	 * Tests that transformations involving a dynamic CRS require an epoch.
+	 */
+	void testDynamicCrsRequiresEpoch();
+
+	/**
 	 * Tests the determination of the UTM zone from the given latitude and longitude.
 	 */
 	void testUTMZoneCalculation();

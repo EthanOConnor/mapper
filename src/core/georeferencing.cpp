@@ -364,6 +364,20 @@ ProjTransform::ProjTransform(const QString& crs_spec, const QString& geographic_
 	// the coordinate epoch.
 	static const char* const any_authority_options[] = {"AUTHORITY=any", nullptr};
 	auto const* options = geographic_crs_spec.isEmpty() ? any_authority_options : nullptr;
+	
+	// Positions in a dynamic frame move over time: without an epoch, PROJ
+	// would silently evaluate time-dependent operations at their reference
+	// epoch.
+#if PROJ_VERSION_MAJOR > 9 || (PROJ_VERSION_MAJOR == 9 && PROJ_VERSION_MINOR >= 9)
+	auto const needs_epoch = (source_crs.isValid() && source_crs.isDynamicCrs())
+	                         || projected_crs.isDynamicCrs();
+#else
+	// The only supported geographic frame, ITRF2014, is dynamic.
+	auto const needs_epoch = source_crs.isValid();
+#endif
+	if (needs_epoch && coordinate_epoch <= 0)
+		return;
+	
 	context = projContext();
 	pj = proj_create_crs_to_crs_from_pj(context.get(),
 	                                    source_crs.isValid() ? source_crs.pj : default_geographic_crs.pj,
@@ -446,6 +460,15 @@ int ProjTransform::identifyEpsgCode(const QString& crs_spec)
 bool ProjTransform::isValid() const noexcept
 {
 	return pj != nullptr;
+}
+
+bool ProjTransform::isDynamicCrs() const
+{
+#if PROJ_VERSION_MAJOR > 9 || (PROJ_VERSION_MAJOR == 9 && PROJ_VERSION_MINOR >= 9)
+	return pj && proj_crs_is_dynamic(context.get(), pj);
+#else
+	return false;
+#endif
 }
 
 bool ProjTransform::isGeographic() const
