@@ -710,7 +710,7 @@ public:
 	void fileChangedLocked(const FetchPtr& fetch)
 	{
 		fetch->file->changed = true;
-		auto const prefix = fetch->key_base + '/';
+		auto const prefix = QByteArray(fetch->key_base + '/');
 		for (auto const& key : memory.keys())
 		{
 			if (key.startsWith(prefix))

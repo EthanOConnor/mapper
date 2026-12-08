@@ -333,8 +333,8 @@ private:
 					++state_->held_count;
 				state_->requests.push_back(logged);
 			}
-			auto const bytes = "HTTP/1.1 " + status + "\r\n" + headers
-			                   + "Connection: close\r\n\r\n" + body;
+			QByteArray const bytes = "HTTP/1.1 " + status + "\r\n" + headers
+			                         + "Connection: close\r\n\r\n" + body;
 			if (hold)
 				held_.push_back({ socket, bytes });
 			else

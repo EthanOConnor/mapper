@@ -42,6 +42,7 @@
 #include "core/map_coord.h"
 #include "core/objects/object.h"
 #include "core/symbols/line_symbol.h"
+#include "core/symbols/point_symbol.h"
 #include "core/symbols/symbol.h"
 #include "gdal/gdal_manager.h"
 #include "gdal/gdal_template.h"
@@ -97,7 +98,7 @@ QByteArray makeCog(const char* name, int seed)
 	char** options = nullptr;
 	options = CSLSetNameValue(options, "BLOCKSIZE", "256");
 	options = CSLSetNameValue(options, "COMPRESS", "NONE");
-	auto const path = QByteArray("/vsimem/mapper_vsi_t/") + name;
+	auto const path = QByteArray(QByteArray("/vsimem/mapper_vsi_t/") + name);
 	auto* copy = GDALCreateCopy(cog, path.constData(), source, FALSE, options, nullptr, nullptr);
 	CSLDestroy(options);
 	GDALClose(source);
@@ -111,7 +112,7 @@ QByteArray makeCog(const char* name, int seed)
 
 QByteArray referencePath(const char* name)
 {
-	return QByteArray("/vsimem/mapper_vsi_t/") + name;
+	return QByteArray(QByteArray("/vsimem/mapper_vsi_t/") + name);
 }
 
 constexpr int fgb_grid = 60;
@@ -215,7 +216,7 @@ QHash<int, QColor> lineSymbolColors(const OgrTemplate& vector_template)
 			continue;
 		auto const* line = static_cast<const LineSymbol*>(symbol);
 		if (line->getColor())
-			colors.insert(line->getLineWidth(), QColor(*line->getColor()));
+			colors.insert(line->getLineWidth(), static_cast<const QColor&>(*line->getColor()));
 	}
 	return colors;
 }
@@ -631,7 +632,7 @@ private slots:
 		auto const url = server->url(QStringLiteral("/plain.tif")).toString().toUtf8();
 		server->clearLog();
 		CPLPushErrorHandler(CPLQuietErrorHandler);
-		for (auto const& name : {
+		for (auto const& name : QByteArrayList {
 			     QByteArray("/vsicurl/") + url,
 			     QByteArray("/vsicurl?url=") + url,
 			     QByteArray("/vsicurl_streaming/") + url,
@@ -642,7 +643,7 @@ private slots:
 			QVERIFY2(!dataset, name.constData());
 		}
 		char* fetched = nullptr;
-		QVERIFY(!VSIIngestFile(nullptr, (QByteArray("/vsicurl/") + url).constData(),
+		QVERIFY(!VSIIngestFile(nullptr, QByteArray(QByteArray("/vsicurl/") + url).constData(),
 		                       reinterpret_cast<GByte**>(&fetched), nullptr, 1 << 20));
 		CPLPopErrorHandler();
 		VSIFree(fetched);
