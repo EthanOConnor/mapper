@@ -77,8 +77,6 @@ struct ProjTransform
 	 * (WGS84 ensemble) is used. A non-zero coordinate_epoch (a decimal year,
 	 * e.g. 2026.245) is passed to PROJ as the time coordinate, enabling
 	 * time-dependent transformations between dynamic and static frames.
-	 * When the geographic or the projected CRS is dynamic, a coordinate
-	 * epoch is required: without it, the transformation remains invalid.
 	 * With the deprecated PROJ API, both extra arguments are ignored.
 	 */
 	ProjTransform(const QString& crs_spec, const QString& geographic_crs_spec, double coordinate_epoch);
@@ -100,13 +98,6 @@ struct ProjTransform
 	
 	bool isValid() const noexcept;
 	bool isGeographic() const;
-	
-	/**
-	 * Returns true if this CRS object has a dynamic reference frame
-	 * (proj_crs_is_dynamic, PROJ >= 9.9; the WGS84 ensemble is not regarded
-	 * as dynamic). Always false with older PROJ.
-	 */
-	bool isDynamicCrs() const;
 	
 	QPointF forward(const LatLon& lat_lon, bool* ok) const;
 	LatLon inverse(const QPointF& projected, bool* ok) const;

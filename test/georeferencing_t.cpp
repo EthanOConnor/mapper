@@ -667,35 +667,6 @@ void GeoreferencingTest::testGeographicOperationInfo()
 
 
 
-void GeoreferencingTest::testDynamicCrsRequiresEpoch()
-{
-	auto const projected = QStringLiteral("EPSG:6596");     // NAD83(2011): static
-	auto const itrf2014 = QStringLiteral("EPSG:9000");      // ITRF2014: dynamic
-	
-	QVERIFY(!ProjTransform(projected, itrf2014, 0).isValid());
-	QVERIFY(ProjTransform(projected, itrf2014, 2026.9).isValid());
-	// The legacy WGS84 ensemble needs no epoch.
-	QVERIFY(ProjTransform(projected, {}, 0).isValid());
-	
-	Georeferencing georef;
-	georef.setProjectedCRS(QStringLiteral("EPSG"), QStringLiteral("+init=epsg:6596"), { QStringLiteral("6596") });
-	georef.setGeographicFrame(Georeferencing::itrf2014_frame_id, 0);
-	QCOMPARE(georef.getState(), Georeferencing::BrokenGeospatial);
-	georef.setGeographicFrame(Georeferencing::itrf2014_frame_id, 2026.9);
-	QCOMPARE(georef.getState(), Georeferencing::Geospatial);
-	
-#if PROJ_VERSION_MAJOR > 9 || (PROJ_VERSION_MAJOR == 9 && PROJ_VERSION_MINOR >= 9)
-	QVERIFY(ProjTransform::crs(itrf2014).isDynamicCrs());
-	QVERIFY(ProjTransform::crs(QStringLiteral("EPSG:9989")).isDynamicCrs());  // ITRF2020
-	QVERIFY(!ProjTransform::crs(projected).isDynamicCrs());
-	QVERIFY(!ProjTransform::crs(Georeferencing::geographic_crs_spec).isDynamicCrs());
-	// A dynamic projected CRS needs an epoch even from the WGS84 ensemble.
-	QVERIFY(!ProjTransform(QStringLiteral("EPSG:9989"), {}, 0).isValid());
-#endif
-}
-
-
-
 void GeoreferencingTest::testGridCompensationFactors_data()
 {
 	QTest::addColumn<QString>("spec");

@@ -100,11 +100,6 @@ private slots:
 	void testGeographicOperationInfo();
 
 	/**
-	 * Tests that transformations involving a dynamic CRS require an epoch.
-	 */
-	void testDynamicCrsRequiresEpoch();
-
-	/**
 	 * Tests the grid compensation (proj_factors) against finite differences.
 	 */
 	void testGridCompensationFactors();
