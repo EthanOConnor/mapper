@@ -176,7 +176,7 @@ private slots:
 		QFETCH(QByteArray, name);
 		QFETCH(int, dyadic_levels);
 
-		auto const file_name = QByteArray("tms_") + name + ".json";
+		QByteArray const file_name = "tms_" + name + ".json";
 		auto const* path = CPLFindFile("gdal", file_name.constData());
 		if (!path)
 			QSKIP(qPrintable(QStringLiteral("%1 not found in GDAL_DATA").arg(QString::fromLatin1(file_name))));
