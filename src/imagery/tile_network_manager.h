@@ -132,6 +132,14 @@ struct TileNetworkResult
  * so this substantially narrows but cannot entirely remove the DNS-rebinding
  * interval without bypassing Qt's TLS and HTTP cache stack.
  */
+/**
+ * Diagnostic timing log for online imagery, off unless the environment
+ * variable MAPPER_IMAGERY_LOG names a file. Lines are appended as CSV
+ * (see the header line written when the file is opened). Thread-safe.
+ */
+bool imageryTimingLogEnabled();
+void imageryTimingLog(const QString& line);
+
 class TileNetworkManager final : public QObject
 {
 Q_OBJECT

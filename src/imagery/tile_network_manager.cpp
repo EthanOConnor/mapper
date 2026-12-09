@@ -18,6 +18,8 @@
 #include <optional>
 #include <utility>
 
+#include <QMutex>
+#include <QFile>
 #include <QAuthenticator>
 #include <QAbstractSocket>
 #include <QApplicationStatic>
@@ -597,6 +599,7 @@ public:
 		}
 
 		auto entry = std::make_shared<Entry>();
+		entry->submitted_at = now();
 		entry->token = token;
 		entry->request = std::move(request);
 		entry->current_url = std::move(url);
@@ -774,6 +777,9 @@ private:
 		QByteArray body;
 		QString active_host;
 		bool active_credentialed = false;
+		qint64 submitted_at = -1;
+		qint64 started_at = -1;
+		qint64 first_byte_at = -1;
 		bool cancelled = false;
 		bool too_large = false;
 		bool absolute_timeout = false;
@@ -1401,6 +1407,8 @@ private:
 		entry->active_host = hostKey(entry->current_url);
 		entry->active_credentialed = isCredentialed(*entry);
 		++active_total_;
+		if (entry->started_at < 0)
+			entry->started_at = now();
 		if (entry->active_credentialed)
 			++active_credentialed_;
 		++active_hosts_[entry->active_host];
@@ -1501,6 +1509,8 @@ private:
 			if (!entry->reply)
 				return;
 			entry->received_metadata = true;
+			if (entry->first_byte_at < 0)
+				entry->first_byte_at = now();
 			auto const length = entry->reply->header(
 				QNetworkRequest::ContentLengthHeader).toLongLong();
 			auto const response_limit = responseLimit(*entry);
@@ -1905,8 +1915,35 @@ private:
 			queue_.end());
 	}
 
+	void logTiming(const Entry& entry, const TileNetworkResult& result) const
+	{
+		auto const t = now();
+		auto const since = [t](qint64 from) { return from < 0 ? -1 : t - from; };
+		auto const queued = entry.started_at < 0 || entry.submitted_at < 0
+		                    ? since(entry.submitted_at)
+		                    : entry.started_at - entry.submitted_at;
+		auto const ttfb = entry.first_byte_at < 0 || entry.started_at < 0
+		                  ? -1 : entry.first_byte_at - entry.started_at;
+		imageryTimingLog(QStringLiteral("net,%1,%2,%3,%4,%5,%6,%7,%8,%9,%10,%11,%12,%13,%14")
+			.arg(int(result.outcome))
+			.arg(result.http_status)
+			.arg(result.from_cache ? 1 : 0)
+			.arg(entry.current_url.host(), entry.current_url.path())
+			.arg(entry.request.client_id)
+			.arg(int(entry.request.priority))
+			.arg(queued)
+			.arg(ttfb)
+			.arg(since(entry.started_at))
+			.arg(result.body.size())
+			.arg(active_total_)
+			.arg(active_credentialed_)
+			.arg(queue_.size()));
+	}
+
 	void finish(const std::shared_ptr<Entry>& entry, TileNetworkResult result)
 	{
+		if (imageryTimingLogEnabled())
+			logTiming(*entry, result);
 		eraseQueued(entry);
 		entries_.remove(entry->token);
 		pruneDestinationWaiters();
@@ -2046,6 +2083,53 @@ private:
 TileNetworkManager::TileNetworkManager(QObject* parent)
  : TileNetworkManager(Config {}, parent)
 {}
+
+namespace {
+
+struct ImageryTimingLog
+{
+	QMutex mutex;
+	QFile file;
+	bool enabled = false;
+
+	ImageryTimingLog()
+	{
+		auto const path = qEnvironmentVariable("MAPPER_IMAGERY_LOG");
+		if (path.isEmpty())
+			return;
+		file.setFileName(path);
+		enabled = file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text);
+		if (!enabled)
+			return;
+		file.write("# wall_time,event,outcome,http,from_cache,host,path,client,priority,"
+		           "queued_ms,ttfb_ms,total_ms,bytes,active_total,active_credentialed,queued\n");
+		file.flush();
+	}
+};
+
+ImageryTimingLog& imageryTimingLogInstance()
+{
+	static ImageryTimingLog log;
+	return log;
+}
+
+}  // namespace
+
+bool imageryTimingLogEnabled()
+{
+	return imageryTimingLogInstance().enabled;
+}
+
+void imageryTimingLog(const QString& line)
+{
+	auto& log = imageryTimingLogInstance();
+	if (!log.enabled)
+		return;
+	auto const stamp = QDateTime::currentDateTime().toString(Qt::ISODateWithMs);
+	QMutexLocker lock(&log.mutex);
+	log.file.write(stamp.toUtf8() + ',' + line.toUtf8() + '\n');
+	log.file.flush();
+}
 
 TileNetworkManager::TileNetworkManager(Config config, QObject* parent)
  : QObject(parent)
