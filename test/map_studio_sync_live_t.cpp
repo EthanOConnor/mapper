@@ -314,13 +314,16 @@ void MapStudioSyncLiveTest::devicesFollowEachOther()
 
 	// 5. Both devices moved the same object: that one object is a choice.
 	QVector<MapMergeConflict> offered;
+	QHash<QString, MapMergeSide> keep_mine;
+	keep_mine.insert(point_id, MapMergeSide::Local);
+	auto* phone_controller = &phone.controller;
 	auto const connection = QObject::connect(
-		&phone.controller, &MapHubSyncController::conflictsFound,
-		[&](const QVector<MapMergeConflict>& conflicts, const QString&) {
+		phone_controller, &MapHubSyncController::conflictsFound, phone_controller,
+		[&offered, &keep_mine, phone_controller](const QVector<MapMergeConflict>& conflicts, const QString&) {
 			offered = conflicts;
-			QTimer::singleShot(0, [&] {
-				phone.controller.resolveConflicts({ { point_id, MapMergeSide::Local } });
-			});
+			QMetaObject::invokeMethod(phone_controller, [phone_controller, &keep_mine] {
+				phone_controller->resolveConflicts(keep_mine);
+			}, Qt::QueuedConnection);
 		});
 	QVERIFY(phone.offlineMove(point_id, 500, 0));
 	laptop.object(point_id)->move(0, 500);
