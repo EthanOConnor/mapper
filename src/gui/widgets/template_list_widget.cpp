@@ -480,8 +480,16 @@ void TemplateListWidget::updateAllTemplatesHidden()
 	auto hidden = main_view.areAllTemplatesHidden();
 	all_hidden_check->setChecked(hidden);
 	template_table->setEnabled(!hidden);
-	list_buttons_group->setEnabled(!hidden);
+	list_buttons_group->setEnabled(!hidden && !read_only);
 	updateButtons();
+}
+
+void TemplateListWidget::setReadOnly(bool value)
+{
+	if (read_only == value)
+		return;
+	read_only = value;
+	updateAllTemplatesHidden();
 }
 
 void TemplateListWidget::setButtonsDirty()
@@ -588,7 +596,7 @@ void TemplateListWidget::itemClicked(const QModelIndex& index)
 		break;
 		
 	case TemplateTableModel::nameColumn():
-		if (!mobile_mode
+		if (!mobile_mode && !read_only
 		    && row >= 0 && pos >= 0
 		    && map.getTemplate(pos)->getTemplateState() == Template::Invalid)
 		{
@@ -603,6 +611,8 @@ void TemplateListWidget::itemClicked(const QModelIndex& index)
 
 void TemplateListWidget::itemDoubleClicked(const QModelIndex& index)
 {
+	if (read_only)
+		return;
 	auto const row = index.row();
 	auto const pos = posFromRow(qMax(0, row));
 	
