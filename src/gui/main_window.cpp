@@ -30,6 +30,7 @@
 #include <vector>
 
 #include <QApplication>
+#include <QEventLoop>
 #include <QCloseEvent>
 #include <QCryptographicHash>
 #include <QDialogButtonBox>
@@ -89,6 +90,7 @@
 #endif
 #include "core/map.h"
 #include "core/map_view.h"
+#include "gui/map/map_widget.h"
 #include "core/symbols/symbol.h"
 #include "fileformats/file_format.h"
 #include "fileformats/file_format_registry.h"
@@ -272,6 +274,8 @@ MainWindow::MainWindow(bool as_main_window, QWidget* parent, Qt::WindowFlags fla
 	connect(&Settings::getInstance(), &Settings::settingsChanged, this, &MainWindow::settingsChanged);
 	connect(qApp, &QGuiApplication::applicationStateChanged, this, &MainWindow::applicationStateChanged);
 	map_hub_sync = new MapHubSyncController(this);
+	map_hub_sync->setWorkingCopyReloader(
+		[this](const QString& snapshot_path) { reloadMapHubWorkingCopy(snapshot_path); });
 	connect(
 		map_hub_sync, &MapHubSyncController::stateChanged, this,
 		[this](MapHubSyncController::State state, const QString& text) {
@@ -1633,6 +1637,86 @@ void MainWindow::configureMapHubSync()
 }
 
 
+void MainWindow::reloadMapHubWorkingCopy(const QString& snapshot_path)
+{
+	// The sync controller has already made the open .omap the newer file from
+	// the user's other device; show it without losing the place on the map.
+	auto* old_editor = qobject_cast<MapEditorController*>(controller);
+	const auto path = currentPath();
+	const auto* format = currentFormat();
+	if (!old_editor || path.isEmpty() || !format)
+		return;
+	auto* old_view = old_editor->getMainWidget()
+	                 ? old_editor->getMainWidget()->getMapView() : nullptr;
+	const bool keep_view = old_view != nullptr;
+	const auto center = keep_view ? old_view->center() : MapCoord{};
+	const auto zoom = keep_view ? old_view->getZoom() : 1.0;
+	const auto rotation = keep_view ? old_view->getRotation() : 0.0;
+	// "Updated with your latest edits from …", before reconfiguring resets it.
+	const auto update_message = map_hub_sync->stateText();
+
+#if defined(Q_OS_IOS)
+	Q_UNUSED(snapshot_path)
+	if (!reloadPresentedDocument(true))
+		return;
+#else
+	std::unique_ptr<MainWindowController> new_controller{
+		MainWindowController::controllerForFile(path, format)};
+	QFile source{snapshot_path};
+	if (!new_controller || !source.open(QIODevice::ReadOnly)
+	    || !new_controller->loadFrom(path, *format, this, &source))
+	{
+		showStatusBarMessage(
+			tr("Your latest edits are in %1, but Mapper could not show them. "
+			   "Reopen the map.").arg(DocumentPath::displayName(path)), 0);
+		return;
+	}
+	setController(new_controller.release(), path, format);
+	setHasAutosaveConflict(false);
+	setHasUnsavedChanges(false);
+	removeAutosaveFile();
+#endif
+
+	showStatusBarMessage(update_message, 10000);
+	auto* new_editor = qobject_cast<MapEditorController*>(controller);
+	if (keep_view && new_editor && new_editor->getMainWidget())
+	{
+		auto* view = new_editor->getMainWidget()->getMapView();
+		view->setZoom(zoom);
+		view->setRotation(rotation);
+		view->setCenter(center);
+	}
+}
+
+bool MainWindow::waitForMapHubUpload(int timeout_ms)
+{
+	// Publishing right after an edit: let the background upload finish
+	// instead of asking the user to try again.
+	QString version;
+	if (map_hub_sync->checkpointFileVersion(&version))
+		return true;
+	map_hub_sync->savedExplicitly();
+	QEventLoop loop;
+	QTimer deadline;
+	deadline.setSingleShot(true);
+	connect(&deadline, &QTimer::timeout, &loop, &QEventLoop::quit);
+	connect(map_hub_sync, &MapHubSyncController::stateChanged, &loop,
+	        [&loop](MapHubSyncController::State state, const QString&) {
+		        using State = MapHubSyncController::State;
+		        if (state == State::Synced || state == State::UpstreamChanged
+		            || state == State::ActionRequired
+		            || state == State::WaitingForNetwork
+		            || state == State::Disconnected)
+			        loop.quit();
+	        });
+	deadline.start(timeout_ms);
+	QApplication::setOverrideCursor(Qt::WaitCursor);
+	showStatusBarMessageImmediately(tr("Finishing the upload to Map Studio…"));
+	loop.exec(QEventLoop::ExcludeUserInputEvents);
+	QApplication::restoreOverrideCursor();
+	return map_hub_sync->checkpointFileVersion(&version);
+}
+
 void MainWindow::refreshMapHubImageryCatalog()
 {
 	if (map_hub_imagery_refresh_pending || currentPath().isEmpty())
@@ -1898,11 +1982,21 @@ void MainWindow::publishToMapStudio()
 		return;
 	}
 	QString file_version_id;
-	if (!map_hub_sync || !map_hub_sync->checkpointFileVersion(&file_version_id))
+	if (!map_hub_sync || !waitForMapHubUpload(30000)
+	    || !map_hub_sync->checkpointFileVersion(&file_version_id))
 	{
-		QMessageBox::information(
-		  this, tr("Map Studio is still saving"),
-		  tr("Your work is safe on this device. Wait for “Available on your other devices,” then try again."));
+		using State = MapHubSyncController::State;
+		const auto state = map_hub_sync ? map_hub_sync->state() : State::Disconnected;
+		if (state == State::UpstreamChanged || state == State::ActionRequired)
+			QMessageBox::warning(this, tr("Could not publish map"), map_hub_sync->stateText());
+		else if (state == State::WaitingForNetwork)
+			QMessageBox::information(
+			  this, tr("No connection to Map Studio"),
+			  tr("Your work is safe on this device. Publish again when you are back online."));
+		else
+			QMessageBox::information(
+			  this, tr("Map Studio is still saving"),
+			  tr("Your work is safe on this device. Wait for “Available on your other devices,” then try again."));
 		return;
 	}
 	auto const credential = MapHubCredentials::readToken(managed.server_url);
@@ -1982,22 +2076,6 @@ void MainWindow::stopUpdatingOnMapStudio()
 		return;
 	if (hasUnsavedChanges() && !save())
 		return;
-	auto const local_sha = MapHubApiClient::sha256ForFile(currentPath()).toLower();
-	auto const unpublished = local_sha.isEmpty()
-	                         || managed.base_sha256.compare(local_sha, Qt::CaseInsensitive) != 0;
-	QMessageBox box(QMessageBox::Question, tr("Stop updating"),
-	                unpublished
-	                ? tr("“%1” has changes that are not published. If you stop updating now, they are discarded on Map Studio. "
-	                     "This file keeps them as a standalone local map.").arg(managed.project_title)
-	                : tr("Stop updating “%1”? Another mapper can then claim it. "
-	                     "This file stays on this device as a standalone local map.").arg(managed.project_title),
-	                QMessageBox::Cancel, this);
-	auto* stop = box.addButton(unpublished ? tr("Discard and Stop") : tr("Stop Updating"),
-	                           unpublished ? QMessageBox::DestructiveRole : QMessageBox::AcceptRole);
-	box.setDefaultButton(QMessageBox::Cancel);
-	box.exec();
-	if (box.clickedButton() != stop)
-		return;
 	auto const credential = MapHubCredentials::readToken(managed.server_url);
 	if (!credential || credential.token.isEmpty())
 	{
@@ -2005,22 +2083,74 @@ void MainWindow::stopUpdatingOnMapStudio()
 		                     tr("Reconnect this server in Settings → Map Studio."));
 		return;
 	}
+	// Stopping discards the unpublished working file on Map Studio, which may
+	// hold edits from the user's other devices that this file does not have.
+	// Ask the server what is there before asking the user.
 	auto* client = new MapHubApiClient(managed.server_url, credential.token, this);
 	auto const path = currentPath();
-	client->releaseClaim(
-	  managed.workspace_id, true,
-	  [this, client, path, title = managed.project_title](const QJsonObject&, const MapHubApiClient::Error& error) {
-		client->deleteLater();
+	client->workingFile(
+	  managed.workspace_id, {},
+	  [this, client, path, managed](const QJsonObject& response, const QString&, bool,
+	                                const MapHubApiClient::Error& error) {
 		if (error && error.code != QLatin1String("not_claimed"))
 		{
+			client->deleteLater();
 			QMessageBox::warning(this, tr("Could not stop updating"), error.message);
 			return;
 		}
-		QString remove_error;
-		ManagedMapWorkspace::removeForMap(path, &remove_error);
-		configureMapHubSync();
-		updateMapHubActions();
-		showStatusBarMessage(tr("Stopped updating “%1”. Other mappers can claim it now.").arg(title), 10000);
+		auto const remote = response.value(QStringLiteral("working_file")).toObject();
+		auto const remote_sha = remote.value(QStringLiteral("sha256")).toString().toLower();
+		auto const local_sha = MapHubApiClient::sha256ForFile(path).toLower();
+		auto const differs_from_base = [&managed](const QString& sha) {
+			return sha.isEmpty() || managed.base_sha256.isEmpty()
+			       || managed.base_sha256.compare(sha, Qt::CaseInsensitive) != 0;
+		};
+		auto const local_unpublished = differs_from_base(local_sha);
+		// Work on Map Studio that is neither published nor what this file holds.
+		auto const other_device_unpublished =
+			!remote.isEmpty() && remote_sha != local_sha && differs_from_base(remote_sha);
+		auto device = remote.value(QStringLiteral("device_name")).toString();
+		if (device.isEmpty())
+			device = tr("another device");
+
+		QString text;
+		if (other_device_unpublished)
+			text = tr("Map Studio holds unpublished edits to “%1” saved from %2 that this file "
+			          "does not have. If you stop updating now, they are discarded. "
+			          "To keep them, cancel and publish from %2 first.")
+			         .arg(managed.project_title, device);
+		else if (local_unpublished)
+			text = tr("“%1” has changes that are not published. If you stop updating now, they are discarded on Map Studio. "
+			          "This file keeps them as a standalone local map.").arg(managed.project_title);
+		else
+			text = tr("Stop updating “%1”? Another mapper can then claim it. "
+			          "This file stays on this device as a standalone local map.").arg(managed.project_title);
+		auto const destructive = other_device_unpublished || local_unpublished;
+		QMessageBox box(QMessageBox::Question, tr("Stop updating"), text, QMessageBox::Cancel, this);
+		auto* stop = box.addButton(destructive ? tr("Discard and Stop") : tr("Stop Updating"),
+		                           destructive ? QMessageBox::DestructiveRole : QMessageBox::AcceptRole);
+		box.setDefaultButton(QMessageBox::Cancel);
+		box.exec();
+		if (box.clickedButton() != stop)
+		{
+			client->deleteLater();
+			return;
+		}
+		client->releaseClaim(
+		  managed.workspace_id, true,
+		  [this, client, path, title = managed.project_title](const QJsonObject&, const MapHubApiClient::Error& error) {
+			client->deleteLater();
+			if (error && error.code != QLatin1String("not_claimed"))
+			{
+				QMessageBox::warning(this, tr("Could not stop updating"), error.message);
+				return;
+			}
+			QString remove_error;
+			ManagedMapWorkspace::removeForMap(path, &remove_error);
+			configureMapHubSync();
+			updateMapHubActions();
+			showStatusBarMessage(tr("Stopped updating “%1”. Other mappers can claim it now.").arg(title), 10000);
+		  });
 	  });
 }
 

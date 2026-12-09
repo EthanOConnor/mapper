@@ -578,6 +578,8 @@ private:
 	                                   const QString& required_symbol_standard = {});
 	void updateMapHubActions();
 	void configureMapHubSync();
+	void reloadMapHubWorkingCopy(const QString& snapshot_path);
+	bool waitForMapHubUpload(int timeout_ms);
 	void refreshMapHubImageryCatalog();
 	void refreshMapHubFieldAssets();
 
