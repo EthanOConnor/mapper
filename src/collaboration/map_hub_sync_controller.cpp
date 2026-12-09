@@ -112,13 +112,17 @@ void MapHubSyncController::configure(const ManagedMapWorkspace &new_workspace,
     workspace.client_instance_id =
         QUuid::createUuid().toString(QUuid::WithoutBraces);
   saveWorkspace();
-  setState(State::Watching, tr("Saved on this device"));
+  // Edits saved while offline, or before the app was closed, are in the file
+  // but not on Map Studio yet.
+  const bool unsent = hasUnsentEdits();
+  if (unsent)
+    setState(State::Watching, tr("Saved on this device"));
+  else
+    setState(State::Synced, tr("Available on your other devices"));
   watch_timer->start();
   poll_timer->start();
   pollFileState();
-  // Edits saved while offline, or before the app was closed, are in the file
-  // but not on Map Studio yet.
-  if (hasUnsentEdits())
+  if (unsent)
     stage_timer->start(0);
 }
 

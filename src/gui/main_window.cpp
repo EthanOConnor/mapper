@@ -1652,6 +1652,8 @@ void MainWindow::reloadMapHubWorkingCopy(const QString& snapshot_path)
 	const auto center = keep_view ? old_view->center() : MapCoord{};
 	const auto zoom = keep_view ? old_view->getZoom() : 1.0;
 	const auto rotation = keep_view ? old_view->getRotation() : 0.0;
+	// "Updated with your latest edits from …", before reconfiguring resets it.
+	const auto update_message = map_hub_sync->stateText();
 
 #if defined(Q_OS_IOS)
 	Q_UNUSED(snapshot_path)
@@ -1675,6 +1677,7 @@ void MainWindow::reloadMapHubWorkingCopy(const QString& snapshot_path)
 	removeAutosaveFile();
 #endif
 
+	showStatusBarMessage(update_message, 10000);
 	auto* new_editor = qobject_cast<MapEditorController*>(controller);
 	if (keep_view && new_editor && new_editor->getMainWidget())
 	{
