@@ -19,6 +19,7 @@
 #include "core/objects/object.h"
 #include "core/symbols/symbol.h"
 #include "fileformats/xml_file_format_p.h"
+#include "templates/template.h"
 
 namespace OpenOrienteering {
 
