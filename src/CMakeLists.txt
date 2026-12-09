@@ -127,6 +127,7 @@ set(Mapper_Common_SRCS
 	collaboration/map_hub_operation_store.cpp
 	collaboration/map_hub_sync_controller.cpp
 	collaboration/map_hub_sync_queue.cpp
+	collaboration/map_merge.cpp
 	collaboration/oom_json.cpp
 	collaboration/zstd_codec.cpp
 	collaboration/map_hub_workspace.cpp
