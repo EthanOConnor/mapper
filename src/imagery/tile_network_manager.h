@@ -160,6 +160,20 @@ public:
 		qint64 max_outstanding_response_bytes = qint64(192) << 20;
 #endif
 		int max_active_per_host = 6;
+		/**
+		 * Limits for requests carrying a registered bearer credential to its
+		 * own origin (the user's Map Studio server). They replace the limits
+		 * above, which are meant for public tile servers: this origin is
+		 * served over HTTP/2 behind a tunnel, so tiles are latency-bound and
+		 * many layers share one host.
+		 */
+#ifdef Q_OS_ANDROID
+		int max_active_per_credentialed_host = 12;
+		int max_active_per_credentialed_client = 6;
+#else
+		int max_active_per_credentialed_host = 24;
+		int max_active_per_credentialed_client = 12;
+#endif
 		int max_pending_total = 2048;
 		int max_pending_per_client = 256;
 		/** Bounds for long-lived scheduler/cache bookkeeping. Zero retains none. */

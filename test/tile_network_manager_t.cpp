@@ -1021,6 +1021,51 @@ void TileNetworkManagerTest::enforcesFairnessAndQueueBounds()
 	QCOMPARE(paths.at(3), QStringLiteral("/order/client-one-visible"));
 }
 
+void TileNetworkManagerTest::credentialedOriginHasItsOwnConcurrency()
+{
+	MiniHttpServer studio;
+	MiniHttpServer public_server;
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	auto config = controlledRequestConfig(directory);
+	config.max_active_total = 1;
+	config.max_active_per_host = 1;
+	config.max_active_per_client = 1;
+	config.max_active_per_credentialed_host = 3;
+	config.max_active_per_credentialed_client = 3;
+	TileNetworkManager manager(config);
+	QSignalSpy spy(&manager, &TileNetworkManager::finished);
+	QVERIFY(manager.setBearerCredential(
+		studio.url(QStringLiteral("/")),
+		QByteArrayLiteral("map-token"),
+		QByteArrayLiteral("account-one")));
+
+	// Public requests keep the public limits ...
+	for (int i = 0; i < 2; ++i)
+		manager.submit(request(
+			public_server.url(QStringLiteral("/hold/public-%1").arg(i)), 1, 1, 100 + i));
+	// ... while the credentialed origin uses its own, alongside them.
+	for (int i = 0; i < 4; ++i)
+		manager.submit(request(
+			studio.url(QStringLiteral("/hold/studio-%1").arg(i)), 2, 1, 200 + i));
+
+	QTRY_COMPARE_WITH_TIMEOUT(studio.heldCount(), 3, 2000);
+	QTRY_COMPARE_WITH_TIMEOUT(public_server.heldCount(), 1, 2000);
+	QTest::qWait(100);
+	QCOMPARE(studio.heldCount(), 3);
+	QCOMPARE(public_server.heldCount(), 1);
+
+	studio.releaseOne();
+	QTRY_COMPARE_WITH_TIMEOUT(studio.paths().size(), 4, 2000);
+	studio.releaseAll();
+	public_server.releaseAll();
+	QTRY_COMPARE_WITH_TIMEOUT(public_server.heldCount(), 1, 2000);
+	public_server.releaseAll();
+	QTRY_COMPARE_WITH_TIMEOUT(spy.size(), 6, 4000);
+	for (int index = 0; index < spy.size(); ++index)
+		QCOMPARE(resultAt(spy, index).outcome, TileNetworkResult::Outcome::Success);
+}
+
 void TileNetworkManagerTest::boundsOutstandingResultDelivery()
 {
 	MiniHttpServer server;

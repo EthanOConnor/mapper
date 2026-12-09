@@ -494,6 +494,7 @@ public:
 		negative_cache_.clear();
 		destination_cache_.clear();
 		active_total_ = 0;
+		active_credentialed_ = 0;
 		outstanding_results_ = 0;
 		outstanding_response_bytes_ = 0;
 		// Destroy deferred-deleted QNetworkReply objects while QNetworkAccessManager
@@ -772,6 +773,7 @@ private:
 		QPointer<QTimer> absolute_timer;
 		QByteArray body;
 		QString active_host;
+		bool active_credentialed = false;
 		bool cancelled = false;
 		bool too_large = false;
 		bool absolute_timeout = false;
@@ -1203,6 +1205,23 @@ private:
 		destination_lookups_.insert(origin, *lookup_id);
 	}
 
+	static bool isCredentialed(const Entry& entry)
+	{
+		return !entry.request.bearer_token.isEmpty()
+		       && TileNetworkManager::canonicalOrigin(entry.current_url)
+		            == entry.request.credential_origin;
+	}
+
+	bool hasPublicCapacity() const
+	{
+		return active_total_ - active_credentialed_ < config_.max_active_total;
+	}
+
+	bool hasCredentialedCapacity() const
+	{
+		return active_credentialed_ < config_.max_active_per_credentialed_host;
+	}
+
 	bool eligible(const std::shared_ptr<Entry>& entry, qint64 current) const
 	{
 		if (entry->cancelled || entry->permission_revoked
@@ -1210,13 +1229,19 @@ private:
 			return false;
 		if (!hasResultCapacity(*entry))
 			return false;
+		auto const credentialed = isCredentialed(*entry);
+		if (credentialed ? !hasCredentialedCapacity() : !hasPublicCapacity())
+			return false;
 		if (active_clients_.value(entry->request.client_id)
-		    >= config_.max_active_per_client)
+		    >= (credentialed ? config_.max_active_per_credentialed_client
+		                     : config_.max_active_per_client))
 		{
 			return false;
 		}
 		auto const host = hostKey(entry->current_url);
-		if (active_hosts_.value(host) >= config_.max_active_per_host)
+		if (active_hosts_.value(host)
+		    >= (credentialed ? config_.max_active_per_credentialed_host
+		                     : config_.max_active_per_host))
 			return false;
 		return host_not_before_.value(host) <= current;
 	}
@@ -1275,7 +1300,7 @@ private:
 		if (wake_timer_)
 			wake_timer_->stop();
 
-		while (active_total_ < config_.max_active_total)
+		while (hasPublicCapacity() || hasCredentialedCapacity())
 		{
 			auto const selected = chooseNext();
 			if (!selected)
@@ -1291,7 +1316,7 @@ private:
 	void scheduleWake()
 	{
 		if (!wake_timer_ || queue_.isEmpty()
-		    || active_total_ >= config_.max_active_total)
+		    || (!hasPublicCapacity() && !hasCredentialedCapacity()))
 			return;
 		auto const current = now();
 		auto earliest = std::numeric_limits<qint64>::max();
@@ -1374,7 +1399,10 @@ private:
 		entry->authentication_rejected = false;
 		entry->received_metadata = false;
 		entry->active_host = hostKey(entry->current_url);
+		entry->active_credentialed = isCredentialed(*entry);
 		++active_total_;
+		if (entry->active_credentialed)
+			++active_credentialed_;
 		++active_hosts_[entry->active_host];
 		++active_clients_[entry->request.client_id];
 
@@ -1543,6 +1571,9 @@ private:
 			active_replies_.remove(reply);
 		entry->reply = nullptr;
 		--active_total_;
+		if (entry->active_credentialed)
+			--active_credentialed_;
+		entry->active_credentialed = false;
 		if (--active_hosts_[entry->active_host] <= 0)
 			active_hosts_.remove(entry->active_host);
 		if (--active_clients_[entry->request.client_id] <= 0)
@@ -1994,6 +2025,7 @@ private:
 	quint64 next_sequence_ = 1;
 	quint64 next_service_ = 1;
 	int active_total_ = 0;
+	int active_credentialed_ = 0;
 	int outstanding_results_ = 0;
 	qint64 outstanding_response_bytes_ = 0;
 	QHash<Token, std::shared_ptr<Entry>> entries_;
@@ -2029,6 +2061,10 @@ TileNetworkManager::TileNetworkManager(Config config, QObject* parent)
 		config_.user_agent = defaultUserAgent();
 	config_.max_active_total = std::max(1, config_.max_active_total);
 	config_.max_active_per_host = std::max(1, config_.max_active_per_host);
+	config_.max_active_per_credentialed_host =
+		std::max(1, config_.max_active_per_credentialed_host);
+	config_.max_active_per_credentialed_client =
+		std::max(1, config_.max_active_per_credentialed_client);
 	config_.max_active_per_client = std::max(1, config_.max_active_per_client);
 	config_.max_pending_total = std::max(1, config_.max_pending_total);
 	config_.max_pending_per_client = std::max(1, config_.max_pending_per_client);
