@@ -25,6 +25,7 @@ private slots:
 	void unrelatedIdentitiesAreNotMergeable();
 	void symbolVisibilityIsNotAChange();
 	void partRenameTravels();
+	void templatePathsAreEachDevicesOwn();
 };
 
 #endif

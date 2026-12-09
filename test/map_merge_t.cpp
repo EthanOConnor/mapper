@@ -33,6 +33,7 @@
 #include "core/objects/object.h"
 #include "core/symbols/symbol.h"
 #include "fileformats/xml_file_format_p.h"
+#include "templates/template_image.h"
 #include "test_config.h"
 
 using namespace OpenOrienteering;
@@ -261,6 +262,39 @@ void MapMergeTest::partRenameTravels()
 	QVERIFY(v.edit(v.remote, [](Map& map) { find(map, point_id)->move(1000, 0); }));
 	QCOMPARE(v.merge().outcome, Outcome::Merged);
 	QCOMPARE(load(v.merged)->getPart(0)->getName(), QStringLiteral("Renamed here"));
+}
+
+void MapMergeTest::templatePathsAreEachDevicesOwn()
+{
+	QTemporaryDir dir;
+	auto const base = dir.filePath(QStringLiteral("base.omap"));
+	auto const local = dir.filePath(QStringLiteral("local.omap"));
+	auto const remote = dir.filePath(QStringLiteral("remote.omap"));
+	auto const merged = dir.filePath(QStringLiteral("merged.omap"));
+	auto const save = [](Map& map, const QString& logical, const QString& actual) {
+		QFile file(actual);
+		if (!file.open(QIODevice::WriteOnly))
+			return false;
+		XMLFileExporter exporter(logical, &map, nullptr);
+		exporter.setDevice(&file);
+		return exporter.doExport();
+	};
+	{
+		auto map = load(source());
+		auto image = std::make_unique<TemplateImage>(dir.filePath(QStringLiteral("aerial.tif")), map.get());
+		map->addTemplate(0, std::move(image));
+		QVERIFY(save(*map, base, base));
+	}
+	// This device saved it where it lives; the other device elsewhere.
+	auto mine = load(base);
+	find(*mine, point_id)->move(1000, 0);
+	QVERIFY(save(*mine, base, local));
+	auto theirs = load(base);
+	find(*theirs, path_id)->move(0, 1000);
+	QVERIFY(save(*theirs, QStringLiteral("/elsewhere/on/the/phone/map.omap"), remote));
+	auto const result = MapMerge::merge(base, local, remote, merged, {}, base);
+	QCOMPARE(result.outcome, Outcome::Merged);
+	QCOMPARE(load(merged)->getNumTemplates(), 1);
 }
 
 QTEST_MAIN(MapMergeTest)
