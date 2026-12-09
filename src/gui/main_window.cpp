@@ -955,7 +955,7 @@ bool MainWindow::event(QEvent* event)
 		// Coming back to this window: pick up what another device saved
 		// before editing here.
 		if (map_hub_sync)
-			map_hub_sync->applicationBecameActive();
+			map_hub_sync->checkNow();
 		break;
 		
 	default:
@@ -1720,6 +1720,14 @@ void MainWindow::reloadMapHubWorkingCopy(const QString& snapshot_path)
 void MainWindow::showMapHubConflicts(const QVector<MapMergeConflict>& conflicts,
                                      const QString& other_device)
 {
+	// Not in the middle of a drawing or edit.
+	if (controller && controller->isEditingInProgress())
+	{
+		QTimer::singleShot(500, this, [this, conflicts, other_device] {
+			showMapHubConflicts(conflicts, other_device);
+		});
+		return;
+	}
 	QDialog dialog(this);
 	dialog.setWindowTitle(tr("Edits on both devices"));
 	auto* layout = new QVBoxLayout(&dialog);

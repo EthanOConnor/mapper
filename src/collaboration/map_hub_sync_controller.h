@@ -81,6 +81,8 @@ public:
   void setEditingProbe(EditingProbe probe) { editing_probe = std::move(probe); }
   void applicationBecameActive();
   void applicationWillResignActive();
+  /// Asks Map Studio for a newer version now, without saving anything.
+  void checkNow();
   void savedExplicitly();
   State state() const noexcept { return current_state; }
   QString stateText() const { return state_text; }

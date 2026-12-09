@@ -15,6 +15,7 @@
 
 #include "core/map.h"
 #include "core/map_part.h"
+#include "core/map_view.h"
 #include "core/objects/object.h"
 #include "core/symbols/symbol.h"
 #include "fileformats/xml_file_format_p.h"
@@ -61,9 +62,13 @@ Blocks blocks(const QString &text) {
   while (all.hasNext()) {
     const auto found = all.next().captured(0);
     auto id = resource.match(found).captured(1);
+    // Where each device keeps the file, and whether it is loaded, is local.
+    static const QRegularExpression local_state(
+        QStringLiteral(" (?:path|relpath|open)=\"[^\"]*\""));
+    const auto comparable = QString(found).remove(local_state);
     if (id.isEmpty())
       id = QStringLiteral("#%1").arg(anonymous++);
-    result.templates.insert(id, found);
+    result.templates.insert(id, comparable);
   }
   return result;
 }
@@ -118,8 +123,8 @@ bool same(const Entry &a, const Entry &b) {
          a.part->persistentId() == b.part->persistentId();
 }
 
-bool load(const QString &path, Map &map) {
-  XMLFileImporter importer(path, &map, nullptr);
+bool load(const QString &path, Map &map, MapView *view) {
+  XMLFileImporter importer(path, &map, view);
   return importer.doImport();
 }
 
@@ -172,7 +177,8 @@ MapMergeResult MapMerge::merge(const QString &base_path,
                                const QString &local_path,
                                const QString &remote_path,
                                const QString &merged_path,
-                               const QHash<QString, MapMergeSide> &resolutions) {
+                               const QHash<QString, MapMergeSide> &resolutions,
+                               const QString &logical_path) {
   const auto base_text = readText(base_path);
   const auto local_text = readText(local_path);
   const auto remote_text = readText(remote_path);
@@ -210,8 +216,9 @@ MapMergeResult MapMerge::merge(const QString &base_path,
     return notMergeable(tr("Both devices changed the templates."));
 
   Map base, local, remote;
-  if (!load(base_path, base) || !load(local_path, local) ||
-      !load(remote_path, remote))
+  MapView local_view(&local), remote_view(&remote);
+  if (!load(base_path, base, nullptr) || !load(local_path, local, &local_view) ||
+      !load(remote_path, remote, &remote_view))
     return notMergeable(tr("A version to compare could not be loaded."));
   Map &spine = spine_is_local ? local : remote;
   const Map &other = spine_is_local ? remote : local;
@@ -391,9 +398,32 @@ MapMergeResult MapMerge::merge(const QString &base_path,
       target->setName(renamed->getName());
   }
 
-  XMLFileExporter exporter(merged_path, &spine, nullptr);
-  if (!exporter.doExport())
+  // This device's view: its own template visibility, matched by identity.
+  auto &spine_view = spine_is_local ? local_view : remote_view;
+  if (!spine_is_local) {
+    for (int i = 0; i < spine.getNumTemplates(); ++i) {
+      auto *target = spine.getTemplate(i);
+      for (int j = 0; j < local.getNumTemplates(); ++j) {
+        const auto *mine = local.getTemplate(j);
+        if (!target->resourceIdentity().isEmpty() &&
+            mine->resourceIdentity() == target->resourceIdentity()) {
+          spine_view.setTemplateVisibility(target, local_view.getTemplateVisibility(mine));
+          break;
+        }
+      }
+    }
+  }
+
+  // Written for where the map lives, so relative template paths hold.
+  QFile output(merged_path);
+  if (!output.open(QIODevice::WriteOnly))
     return notMergeable(tr("The merged map could not be saved."));
+  XMLFileExporter exporter(logical_path.isEmpty() ? merged_path : logical_path,
+                           &spine, &spine_view);
+  exporter.setDevice(&output);
+  if (!exporter.doExport() || !output.flush())
+    return notMergeable(tr("The merged map could not be saved."));
+  output.close();
   result.outcome = MapMergeResult::Outcome::Merged;
   return result;
 }
