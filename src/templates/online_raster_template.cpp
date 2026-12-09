@@ -31,6 +31,7 @@
 #include "core/map.h"
 #include "core/map_coord.h"
 #include "gui/util_gui.h"
+#include "imagery/system_resources.h"
 #include "imagery/imagery_network_permissions.h"
 #include "util/transformation.h"
 #include "util/util.h"
@@ -278,6 +279,11 @@ OnlineRasterTemplate::EncodedTilePayload::~EncodedTilePayload()
 {
 	if (bytes_in_flight && byte_count > 0)
 		bytes_in_flight->fetch_sub(byte_count, std::memory_order_relaxed);
+}
+
+qint64 OnlineRasterTemplate::maxRetainedRasterBytes()
+{
+	return imagery::retainedImageryMemoryBudget();
 }
 
 OnlineRasterTemplate::OnlineRasterTemplate(imagery::ImagerySourceSnapshot snapshot, Map* map,
@@ -1681,7 +1687,7 @@ OutputRenderPreparation OnlineRasterTemplate::prepareForOutput(const QRectF& map
 						                   * cached.image.height();
 						if (bytes <= 0
 						    || render_bytes
-						           > max_retained_raster_bytes
+						           > maxRetainedRasterBytes()
 						                 - bytes)
 						{
 							render_bytes_valid = false;
@@ -1691,7 +1697,7 @@ OutputRenderPreparation OnlineRasterTemplate::prepareForOutput(const QRectF& map
 					}
 					if (!render_bytes_valid
 					    || render_bytes
-					           > max_retained_raster_bytes / 2)
+					           > maxRetainedRasterBytes() / 2)
 					{
 						result.state =
 							OutputRenderPreparation::State::Failed;
@@ -1948,12 +1954,12 @@ OnlineRasterTemplate::reserveEncodedTilePayload(QByteArray bytes)
 std::shared_ptr<OnlineRasterTemplate::MemoryReservation>
 OnlineRasterTemplate::reserveRetainedMemory(qint64 bytes) const
 {
-	if (bytes <= 0 || bytes > max_retained_raster_bytes)
+	if (bytes <= 0 || bytes > maxRetainedRasterBytes())
 		return {};
 	auto counter = sharedRetainedRasterBytes();
 	auto try_reserve = [&]() -> std::shared_ptr<MemoryReservation> {
 		auto current = counter->load(std::memory_order_relaxed);
-		while (current <= max_retained_raster_bytes - bytes)
+		while (current <= maxRetainedRasterBytes() - bytes)
 		{
 			if (counter->compare_exchange_weak(
 					current, current + bytes, std::memory_order_relaxed))
@@ -1975,7 +1981,7 @@ OnlineRasterTemplate::reserveRetainedMemory(qint64 bytes) const
 	// across templates before treating the pressure as transient.
 	auto const current = counter->load(std::memory_order_relaxed);
 	auto remaining =
-		std::max<qint64>(1, current - (max_retained_raster_bytes - bytes));
+		std::max<qint64>(1, current - (maxRetainedRasterBytes() - bytes));
 	auto candidates = liveOnlineRasterTemplates().values();
 	std::sort(
 		candidates.begin(),

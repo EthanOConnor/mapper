@@ -33,6 +33,8 @@ private slots:
 	void revocationRejectsQueuedPrivateSuccess();
 	void enforcesFairnessAndQueueBounds();
 	void credentialedOriginHasItsOwnConcurrency();
+	void servesFreshCredentialedCacheWithoutASlot();
+	void sizesBudgetsFromTheSystem();
 	void boundsOutstandingResultDelivery();
 	void servesFreshDiskCacheOffline();
 	void servesHostnameDiskCacheOfflineWithoutDns();

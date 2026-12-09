@@ -449,7 +449,7 @@ class OnlineRasterTemplate final : public TemplateImage
 #ifdef Q_OS_ANDROID
 	QCache<OnlineRasterTileKey, CachedTile> tile_cache_{ 64 * 1024 };
 #else
-	QCache<OnlineRasterTileKey, CachedTile> tile_cache_{ 256 * 1024 };
+	QCache<OnlineRasterTileKey, CachedTile> tile_cache_{ qsizetype(maxRetainedRasterBytes() / 1024) };
 	#endif
 	mutable AtlasCache atlas_;
 	mutable QVector<AtlasCache> output_atlases_;
@@ -471,11 +471,12 @@ class OnlineRasterTemplate final : public TemplateImage
 	mutable quint64 retained_access_ = 0;
 
 	static constexpr qsizetype max_queued_tiles = 96;
+	/** Decoded imagery shared by all online templates (sized from the system). */
+	static qint64 maxRetainedRasterBytes();
 	#ifdef Q_OS_ANDROID
 	static constexpr qint64 max_window_tiles = 512;
 	static constexpr qint64 max_working_set_bytes = qint64(32) * 1024 * 1024;
 	static constexpr qint64 max_decode_encoded_bytes = qint64(24) * 1024 * 1024;
-	static constexpr qint64 max_retained_raster_bytes = qint64(128) * 1024 * 1024;
 	static constexpr qint64 max_encoded_tile_response_bytes = qint64(4) * 1024 * 1024;
 	static constexpr qint64 max_atlas_pixels = qint64(6) * 1024 * 1024;
 	static constexpr qint64 max_atlas_peak_bytes = qint64(48) * 1024 * 1024;
@@ -483,7 +484,6 @@ class OnlineRasterTemplate final : public TemplateImage
 	static constexpr qint64 max_window_tiles = 1024;
 	static constexpr qint64 max_working_set_bytes = qint64(384) * 1024 * 1024;
 	static constexpr qint64 max_decode_encoded_bytes = qint64(64) * 1024 * 1024;
-	static constexpr qint64 max_retained_raster_bytes = qint64(512) * 1024 * 1024;
 	static constexpr qint64 max_encoded_tile_response_bytes = qint64(8) * 1024 * 1024;
 	static constexpr qint64 max_atlas_pixels = qint64(16) * 1024 * 1024;
 	static constexpr qint64 max_atlas_peak_bytes = qint64(128) * 1024 * 1024;
