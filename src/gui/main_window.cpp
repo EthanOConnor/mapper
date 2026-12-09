@@ -33,6 +33,8 @@
 #include <QEventLoop>
 #include <QCloseEvent>
 #include <QCryptographicHash>
+#include <QComboBox>
+#include <QDialog>
 #include <QDialogButtonBox>
 #include <QDesktopServices>
 #include <QDir>
@@ -43,6 +45,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLabel>
+#include <QTreeWidget>
 #include <QMessageBox>
 #include <QMenuBar>
 #include <QMetaObject>
@@ -82,6 +85,7 @@
 #include "collaboration/map_hub_imagery_catalog.h"
 #include "collaboration/map_hub_read_only_document.h"
 #include "collaboration/map_hub_sync_controller.h"
+#include "collaboration/map_merge.h"
 #include "collaboration/map_hub_workspace.h"
 #include "core/document_path.h"
 #include "core/georeferencing.h"
@@ -90,6 +94,7 @@
 #endif
 #include "core/map.h"
 #include "core/map_view.h"
+#include "core/objects/object.h"
 #include "gui/map/map_widget.h"
 #include "core/symbols/symbol.h"
 #include "fileformats/file_format.h"
@@ -276,6 +281,10 @@ MainWindow::MainWindow(bool as_main_window, QWidget* parent, Qt::WindowFlags fla
 	map_hub_sync = new MapHubSyncController(this);
 	map_hub_sync->setWorkingCopyReloader(
 		[this](const QString& snapshot_path) { reloadMapHubWorkingCopy(snapshot_path); });
+	map_hub_sync->setEditingProbe(
+		[this] { return controller && controller->isEditingInProgress(); });
+	connect(map_hub_sync, &MapHubSyncController::conflictsFound,
+	        this, &MainWindow::showMapHubConflicts, Qt::QueuedConnection);
 	connect(
 		map_hub_sync, &MapHubSyncController::stateChanged, this,
 		[this](MapHubSyncController::State state, const QString& text) {
@@ -940,6 +949,13 @@ bool MainWindow::event(QEvent* event)
 	case QEvent::Resize:
 		if (toast)
 			toast->adjustPosition(frameGeometry());
+		break;
+		
+	case QEvent::WindowActivate:
+		// Coming back to this window: pick up what another device saved
+		// before editing here.
+		if (map_hub_sync)
+			map_hub_sync->applicationBecameActive();
 		break;
 		
 	default:
@@ -1658,7 +1674,15 @@ void MainWindow::reloadMapHubWorkingCopy(const QString& snapshot_path)
 #if defined(Q_OS_IOS)
 	Q_UNUSED(snapshot_path)
 	if (!reloadPresentedDocument(true))
+	{
+		// Never let the stale map in memory be saved over the newer file.
+		map_hub_sync->clear();
+		old_editor->setReadOnly(true);
+		QMessageBox::warning(
+			this, tr("Map Studio"),
+			tr("The newer map is saved, but Mapper could not show it. Close and reopen the map."));
 		return;
+	}
 #else
 	std::unique_ptr<MainWindowController> new_controller{
 		MainWindowController::controllerForFile(path, format)};
@@ -1666,9 +1690,14 @@ void MainWindow::reloadMapHubWorkingCopy(const QString& snapshot_path)
 	if (!new_controller || !source.open(QIODevice::ReadOnly)
 	    || !new_controller->loadFrom(path, *format, this, &source))
 	{
-		showStatusBarMessage(
-			tr("Your latest edits are in %1, but Mapper could not show them. "
-			   "Reopen the map.").arg(DocumentPath::displayName(path)), 0);
+		// Never let the stale map in memory be saved over the newer file.
+		map_hub_sync->clear();
+		if (auto* editor = qobject_cast<MapEditorController*>(controller))
+			editor->setReadOnly(true);
+		QMessageBox::warning(
+			this, tr("Map Studio"),
+			tr("The newer map is in %1, but Mapper could not show it. Close and reopen the map.")
+			.arg(DocumentPath::displayName(path)));
 		return;
 	}
 	setController(new_controller.release(), path, format);
@@ -1686,6 +1715,102 @@ void MainWindow::reloadMapHubWorkingCopy(const QString& snapshot_path)
 		view->setRotation(rotation);
 		view->setCenter(center);
 	}
+}
+
+void MainWindow::showMapHubConflicts(const QVector<MapMergeConflict>& conflicts,
+                                     const QString& other_device)
+{
+	QDialog dialog(this);
+	dialog.setWindowTitle(tr("Edits on both devices"));
+	auto* layout = new QVBoxLayout(&dialog);
+	auto* intro = new QLabel(
+		tr("You and %1 both changed the objects below. All other edits from both "
+		   "devices are combined. Choose which version of each object to keep.")
+		.arg(other_device), &dialog);
+	intro->setWordWrap(true);
+	layout->addWidget(intro);
+
+	auto* list = new QTreeWidget(&dialog);
+	list->setRootIsDecorated(false);
+	list->setHeaderLabels({ tr("Object"), tr("What happened"), tr("Keep") });
+	const auto here = tr("This device");
+	auto* editor = qobject_cast<MapEditorController*>(controller);
+	QVector<QComboBox*> choices;
+	for (const auto& conflict : conflicts)
+	{
+		auto* item = new QTreeWidgetItem(list);
+		auto name = conflict.symbol_name.isEmpty() ? tr("Object") : conflict.symbol_name;
+		if (!conflict.part_name.isEmpty())
+			name = tr("%1 (%2)").arg(name, conflict.part_name);
+		item->setText(0, name);
+		item->setData(0, Qt::UserRole, conflict.id);
+		switch (conflict.kind)
+		{
+		case MapMergeConflict::Kind::BothChanged:
+			item->setText(1, tr("Changed on both"));
+			break;
+		case MapMergeConflict::Kind::ChangedLocallyDeletedRemotely:
+			item->setText(1, tr("Changed here, deleted on %1").arg(other_device));
+			break;
+		case MapMergeConflict::Kind::DeletedLocallyChangedRemotely:
+			item->setText(1, tr("Deleted here, changed on %1").arg(other_device));
+			break;
+		}
+		auto* choice = new QComboBox(list);
+		choice->addItem(here, int(MapMergeSide::Local));
+		choice->addItem(other_device, int(MapMergeSide::Remote));
+		list->setItemWidget(item, 2, choice);
+		choices.append(choice);
+	}
+	list->resizeColumnToContents(0);
+	list->resizeColumnToContents(1);
+	layout->addWidget(list);
+	// Selecting a row shows this device's version on the map, if it has one.
+	connect(list, &QTreeWidget::currentItemChanged, &dialog,
+	        [editor](QTreeWidgetItem* item) {
+		if (!editor || !item)
+			return;
+		auto* map = editor->getMap();
+		const auto id = item->data(0, Qt::UserRole).toString();
+		Object* found = nullptr;
+		map->applyOnAllObjects([&](Object* object) {
+			if (object->persistentId() == id)
+				found = object;
+		});
+		map->clearObjectSelection(!found);
+		if (found)
+		{
+			map->addObjectToSelection(found, true);
+			map->ensureVisibilityOfSelectedObjects(Map::FullVisibility);
+		}
+	});
+
+	auto* buttons = new QDialogButtonBox(&dialog);
+	auto* all_here = buttons->addButton(tr("Keep All from This Device"), QDialogButtonBox::ActionRole);
+	auto* all_there = buttons->addButton(tr("Keep All from %1").arg(other_device), QDialogButtonBox::ActionRole);
+	buttons->addButton(tr("Combine"), QDialogButtonBox::AcceptRole);
+	buttons->addButton(tr("Not Now"), QDialogButtonBox::RejectRole);
+	connect(all_here, &QPushButton::clicked, &dialog, [&choices] {
+		for (auto* choice : choices) choice->setCurrentIndex(0);
+	});
+	connect(all_there, &QPushButton::clicked, &dialog, [&choices] {
+		for (auto* choice : choices) choice->setCurrentIndex(1);
+	});
+	connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+	connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+	layout->addWidget(buttons);
+	dialog.resize(560, 360);
+
+	if (dialog.exec() != QDialog::Accepted)
+	{
+		map_hub_sync->declineConflicts();
+		return;
+	}
+	QHash<QString, MapMergeSide> resolutions;
+	for (int i = 0; i < choices.size(); ++i)
+		resolutions.insert(conflicts[i].id,
+		                   MapMergeSide(choices[i]->currentData().toInt()));
+	map_hub_sync->resolveConflicts(resolutions);
 }
 
 bool MainWindow::waitForMapHubUpload(int timeout_ms)

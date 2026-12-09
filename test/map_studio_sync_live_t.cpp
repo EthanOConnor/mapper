@@ -39,6 +39,8 @@
 #include "collaboration/map_hub_sync_controller.h"
 #include "core/map.h"
 #include "core/map_part.h"
+#include "core/objects/object.h"
+#include "core/symbols/symbol.h"
 #include "fileformats/xml_file_format_p.h"
 #include "test_config.h"
 
@@ -142,7 +144,36 @@ struct Device
 	}
 
 	QString partName() const { return map->getPart(0)->getName(); }
+
+	Object* object(const QString& id) const
+	{
+		Object* found = nullptr;
+		map->applyOnAllObjects([&](Object* o) { if (o->persistentId() == id) found = o; });
+		return found;
+	}
+
+	qint32 x(const QString& id) const { return object(id)->getRawCoordinateVector().front().nativeX(); }
+	qint32 y(const QString& id) const { return object(id)->getRawCoordinateVector().front().nativeY(); }
+
+	/// An edit made while offline and saved before the app closed.
+	bool offlineMove(const QString& id, qint32 dx, qint32 dy)
+	{
+		controller.clear();
+		object(id)->move(dx, dy);
+		return exportMap(*map, path);
+	}
+
+	void reopen()
+	{
+		load();
+		revision = 1;
+		reloaded_from.clear();
+		configure();
+	}
 };
+
+const auto point_id = QStringLiteral("30000000-0000-4000-8000-000000000001");
+const auto path_id = QStringLiteral("30000000-0000-4000-8000-000000000002");
 
 }  // namespace
 
@@ -262,19 +293,69 @@ void MapStudioSyncLiveTest::devicesFollowEachOther()
 	}, &publish_error);
 	QVERIFY2(!publish_error, qPrintable(publish_error.message));
 
-	// 4. Both devices changed the map: the second one stops, both files kept.
-	phone.controller.clear();
-	phone.map->getPart(0)->setName(QStringLiteral("Phone, offline"));
-	QVERIFY(exportMap(*phone.map, phone.path));
-	laptop.edit(QStringLiteral("Laptop, meanwhile"));
+	// 4. Both devices changed different objects: combined without a question.
+	auto const point_x = laptop.x(point_id);
+	auto const path_y = laptop.y(path_id);
+	QVERIFY(phone.offlineMove(point_id, 1000, 0));
+	laptop.object(path_id)->move(0, 2000);
+	++laptop.revision;
+	laptop.controller.savedExplicitly();
 	QTRY_VERIFY_WITH_TIMEOUT(workingFile(api, map_id).value(QStringLiteral("sha256")).toString() == sha(laptop.path), 20000);
-	QVERIFY(phone.load());
-	phone.revision = 1;
-	phone.configure();
+	phone.reopen();
+	QTRY_VERIFY_WITH_TIMEOUT(!phone.reloaded_from.isEmpty(), 20000);
+	QCOMPARE(phone.x(point_id), point_x + 1000);
+	QCOMPARE(phone.y(path_id), path_y + 2000);
+	QTRY_VERIFY_WITH_TIMEOUT(workingFile(api, map_id).value(QStringLiteral("sha256")).toString() == sha(phone.path), 20000);
+	laptop.reloaded_from.clear();
+	laptop.controller.applicationBecameActive();
+	QTRY_VERIFY_WITH_TIMEOUT(!laptop.reloaded_from.isEmpty(), 20000);
+	QCOMPARE(laptop.x(point_id), point_x + 1000);
+	QCOMPARE(laptop.y(path_id), path_y + 2000);
+
+	// 5. Both devices moved the same object: that one object is a choice.
+	QVector<MapMergeConflict> offered;
+	QHash<QString, MapMergeSide> keep_mine;
+	keep_mine.insert(point_id, MapMergeSide::Local);
+	auto* phone_controller = &phone.controller;
+	auto const connection = QObject::connect(
+		phone_controller, &MapHubSyncController::conflictsFound, phone_controller,
+		[&offered, &keep_mine, phone_controller](const QVector<MapMergeConflict>& conflicts, const QString&) {
+			offered = conflicts;
+			QMetaObject::invokeMethod(phone_controller, [phone_controller, &keep_mine] {
+				phone_controller->resolveConflicts(keep_mine);
+			}, Qt::QueuedConnection);
+		});
+	QVERIFY(phone.offlineMove(point_id, 500, 0));
+	laptop.object(point_id)->move(0, 500);
+	laptop.object(path_id)->move(300, 0);
+	++laptop.revision;
+	laptop.controller.savedExplicitly();
+	QTRY_VERIFY_WITH_TIMEOUT(workingFile(api, map_id).value(QStringLiteral("sha256")).toString() == sha(laptop.path), 20000);
+	phone.reopen();
+	QTRY_VERIFY_WITH_TIMEOUT(!phone.reloaded_from.isEmpty(), 20000);
+	QObject::disconnect(connection);
+	QCOMPARE(offered.size(), 1);
+	QCOMPARE(offered.front().id, point_id);
+	QCOMPARE(phone.x(point_id), point_x + 1500);   // this device's move kept
+	QCOMPARE(phone.y(path_id), path_y + 2000);
+	QCOMPARE(phone.x(path_id), laptop.x(path_id)); // the other edit combined
+	QTRY_VERIFY_WITH_TIMEOUT(workingFile(api, map_id).value(QStringLiteral("sha256")).toString() == sha(phone.path), 20000);
+
+	// 6. Symbol changes on both: only a whole-file choice is safe.
+	QVERIFY(phone.offlineMove(point_id, 0, 0));
+	phone.map->getSymbol(0)->setName(QStringLiteral("Phone name"));
+	QVERIFY(exportMap(*phone.map, phone.path));
+	laptop.reloaded_from.clear();
+	laptop.controller.applicationBecameActive();
+	QTRY_VERIFY_WITH_TIMEOUT(!laptop.reloaded_from.isEmpty(), 20000);
+	laptop.map->getSymbol(0)->setName(QStringLiteral("Laptop name"));
+	++laptop.revision;
+	laptop.controller.savedExplicitly();
+	QTRY_VERIFY_WITH_TIMEOUT(workingFile(api, map_id).value(QStringLiteral("sha256")).toString() == sha(laptop.path), 20000);
+	phone.reopen();
 	QTRY_COMPARE_WITH_TIMEOUT(phone.controller.state(), State::UpstreamChanged, 20000);
 	QVERIFY(phone.load());
-	QCOMPARE(phone.partName(), QStringLiteral("Phone, offline"));
-	QCOMPARE(workingFile(api, map_id).value(QStringLiteral("sha256")).toString(), sha(laptop.path));
+	QCOMPARE(phone.map->getSymbol(0)->getName(), QStringLiteral("Phone name"));
 
 	phone.controller.clear();
 	laptop.controller.clear();

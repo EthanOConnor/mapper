@@ -29,6 +29,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QString>
+#include <QVector>
 #include <QStringList>
 
 #include "collaboration/managed_map_workspace.h"
@@ -59,6 +60,7 @@ class MapHubSyncController;
 class MapperServiceProxy;
 class Toast;
 struct MapHubReadOnlyDocument;
+struct MapMergeConflict;
 /**
  * The MainWindow class provides the generic application window.
  * 
@@ -580,6 +582,8 @@ private:
 	void configureMapHubSync();
 	void reloadMapHubWorkingCopy(const QString& snapshot_path);
 	bool waitForMapHubUpload(int timeout_ms);
+	void showMapHubConflicts(const QVector<OpenOrienteering::MapMergeConflict>& conflicts,
+	                         const QString& other_device);
 	void refreshMapHubImageryCatalog();
 	void refreshMapHubFieldAssets();
 
