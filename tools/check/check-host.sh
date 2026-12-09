@@ -88,6 +88,7 @@ baseline=$(pin vcpkg.json | sed -n 's/.*"builtin-baseline": *"\([0-9a-f]*\)".*/\
 rust_pin=$(pin rust-toolchain.toml | cksum | cut -d' ' -f1)
 cmake_version=$(pin requirements-build.txt | sed -n 's/^cmake==\([0-9.]*\).*/\1/p' | head -1)
 ndk_version=""
+aqt_source=$(sed -n 's/^ *AQT_SOURCE: *"\([^"]*\)".*/\1/p' <<<"$ci_yml" | head -1)
 if [[ "$platform" == android ]]; then
   qt_version=$(sed -n 's/^ *ANDROID_QT_VERSION: *"\([^"]*\)".*/\1/p' <<<"$ci_yml" | head -1)
   qt_modules=$(awk '/target: android/ {f=1} f && /modules:/ {sub(/^ *modules: */, ""); print; exit}' <<<"$ci_yml")
@@ -96,7 +97,7 @@ if [[ "$platform" == android ]]; then
 elif [[ "$platform" == ios ]]; then
   qt_version=$(sed -n 's/^ *IOS_QT_VERSION: *"\([^"]*\)".*/\1/p' <<<"$ci_yml" | head -1)
   qt_modules=$(awk '/target: ios/ {f=1} f && /modules:/ {sub(/^ *modules: */, ""); print; exit}' <<<"$ci_yml")
-  qt_arch=ios
+  qt_arch=ios_device  # Qt 6.12+ names the device kit; aqt installs it in ios_device/
 fi
 [[ -n "$qt_version" && -n "$qt_arch" && -n "$baseline" ]] \
   || { echo "check-host: could not read pins (qt '$qt_version' arch '$qt_arch' baseline '$baseline')"; exit 1; }
@@ -116,9 +117,11 @@ qt_dir="$dir/Qt/$qt_version/$qt_subdir"
 install_qt() {  # <aqt host> <target> <arch> [aqt options...]
   local host=$1 target=$2 arch=$3; shift 3
   echo "check-host: installing Qt $qt_version $target $arch"
-  # The released aqtinstall may not know the newest Qt yet: fall back to its git head.
+  # The aqtinstall CI pins first (the released one may not know the newest Qt
+  # or its new download layout, as with Qt 6.12 for iOS), then the release,
+  # then its git head.
   local from
-  for from in aqtinstall git+https://github.com/miurahr/aqtinstall; do
+  for from in ${aqt_source:+"$aqt_source"} aqtinstall git+https://github.com/miurahr/aqtinstall; do
     uv tool run --quiet --from "$from" aqt install-qt "$host" "$target" "$qt_version" "$arch" \
       "$@" -O "$dir/Qt" </dev/null >/dev/null && return 0
   done
@@ -132,7 +135,7 @@ if [[ "$platform" == ios ]]; then
   [[ -d "$host_qt_dir" ]] || install_qt mac desktop clang_64 --archives qtbase qtdeclarative qttools
   if [[ ! -d "$qt_dir" ]]; then
     # shellcheck disable=SC2086  # modules are words
-    install_qt mac ios ios --archives qtbase qtsvg qttools qttranslations -m $qt_modules
+    install_qt mac ios "$qt_arch" --archives qtbase qtsvg qttools qttranslations -m $qt_modules
     find "$qt_dir" -type f -name '*_debug*' -delete
     find "$qt_dir/lib/cmake" -type f -name '*Targets-debug.cmake' -delete
   fi
