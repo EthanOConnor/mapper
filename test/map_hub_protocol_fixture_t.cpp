@@ -10,6 +10,7 @@
 
 #include <sqlite3.h>
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -703,8 +704,14 @@ void MapHubProtocolFixtureTest::controllerStagesCompleteFileHandoffs() {
         return true;
       });
 
+  // One handoff folder per local copy of the map.
   const QDir handoff_directory(
-      MapHubSyncQueue::workspaceDirectory(workspace.workspace_id));
+      QDir(MapHubSyncQueue::workspaceDirectory(workspace.workspace_id))
+          .filePath(QString::fromLatin1(
+              QCryptographicHash::hash(workspace.local_map_path.toUtf8(),
+                                       QCryptographicHash::Sha256)
+                  .toHex()
+                  .left(16))));
   QTRY_VERIFY_WITH_TIMEOUT(
       !handoff_directory.entryList({QStringLiteral("*.omap")}, QDir::Files)
            .isEmpty(),
