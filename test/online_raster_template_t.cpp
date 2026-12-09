@@ -999,7 +999,7 @@ class OnlineRasterTemplateTest : public QObject
 			OnlineRasterTemplate second(snapshotFixture(), &map);
 
 			auto reservation = first.reserveRetainedMemory(
-				OnlineRasterTemplate::max_retained_raster_bytes);
+				OnlineRasterTemplate::maxRetainedRasterBytes());
 			QVERIFY(reservation);
 			QVERIFY(!second.reserveRetainedMemory(1));
 			reservation.reset();
@@ -1013,7 +1013,7 @@ class OnlineRasterTemplateTest : public QObject
 			OnlineRasterTemplate second(snapshotFixture(), &map);
 
 			auto stale_reservation = first.reserveRetainedMemory(
-				OnlineRasterTemplate::max_retained_raster_bytes);
+				OnlineRasterTemplate::maxRetainedRasterBytes());
 			QVERIFY(stale_reservation);
 			auto stale_tile = OnlineRasterTemplate::CachedTile {
 				paddedImage({ 1, 1 }, Qt::red),
@@ -1039,7 +1039,7 @@ class OnlineRasterTemplateTest : public QObject
 				OnlineRasterTemplate second(snapshotFixture(), &map);
 				auto const half =
 					OnlineRasterTemplate::
-						max_retained_raster_bytes
+						maxRetainedRasterBytes()
 					/ 2;
 
 				auto pinned = OnlineRasterTemplate::CachedTile {
@@ -1055,7 +1055,7 @@ class OnlineRasterTemplateTest : public QObject
 						false,
 						first.reserveRetainedMemory(
 							OnlineRasterTemplate::
-								max_retained_raster_bytes
+								maxRetainedRasterBytes()
 							- half),
 					};
 				QVERIFY(pinned.memory);
@@ -1093,7 +1093,7 @@ class OnlineRasterTemplateTest : public QObject
 			first.atlas_.image =
 				paddedImage({ 1, 1 }, Qt::blue);
 			first.atlas_.memory = first.reserveRetainedMemory(
-				OnlineRasterTemplate::max_retained_raster_bytes);
+				OnlineRasterTemplate::maxRetainedRasterBytes());
 			QVERIFY(first.atlas_.memory);
 
 			auto replacement = second.reserveRetainedMemory(1);

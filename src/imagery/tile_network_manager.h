@@ -182,8 +182,9 @@ public:
 	struct Config
 	{
 		QString cache_directory;
+		/** Negative: sized from the system (see imageryDiskCacheBudget()). */
+		qint64 disk_cache_bytes = -1;
 #ifdef Q_OS_ANDROID
-		qint64 disk_cache_bytes = qint64(128) << 20;
 		int max_active_total = 6;
 		int max_active_per_client = 4;
 		/** Active requests plus results awaiting application-thread delivery. */
@@ -191,11 +192,10 @@ public:
 		/** Reserved response limits for those outstanding requests/results. */
 		qint64 max_outstanding_response_bytes = qint64(48) << 20;
 #else
-		qint64 disk_cache_bytes = qint64(512) << 20;
 		int max_active_total = 12;
 		int max_active_per_client = 6;
 		/** Active requests plus results awaiting application-thread delivery. */
-		int max_outstanding_results = 32;
+		int max_outstanding_results = 48;
 		/** Reserved response limits for those outstanding requests/results. */
 		qint64 max_outstanding_response_bytes = qint64(192) << 20;
 #endif
@@ -209,10 +209,10 @@ public:
 		 */
 #ifdef Q_OS_ANDROID
 		int max_active_per_credentialed_host = 12;
-		int max_active_per_credentialed_client = 6;
+		int max_active_per_credentialed_client = 12;
 #else
 		int max_active_per_credentialed_host = 24;
-		int max_active_per_credentialed_client = 12;
+		int max_active_per_credentialed_client = 24;
 #endif
 		int max_pending_total = 2048;
 		int max_pending_per_client = 256;

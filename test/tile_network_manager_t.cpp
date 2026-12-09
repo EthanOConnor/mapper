@@ -27,9 +27,13 @@
 #include <QUrl>
 #include <QVariant>
 
+#include "imagery/system_resources.h"
 #include "imagery/tile_network_manager.h"
 #include "range_http_server.h"
 
+using OpenOrienteering::imagery::imageryDiskCacheBudget;
+using OpenOrienteering::imagery::physicalMemoryBytes;
+using OpenOrienteering::imagery::retainedImageryMemoryBudget;
 using OpenOrienteering::imagery::TileNetworkManager;
 using OpenOrienteering::imagery::TileNetworkRequest;
 using OpenOrienteering::imagery::TileNetworkResult;
@@ -1067,6 +1071,64 @@ void TileNetworkManagerTest::credentialedOriginHasItsOwnConcurrency()
 	QTRY_COMPARE_WITH_TIMEOUT(spy.size(), 6, 4000);
 	for (int index = 0; index < spy.size(); ++index)
 		QCOMPARE(resultAt(spy, index).outcome, TileNetworkResult::Outcome::Success);
+}
+
+void TileNetworkManagerTest::servesFreshCredentialedCacheWithoutASlot()
+{
+	MiniHttpServer studio;
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	auto config = controlledRequestConfig(directory);
+	config.max_active_per_credentialed_host = 1;
+	config.max_active_per_credentialed_client = 1;
+	TileNetworkManager manager(config);
+	QSignalSpy spy(&manager, &TileNetworkManager::finished);
+	QVERIFY(manager.setBearerCredential(
+		studio.url(QStringLiteral("/")),
+		QByteArrayLiteral("map-token"),
+		QByteArrayLiteral("account-one")));
+
+	manager.submit(request(studio.url(QStringLiteral("/cache")), 1, 1, 1));
+	QTRY_COMPARE_WITH_TIMEOUT(spy.size(), 1, 2000);
+	QCOMPARE(resultAt(spy, 0).outcome, TileNetworkResult::Outcome::Success);
+	QVERIFY(!resultAt(spy, 0).from_cache);
+
+	// The only slot is busy: a fresh cached tile must not wait for it.
+	manager.submit(request(studio.url(QStringLiteral("/hold/busy")), 1, 1, 2));
+	QTRY_COMPARE_WITH_TIMEOUT(studio.heldCount(), 1, 2000);
+	manager.submit(request(studio.url(QStringLiteral("/cache")), 1, 1, 3));
+	QTRY_COMPARE_WITH_TIMEOUT(spy.size(), 2, 2000);
+	auto const cached = resultAt(spy, 1);
+	QCOMPARE(cached.user_data, quint64(3));
+	QCOMPARE(cached.outcome, TileNetworkResult::Outcome::Success);
+	QVERIFY(cached.from_cache);
+	QCOMPARE(cached.body, QByteArrayLiteral("cached"));
+	QCOMPARE(cached.content_type, QStringLiteral("image/png"));
+	QCOMPARE(studio.paths().count(QStringLiteral("/cache")), 1);
+
+	studio.releaseAll();
+	QTRY_COMPARE_WITH_TIMEOUT(spy.size(), 3, 2000);
+}
+
+void TileNetworkManagerTest::sizesBudgetsFromTheSystem()
+{
+	constexpr qint64 MiB = qint64(1) << 20;
+	QVERIFY(physicalMemoryBytes() > 0);
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	auto const missing = directory.filePath(QStringLiteral("not/yet/created"));
+#if defined(Q_OS_ANDROID)
+	QCOMPARE(retainedImageryMemoryBudget(), 128 * MiB);
+	QCOMPARE(imageryDiskCacheBudget(missing), 128 * MiB);
+#elif !defined(Q_OS_IOS)
+	auto const memory = retainedImageryMemoryBudget();
+	QVERIFY(memory >= 512 * MiB);
+	QVERIFY(memory <= 3 * 1024 * MiB);
+	QVERIFY(memory <= std::max(512 * MiB, physicalMemoryBytes() / 5));
+	auto const disk = imageryDiskCacheBudget(missing);
+	QVERIFY(disk >= 512 * MiB);
+	QVERIFY(disk <= 6 * 1024 * MiB);
+#endif
 }
 
 void TileNetworkManagerTest::boundsOutstandingResultDelivery()

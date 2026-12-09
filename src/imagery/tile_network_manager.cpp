@@ -10,6 +10,7 @@
  */
 
 #include "imagery/tile_network_manager.h"
+#include "imagery/system_resources.h"
 
 #include <algorithm>
 #include <array>
@@ -18,6 +19,8 @@
 #include <optional>
 #include <utility>
 
+#include <QIODevice>
+#include <QNetworkCacheMetaData>
 #include <QMutex>
 #include <QFile>
 #include <QAuthenticator>
@@ -726,7 +729,63 @@ public:
 		entry->sequence = next_sequence_++;
 		entries_.insert(token, entry);
 		++client_entry_counts_[entry->request.client_id];
+		if (serveFreshCredentialedCache(entry))
+			return;
 		queueAfterDestinationCheck(entry);
+	}
+
+	/**
+	 * Answers a Map Studio tile from a fresh disk-cache entry without taking
+	 * a network slot. QNetworkAccessManager would serve the same entry for
+	 * PreferNetwork, but only once the request reached the front of the
+	 * queue, behind tiles that really need the network. Anything else
+	 * (stale, partial, non-200, oversized) takes the regular path.
+	 */
+	bool serveFreshCredentialedCache(const std::shared_ptr<Entry>& entry)
+	{
+		if (!network_
+		    || entry->request.payload_kind != NetworkPayloadKind::TileImage
+		    || !entry->request.referer.isEmpty()
+		    || !isCredentialed(*entry))
+			return false;
+		auto* const cache = network_->cache();
+		if (!cache)
+			return false;
+		auto const meta = cache->metaData(entry->current_url);
+		if (!meta.isValid() || !meta.saveToDisk())
+			return false;
+		auto const expires = meta.expirationDate();
+		if (!expires.isValid() || expires <= QDateTime::currentDateTimeUtc())
+			return false;
+		if (meta.attributes()
+		        .value(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200)
+			return false;
+		std::unique_ptr<QIODevice> device(cache->data(entry->current_url));
+		if (!device || device->size() <= 0
+		    || device->size() > responseLimit(*entry))
+			return false;
+		auto body = device->readAll();
+		if (body.size() != device->size())
+			return false;
+
+		TileNetworkResult result;
+		result.outcome = TileNetworkResult::Outcome::Success;
+		result.body = std::move(body);
+		result.http_status = 200;
+		result.from_cache = true;
+		result.final_url = entry->current_url;
+		for (auto const& header : meta.rawHeaders())
+		{
+			auto const name = header.first.toLower();
+			if (name == "content-type")
+				result.content_type = QString::fromLatin1(header.second);
+			else if (name == "etag")
+				result.etag = header.second;
+			else if (name == "last-modified")
+				result.last_modified = header.second;
+		}
+		finish(entry, std::move(result));
+		return true;
 	}
 
 	void cancel(Token token)
@@ -2389,7 +2448,8 @@ TileNetworkManager::TileNetworkManager(Config config, QObject* parent)
 	config_.max_outstanding_response_bytes = std::max(
 		config_.max_response_bytes,
 		config_.max_outstanding_response_bytes);
-	config_.disk_cache_bytes = std::max<qint64>(0, config_.disk_cache_bytes);
+	if (config_.disk_cache_bytes < 0)
+		config_.disk_cache_bytes = imageryDiskCacheBudget(config_.cache_directory);
 	approved_private_origins_ = config_.approved_private_origins;
 	for (auto const& origin : std::as_const(approved_private_origins_))
 	{

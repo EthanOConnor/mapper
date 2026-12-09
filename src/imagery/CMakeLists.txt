@@ -46,6 +46,8 @@ set(MAPPER_IMAGERY_NETWORK_SOURCES
   imagery_catalog_repository.h
   imagery_network_permissions.cpp
   imagery_network_permissions.h
+  system_resources.cpp
+  system_resources.h
   tile_network_manager.cpp
   tile_network_manager.h
 )
