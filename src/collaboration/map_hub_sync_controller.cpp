@@ -170,6 +170,11 @@ void MapHubSyncController::applicationBecameActive() {
     stage_timer->start(0);
 }
 
+void MapHubSyncController::checkNow() {
+  if (workspace.isValid())
+    pollFileState();
+}
+
 void MapHubSyncController::applicationWillResignActive() {
   if (!workspace.isValid())
     return;
@@ -686,7 +691,7 @@ void MapHubSyncController::runMerge(
     const QHash<QString, MapMergeSide> &resolutions) {
   merge.result = MapMerge::merge(merge.base_path, merge.local_path,
                                  merge.remote_path, merge.merged_path,
-                                 resolutions);
+                                 resolutions, workspace.local_map_path);
   switch (merge.result.outcome) {
   case MapMergeResult::Outcome::NotMergeable:
     reconcile_pending = false;
@@ -781,11 +786,8 @@ void MapHubSyncController::uploadMerged() {
             snapshotPath(sha256);
         if (!QFileInfo::exists(final_path))
           QFile::copy(merge.merged_path, final_path);
-        adoptRemoteRecord(current);
-        workspace.file_size_bytes = QFileInfo(final_path).size();
-        workspace.last_synced_at = QDateTime::currentDateTimeUtc();
-        workspace.sync_problem.clear();
-        saveWorkspace();
+        // The record follows only once the open file holds the merged map
+        // (finishMerge): until then a restart simply merges again.
         finishMerge(current, final_path);
       });
 }
@@ -817,6 +819,11 @@ void MapHubSyncController::finishMerge(const QJsonObject &current,
                  : commit_error);
     return;
   }
+  adoptRemoteRecord(current);
+  workspace.file_size_bytes = QFileInfo(path).size();
+  workspace.last_synced_at = QDateTime::currentDateTimeUtc();
+  workspace.sync_problem.clear();
+  saveWorkspace();
   base_override.clear();
   staged_path = path;
   staged_sha256 = current.value(QStringLiteral("sha256")).toString().toLower();

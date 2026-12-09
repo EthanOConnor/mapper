@@ -49,13 +49,18 @@ struct MapMergeResult {
  * templates are taken whole from whichever side changed them. When both did,
  * when georeferencing moved under edited objects, or when the files do not
  * share object identities, the result is NotMergeable.
+ *
+ * The merged file is written as if saved at logical_path (the open map's
+ * location), so relative template paths stay right; view state and template
+ * visibility are this device's.
  */
 class MapMerge {
 public:
   static MapMergeResult
   merge(const QString &base_path, const QString &local_path,
         const QString &remote_path, const QString &merged_path,
-        const QHash<QString, MapMergeSide> &resolutions = {});
+        const QHash<QString, MapMergeSide> &resolutions = {},
+        const QString &logical_path = {});
 };
 
 } // namespace OpenOrienteering

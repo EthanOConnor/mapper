@@ -324,7 +324,7 @@ void MapStudioSyncLiveTest::devicesFollowEachOther()
 			QMetaObject::invokeMethod(phone_controller, [phone_controller, &keep_mine] {
 				phone_controller->resolveConflicts(keep_mine);
 			}, Qt::QueuedConnection);
-		});
+		}, Qt::QueuedConnection);  // as MainWindow connects it
 	QVERIFY(phone.offlineMove(point_id, 500, 0));
 	laptop.object(point_id)->move(0, 500);
 	laptop.object(path_id)->move(300, 0);
