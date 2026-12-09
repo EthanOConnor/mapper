@@ -104,6 +104,13 @@ protected:
 	 */
 	void updateAllTemplatesHidden();
 	
+	/**
+	 * In read-only mode, templates can still be shown, hidden and faded,
+	 * which only changes the view, but not added, removed, reordered,
+	 * adjusted or relinked to other files.
+	 */
+	void setReadOnly(bool value);
+	
 	void setButtonsDirty();
 	void updateButtons();
 	
@@ -152,6 +159,7 @@ private:
 	MapEditorController& controller;
 	bool mobile_mode;
 	bool buttons_dirty = false;
+	bool read_only = false;
 	
 	Template* last_template = nullptr;
 	int last_row = -1;

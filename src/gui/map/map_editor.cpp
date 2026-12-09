@@ -572,8 +572,8 @@ void MapEditorController::setReadOnly(bool value)
 	if (color_dock_widget && color_dock_widget->widget())
 		color_dock_widget->widget()->setEnabled(!read_only
 		                                        && !editing_in_progress);
-	if (template_dock_widget)
-		template_dock_widget->setEnabled(!read_only);
+	if (template_list_widget)
+		template_list_widget->setReadOnly(read_only);
 	if (tags_dock_widget && tags_dock_widget->widget())
 		tags_dock_widget->widget()->setEnabled(!read_only);
 	if (mappart_selector_box)
@@ -2895,6 +2895,7 @@ void MapEditorController::createTemplateWindow()
 	Q_ASSERT(!template_dock_widget);
 	
 	template_list_widget = new TemplateListWidget(*map, *main_view, *this);
+	template_list_widget->setReadOnly(read_only);
 	
 	if (isInMobileMode())
 	{
