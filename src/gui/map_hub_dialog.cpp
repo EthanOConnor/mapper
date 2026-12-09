@@ -32,6 +32,7 @@
 #include <QLocale>
 #include <QMenu>
 #include <QMessageBox>
+#include <QSysInfo>
 #include <QPalette>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -517,7 +518,7 @@ MapHubDialog::MapHubDialog(MainWindow *window)
   landing_layout->addSpacing(10);
   auto *passkey_choice = new QCommandLinkButton(
       tr("Sign in with passkey"),
-      tr("Open Map Studio in Safari, sign in, and approve this iPhone."),
+      tr("Open Map Studio in the browser, sign in, and approve this device."),
       landing_page);
   passkey_choice->setObjectName(QStringLiteral("mapHubChoice"));
   auto choice_font = passkey_choice->font();
@@ -581,7 +582,7 @@ MapHubDialog::MapHubDialog(MainWindow *window)
   token_layout->addWidget(make_flow_title(tr("Connect account"), token_page));
   auto *token_help = new QLabel(
       tr("Paste a Mapper connection token from Map Studio below. It is "
-         "stored securely on this iPhone."),
+         "stored securely on this device."),
       token_page);
   token_help->setWordWrap(true);
   token_help->setStyleSheet(
@@ -636,7 +637,7 @@ MapHubDialog::MapHubDialog(MainWindow *window)
   passkey_layout->addWidget(
       make_flow_title(tr("Sign in with passkey"), passkey_page));
   auto *passkey_help = new QLabel(
-      tr("Safari will open Map Studio. Sign in with your passkey, confirm "
+      tr("The browser will open Map Studio. Sign in with your passkey, confirm "
          "the matching code, then return to Mapper."),
       passkey_page);
   passkey_help->setWordWrap(true);
@@ -656,7 +657,7 @@ MapHubDialog::MapHubDialog(MainWindow *window)
   passkey_status->setWordWrap(true);
   passkey_layout->addWidget(passkey_status);
   passkey_open_browser =
-      new QPushButton(tr("Open Map Studio in Safari"), passkey_page);
+      new QPushButton(tr("Open Map Studio in Browser"), passkey_page);
   passkey_open_browser->setMinimumHeight(48);
   passkey_open_browser->setObjectName(QStringLiteral("mapHubPrimary"));
   passkey_open_browser->hide();
@@ -1015,7 +1016,8 @@ void MapHubDialog::beginPasskeyConnection() {
     passkey_server = server;
     passkey_workspace_root = workspace_root;
 #if defined(MAPPER_MOBILE)
-    const auto client_name = tr("Mapper on iPhone");
+    const auto client_name =
+        tr("Mapper on %1").arg(QSysInfo::prettyProductName().section(QLatin1Char(' '), 0, 0));
 #else
     const auto client_name = tr("Mapper desktop");
 #endif
@@ -1029,7 +1031,7 @@ void MapHubDialog::beginPasskeyConnection() {
               passkey_status->setText(tr("Waiting for approval in browser…"));
               passkey_open_browser->show();
 #if defined(MAPPER_MOBILE)
-              passkey_open_browser->setText(tr("Open Map Studio in Safari"));
+              passkey_open_browser->setText(tr("Open Map Studio in Browser"));
 #else
               passkey_open_browser->setText(tr("Open Map Studio in browser"));
 #endif
@@ -2096,7 +2098,7 @@ void MapHubDialog::beginWorkingCopy(const QJsonObject &map,
             : MapHubApiClient::sha256ForFile(existing.local_map_path,
                                              &local_hash_error)
                       .compare(expected_sha, Qt::CaseInsensitive) == 0;
-    if (matches) {
+    auto reopen_existing = [&] {
       managed.local_map_path = existing.local_map_path;
       managed.source_artifact_path = existing.source_artifact_path;
       managed.client_instance_id = existing.client_instance_id;
@@ -2105,7 +2107,69 @@ void MapHubDialog::beginWorkingCopy(const QJsonObject &map,
       if (window->openConnectedWorkspace(existing.local_map_path,
                                          existing.local_map_path, managed))
         accept();
+    };
+    if (matches) {
+      reopen_existing();
       return;
+    }
+    // This device's copy differs from Map Studio. If it holds edits that
+    // never reached Map Studio, never leave them behind silently.
+    const auto local_sha =
+        MapHubApiClient::sha256ForFile(existing.local_map_path,
+                                       &local_hash_error)
+            .toLower();
+    const auto last_exchanged = existing.file_version_id.isEmpty()
+                                    ? existing.base_sha256
+                                    : existing.file_sha256;
+    const bool local_unsent = !local_sha.isEmpty() &&
+                              !last_exchanged.isEmpty() &&
+                              local_sha != last_exchanged.toLower();
+    if (local_unsent) {
+      const bool server_unchanged =
+          resume ? existing.file_version_id == file_id
+                 : existing.file_version_id.isEmpty() &&
+                       existing.base_revision_id == managed.base_revision_id;
+      if (server_unchanged) {
+        // Only this device moved on: continue with it; sync uploads it.
+        reopen_existing();
+        return;
+      }
+      auto other = working_file.value(QStringLiteral("device_name")).toString();
+      if (other.isEmpty())
+        other = tr("another device");
+      QMessageBox box(
+          QMessageBox::Question, tr("Two versions of %1").arg(map_title),
+          resume ? tr("This device has edits to “%1” that never reached Map "
+                      "Studio, and newer edits were saved from %2 since.\n\n"
+                      "Which version do you want to continue with? The other "
+                      "one stays on this device as a separate file:\n%3")
+                       .arg(map_title, other,
+                            QDir::toNativeSeparators(existing.local_map_path))
+                 : tr("This device has edits to “%1” that never reached Map "
+                      "Studio, and the map changed on Map Studio since.\n\n"
+                      "Which version do you want to continue with? The other "
+                      "one stays on this device as a separate file:\n%2")
+                       .arg(map_title,
+                            QDir::toNativeSeparators(existing.local_map_path)),
+          QMessageBox::Cancel, this);
+      auto *keep_local =
+          box.addButton(tr("This Device's Edits"), QMessageBox::AcceptRole);
+      auto *take_newer =
+          box.addButton(tr("Newer Version"), QMessageBox::AcceptRole);
+      box.setDefaultButton(take_newer);
+      box.exec();
+      if (box.clickedButton() == keep_local) {
+        // Sync replaces the Map Studio version with this file.
+        reopen_existing();
+        return;
+      }
+      if (box.clickedButton() != take_newer) {
+        setBusy(false);
+        return;
+      }
+      // The local file becomes a standalone map; the newer one downloads.
+      QString remove_error;
+      ManagedMapWorkspace::removeForMap(existing.local_map_path, &remove_error);
     }
   }
 
