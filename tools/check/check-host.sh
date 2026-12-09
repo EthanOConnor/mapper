@@ -235,7 +235,7 @@ git fetch --quiet origin "refs/check/$sha" || exit 1
 cutoff=$(( $(date +%s) - 7 * 86400 ))
 git -C "$relay" for-each-ref --format='%(committerdate:unix) %(refname)' refs/check/ \
   | while read -r stamp ref; do
-      (( stamp < cutoff )) && git -C "$relay" update-ref -d "$ref"
+      if (( stamp < cutoff )); then git -C "$relay" update-ref -d "$ref"; fi
     done
 # This clone exists only for checks: any edit to a tracked file was made by a
 # build or test (symbol_set_t rewrites translations/*.ts), so let checkout
