@@ -1533,6 +1533,7 @@ void MainWindow::configureMapHubSync()
 		map_hub_sync_label->setToolTip(
 		  tr("This verified Map Studio revision cannot be changed locally."));
 		QTimer::singleShot(0, this, &MainWindow::refreshMapHubImageryCatalog);
+		QTimer::singleShot(0, this, &MainWindow::refreshMapHubFieldAssets);
 		return;
 	}
 
@@ -1906,12 +1907,20 @@ void MainWindow::refreshMapHubFieldAssets()
 		return;
 	QString error;
 	auto const managed = ManagedMapWorkspace::loadForMap(currentPath(), &error);
-	if (!managed.isValid() || managed.project_id.isEmpty())
+	auto const read_only_document =
+		managed.isValid() ? MapHubReadOnlyDocument{}
+		                  : MapHubReadOnlyDocument::loadForMap(currentPath(), &error);
+	// A read-only revision only gets the files of the tracks it lists;
+	// it is not changed and records nothing to upload.
+	auto const read_only = read_only_document.isValid();
+	auto const server_url = read_only ? read_only_document.server_url : managed.server_url;
+	auto const project_id = read_only ? read_only_document.project_id : managed.project_id;
+	if ((!managed.isValid() && !read_only) || project_id.isEmpty())
 		return;
-	auto const credential = MapHubCredentials::readToken(managed.server_url);
+	auto const credential = MapHubCredentials::readToken(server_url);
 	if (!credential.error.isEmpty() || credential.token.isEmpty())
 		return;
-	if (auto* editor = qobject_cast<MapEditorController*>(controller))
+	if (auto* editor = qobject_cast<MapEditorController*>(controller); editor && !read_only)
 		editor->syncPendingFieldTracks();
 
 	struct FieldAssetItem
@@ -1924,7 +1933,7 @@ void MainWindow::refreshMapHubFieldAssets()
 
 	map_hub_field_assets_refresh_pending = true;
 	auto* client =
-		new MapHubApiClient(managed.server_url, credential.token, this);
+		new MapHubApiClient(server_url, credential.token, this);
 	const auto expected_path = DocumentPath::canonical(currentPath());
 	auto* const expected_controller = controller;
 	const auto stale = [this, expected_path, expected_controller] {
@@ -1935,7 +1944,7 @@ void MainWindow::refreshMapHubFieldAssets()
 		map_hub_field_assets_refresh_pending = false;
 		client->deleteLater();
 	};
-	const auto integrate = [this](const std::vector<FieldAssetItem>& items) {
+	const auto integrate = [this, read_only](const std::vector<FieldAssetItem>& items) {
 		auto* map_editor = qobject_cast<MapEditorController*>(controller);
 		if (!map_editor)
 			return;
@@ -1979,6 +1988,8 @@ void MainWindow::refreshMapHubFieldAssets()
 				}
 				continue;
 			}
+			if (read_only)
+				continue;
 			// Append as a closed template the user can enable from the list.
 			auto track = std::make_unique<TemplateTrack>(stored_path, map);
 			track->setResourceIdentity(identity);
@@ -1987,12 +1998,12 @@ void MainWindow::refreshMapHubFieldAssets()
 			map->addTemplate(map->getNumTemplates(), std::move(track));
 			changed = true;
 		}
-		if (changed)
+		if (changed && !read_only)
 			map->setTemplatesDirty();
 	};
 
 	client->listFieldAssets(
-		managed.project_id,
+		project_id,
 		[client, stale, finish, integrate](
 			const QJsonObject& response,
 			const MapHubApiClient::Error& api_error) {
