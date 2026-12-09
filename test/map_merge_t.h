@@ -24,6 +24,7 @@ private slots:
 	void symbolChangesOnBothSidesAreNotMergeable();
 	void unrelatedIdentitiesAreNotMergeable();
 	void symbolVisibilityIsNotAChange();
+	void partRenameTravels();
 };
 
 #endif
