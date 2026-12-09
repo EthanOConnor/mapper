@@ -1970,6 +1970,10 @@ void MainWindow::refreshMapHubFieldAssets()
 				    && !QFileInfo::exists(existing->getTemplatePath()))
 				{
 					existing->setTemplatePath(stored_path);
+					// An open track (e.g. one a published revision lists
+					// as shown) appears as soon as its file arrives.
+					if (existing->getTemplateState() == Template::Invalid)
+						existing->loadTemplateFile();
 					map->emitTemplateChanged(existing);
 					changed = true;
 				}
