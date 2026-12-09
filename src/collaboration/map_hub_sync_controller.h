@@ -12,6 +12,8 @@
 #include <QObject>
 #include <QString>
 
+class QJsonObject;
+
 #include "collaboration/managed_map_workspace.h"
 
 class QTimer;
@@ -24,9 +26,12 @@ class MapHubApiClient;
 /**
  * Keeps a durable native OMAP snapshot available to the user's other devices.
  *
- * Complete files are the synchronization unit. If another device advanced the
- * workspace, Map Hub retains both files and this controller stops until the
- * user compares them; it never rebases editor operations invisibly.
+ * Complete files are the synchronization unit. When another device of the
+ * same account saved a newer file and this device has nothing unsent, the
+ * controller fast-forwards: it downloads that file, makes it the open .omap
+ * and asks the window to reload it. Only when both devices changed the map
+ * does it stop and keep both files for the user to choose from; it never
+ * rebases editor operations invisibly.
  */
 class MapHubSyncController final : public QObject {
   Q_OBJECT
@@ -49,6 +54,8 @@ public:
       const QString &destination, quint64 *staged_revision, QString *error)>;
   using WorkingCopyCommitter = std::function<bool(
       const QString &snapshot_path, qint64 expected_size, QString *error)>;
+  /// Replaces the open map with the committed working copy, keeping the view.
+  using WorkingCopyReloader = std::function<void(const QString &snapshot_path)>;
 
   explicit MapHubSyncController(QObject *parent = nullptr);
   ~MapHubSyncController() override;
@@ -58,6 +65,10 @@ public:
                  SnapshotProvider snapshot_provider,
                  WorkingCopyCommitter working_copy_committer = {});
   void clear();
+  /// Kept across configure() and clear().
+  void setWorkingCopyReloader(WorkingCopyReloader reloader) {
+    working_copy_reloader = std::move(reloader);
+  }
   void applicationBecameActive();
   void applicationWillResignActive();
   void savedExplicitly();
@@ -76,6 +87,11 @@ private:
   void uploadStagedFile(const QString &path, const QString &sha256,
                         qint64 size_bytes, quint64 map_revision);
   void pollFileState();
+  void adoptRemoteRecord(const QJsonObject &current);
+  void fastForward(const QJsonObject &current);
+  void stopForDivergence();
+  bool hasUnsentEdits(QString *local_sha = nullptr) const;
+  void removeStaleSnapshots();
   void setState(State state, const QString &text);
   bool commitWorkingCopy(const QString &snapshot_path, qint64 expected_size,
                          QString *error = nullptr);
@@ -87,6 +103,7 @@ private:
   RevisionProvider revision_provider;
   SnapshotProvider snapshot_provider;
   WorkingCopyCommitter working_copy_committer;
+  WorkingCopyReloader working_copy_reloader;
   QTimer *watch_timer;
   QTimer *stage_timer;
   QTimer *retry_timer;
@@ -96,6 +113,8 @@ private:
   quint64 staged_revision = 0;
   bool upload_pending = false;
   bool poll_pending = false;
+  bool fast_forward_pending = false;
+  int retry_attempt = 0;
   bool stopped_for_conflict = false;
   QString staged_path;
   QString staged_sha256;

@@ -262,6 +262,9 @@ if(Mapper_USE_GDAL)
 endif()
 add_system_test(map_t)
 add_system_test(map_hub_protocol_fixture_t)
+# Two devices of one account against a real Map Studio server; skipped unless
+# MAPPER_MAP_STUDIO_TEST_URL and a token are set (map-studio: tests/run_mapper_live_test.sh).
+add_system_test(map_studio_sync_live_t)
 target_link_libraries(map_hub_protocol_fixture_t PRIVATE SQLite3::SQLite3)
 add_system_test(map_printer_t)
 target_link_libraries(map_printer_t PRIVATE MapperTestUtils)
