@@ -2028,6 +2028,15 @@ qint64 OnlineRasterTemplate::evictRetainedMemory(qint64 target_bytes)
 			before - counter->load(std::memory_order_relaxed);
 	}
 	tile_cache_.setMaxCost(original_max_cost);
+	if (imagery::imageryTimingLogEnabled())
+	{
+		imagery::imageryTimingLog(QStringLiteral("evict,%1,target_kib=%2,released_kib=%3,tiles_left=%4,shared_kib=%5")
+			.arg(QString(getTemplateFilename()).replace(QLatin1Char(','), QLatin1Char(' ')))
+			.arg(target_bytes / 1024)
+			.arg(released / 1024)
+			.arg(tile_cache_.size())
+			.arg(counter->load(std::memory_order_relaxed) / 1024));
+	}
 
 	if (released < target_bytes && atlas_.memory
 	    && !atlas_.output_owned && !atlas_cancelled_)
@@ -2602,6 +2611,15 @@ void OnlineRasterTemplate::insertTile(const OnlineRasterTileKey& key, CachedTile
 		return;
 	}
 	retained_access_ = nextRetainedAccess();
+	if (imagery::imageryTimingLogEnabled())
+	{
+		imagery::imageryTimingLog(QStringLiteral("decoded,%1,%2/%3/%4,cost_kib=%5,tiles=%6,shared_kib=%7")
+			.arg(QString(getTemplateFilename()).replace(QLatin1Char(','), QLatin1Char(' ')))
+			.arg(key.zoom).arg(key.column).arg(key.row)
+			.arg(cost)
+			.arg(tile_cache_.size())
+			.arg(sharedRetainedRasterBytes()->load(std::memory_order_relaxed) / 1024));
+	}
 	if (output_preparation_active_
 	    && !output_source_tiles_released_
 	    && output_keys_.contains(key))
