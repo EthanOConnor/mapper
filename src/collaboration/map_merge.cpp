@@ -381,6 +381,16 @@ MapMergeResult MapMerge::merge(const QString &base_path,
     part->addObject(copy, position);
   }
 
+  // Map parts renamed on the other side only.
+  for (int p = 0; p < other.getNumParts(); ++p) {
+    const auto *renamed = other.getPart(std::size_t(p));
+    const MapPart *before = findPart(base, renamed->persistentId());
+    auto *target = findPart(spine, renamed->persistentId());
+    if (before && target && renamed->getName() != before->getName() &&
+        target->getName() == before->getName())
+      target->setName(renamed->getName());
+  }
+
   XMLFileExporter exporter(merged_path, &spine, nullptr);
   if (!exporter.doExport())
     return notMergeable(tr("The merged map could not be saved."));

@@ -253,4 +253,14 @@ void MapMergeTest::symbolVisibilityIsNotAChange()
 	QCOMPARE(v.merge().outcome, Outcome::Merged);
 }
 
+void MapMergeTest::partRenameTravels()
+{
+	Versions v;
+	// The remote side is the spine here; the rename comes from this device.
+	QVERIFY(v.edit(v.local, [](Map& map) { map.getPart(0)->setName(QStringLiteral("Renamed here")); }));
+	QVERIFY(v.edit(v.remote, [](Map& map) { find(map, point_id)->move(1000, 0); }));
+	QCOMPARE(v.merge().outcome, Outcome::Merged);
+	QCOMPARE(load(v.merged)->getPart(0)->getName(), QStringLiteral("Renamed here"));
+}
+
 QTEST_MAIN(MapMergeTest)
