@@ -65,6 +65,13 @@ public:
 	
 	~TemplateListWidget() override;
 	
+	/**
+	 * In read-only mode, templates can still be shown, hidden and faded,
+	 * which only changes the view, but not added, removed, reordered,
+	 * adjusted or relinked to other files.
+	 */
+	void setReadOnly(bool value);
+	
 	TemplateListWidget(Map& map, MapView& main_view, MapEditorController& controller, QWidget* parent = nullptr);
 	TemplateListWidget(const TemplateListWidget&) = delete;
 	TemplateListWidget(TemplateListWidget&&) = delete;
@@ -103,13 +110,6 @@ protected:
 	 * When all templates are hidden, operations on templates are disabled.
 	 */
 	void updateAllTemplatesHidden();
-	
-	/**
-	 * In read-only mode, templates can still be shown, hidden and faded,
-	 * which only changes the view, but not added, removed, reordered,
-	 * adjusted or relinked to other files.
-	 */
-	void setReadOnly(bool value);
 	
 	void setButtonsDirty();
 	void updateButtons();
