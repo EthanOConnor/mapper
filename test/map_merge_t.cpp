@@ -25,10 +25,14 @@
 #include <QtTest>
 #include <QDir>
 #include <QFile>
+#include <QRegularExpression>
 #include <QTemporaryDir>
+#include <QXmlStreamReader>
 
 #include "collaboration/map_merge.h"
+#include "core/georeferencing.h"
 #include "core/map.h"
+#include "core/map_color.h"
 #include "core/map_part.h"
 #include "core/objects/object.h"
 #include "core/symbols/symbol.h"
@@ -295,6 +299,242 @@ void MapMergeTest::templatePathsAreEachDevicesOwn()
 	auto const result = MapMerge::merge(base, local, remote, merged, {}, base);
 	QCOMPARE(result.outcome, Outcome::Merged);
 	QCOMPARE(load(merged)->getNumTemplates(), 1);
+}
+
+namespace {
+
+QString escapeXmlAttr(QString value)
+{
+	value.replace(QLatin1Char('&'), QStringLiteral("&amp;"));
+	value.replace(QLatin1Char('<'), QStringLiteral("&lt;"));
+	value.replace(QLatin1Char('>'), QStringLiteral("&gt;"));
+	value.replace(QLatin1Char('"'), QStringLiteral("&quot;"));
+	return value;
+}
+
+QString escapeXmlText(QString value)
+{
+	value.replace(QLatin1Char('&'), QStringLiteral("&amp;"));
+	value.replace(QLatin1Char('<'), QStringLiteral("&lt;"));
+	value.replace(QLatin1Char('>'), QStringLiteral("&gt;"));
+	return value;
+}
+
+/// Re-serializes an XML fragment with reversed attribute order, pretty-printed
+/// indentation, and alternating `<tag />` / `<tag></tag>` empty elements.
+QString reformatElement(QXmlStreamReader& reader, int depth, int& empty_counter)
+{
+	const auto tag = reader.qualifiedName().toString();
+	const auto indent = QString(depth * 2, QLatin1Char(' '));
+	QString out = indent + QLatin1Char('<') + tag;
+	const auto attrs = reader.attributes();
+	for (int i = attrs.size() - 1; i >= 0; --i)
+	{
+		out += QLatin1Char(' ') + attrs.at(i).qualifiedName().toString()
+		       + QStringLiteral("=\"") + escapeXmlAttr(attrs.at(i).value().toString())
+		       + QLatin1Char('"');
+	}
+	QString children;
+	QString text;
+	bool has_children = false;
+	while (!reader.atEnd())
+	{
+		const auto token = reader.readNext();
+		if (token == QXmlStreamReader::StartElement)
+		{
+			has_children = true;
+			children += QLatin1Char('\n') + reformatElement(reader, depth + 1, empty_counter);
+		}
+		else if (token == QXmlStreamReader::Characters)
+		{
+			if (!reader.isWhitespace())
+				text += reader.text().toString();
+		}
+		else if (token == QXmlStreamReader::EndElement)
+		{
+			break;
+		}
+	}
+	if (!has_children && text.isEmpty())
+	{
+		if ((empty_counter++) % 2 == 0)
+			out += QStringLiteral(" />");
+		else
+			out += QStringLiteral("></") + tag + QLatin1Char('>');
+		return out;
+	}
+	out += QLatin1Char('>');
+	if (has_children)
+		out += children + QLatin1Char('\n') + indent;
+	else
+		out += escapeXmlText(text);
+	out += QStringLiteral("</") + tag + QLatin1Char('>');
+	return out;
+}
+
+bool reformatRemoteMetadataBlocks(const QString& path)
+{
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly))
+		return false;
+	auto xml = QString::fromUtf8(file.readAll());
+	file.close();
+
+	int empty_counter = 0;
+	for (const auto& tag : { QStringLiteral("georeferencing"),
+	                         QStringLiteral("colors"),
+	                         QStringLiteral("symbols") })
+	{
+		const QRegularExpression pattern(
+			QStringLiteral("<%1\\b[^>]*?(?:/>|>.*?</%1>)").arg(tag),
+			QRegularExpression::DotMatchesEverythingOption);
+		const auto match = pattern.match(xml);
+		if (!match.hasMatch())
+			return false;
+		QXmlStreamReader reader(match.captured(0));
+		if (!reader.readNextStartElement())
+			return false;
+		const auto reformatted = reformatElement(reader, 1, empty_counter);
+		if (reader.hasError() || reformatted == match.captured(0))
+			return false;
+		xml.replace(match.capturedStart(0), match.capturedLength(0), reformatted);
+	}
+
+	if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+		return false;
+	return file.write(xml.toUtf8()) > 0 && file.flush();
+}
+
+}  // namespace
+
+void MapMergeTest::ignoresHarmlessXmlFormattingDifferencesAndMergesByUuid()
+{
+	Versions v;
+	// Give the base map a multi-attribute <georeferencing> with a <spec> element.
+	{
+		auto map = load(source());
+		QVERIFY(map);
+		auto georef = map->getGeoreferencing();
+		georef.setDeclination(15.25);
+		QVERIFY(georef.setProjectedCRS(
+			QStringLiteral("UTM"),
+			QStringLiteral("+proj=utm +zone=10 +datum=WGS84 +units=m +no_defs")));
+		map->setGeoreferencing(georef);
+		XMLFileExporter exporter(v.base, map.get(), nullptr);
+		QVERIFY(exporter.doExport());
+	}
+
+	// 1. Disjoint UUID edits with reformatted <georeferencing>/<colors>/<symbols>.
+	QVERIFY(v.edit(v.local, [](Map& map) { find(map, point_id)->move(1000, 0); }));
+	QVERIFY(v.edit(v.remote, [](Map& map) { find(map, path_id)->move(0, 2000); }));
+	QVERIFY(reformatRemoteMetadataBlocks(v.remote));
+	auto const disjoint = v.merge();
+	QVERIFY2(disjoint.outcome == Outcome::Merged, qPrintable(disjoint.reason));
+	QCOMPARE(disjoint.local_changes, 1);
+	QCOMPARE(disjoint.remote_changes, 1);
+	{
+		auto merged = load(v.merged);
+		auto base = load(v.base);
+		QVERIFY(merged && base);
+		QCOMPARE(find(*merged, point_id)->getRawCoordinateVector().front().nativeX(),
+		         find(*base, point_id)->getRawCoordinateVector().front().nativeX() + 1000);
+		QCOMPARE(find(*merged, path_id)->getRawCoordinateVector().front().nativeY(),
+		         find(*base, path_id)->getRawCoordinateVector().front().nativeY() + 2000);
+	}
+
+	// 2. Local symbol edit + disjoint object edits while remote differs only in XML formatting.
+	QVERIFY(v.edit(v.local, [](Map& map) {
+		map.getSymbol(0)->setName(QStringLiteral("Updated locally"));
+		find(map, point_id)->move(1000, 0);
+	}));
+	QVERIFY(v.edit(v.remote, [](Map& map) { find(map, path_id)->move(0, 2000); }));
+	QVERIFY(reformatRemoteMetadataBlocks(v.remote));
+	auto const with_symbol_edit = v.merge();
+	QVERIFY2(with_symbol_edit.outcome == Outcome::Merged, qPrintable(with_symbol_edit.reason));
+	{
+		auto merged = load(v.merged);
+		QVERIFY(merged);
+		QCOMPARE(merged->getSymbol(0)->getName(), QStringLiteral("Updated locally"));
+		QVERIFY(!find(*merged, path_id)->equals(find(*load(v.base), path_id), false));
+	}
+
+	// 3. Genuine same-UUID conflict is still flagged and resolvable despite formatting differences.
+	QVERIFY(v.edit(v.local, [](Map& map) { find(map, point_id)->move(1000, 0); }));
+	QVERIFY(v.edit(v.remote, [](Map& map) {
+		find(map, point_id)->move(0, 1000);
+		find(map, path_id)->move(300, 300);
+	}));
+	QVERIFY(reformatRemoteMetadataBlocks(v.remote));
+	auto const conflict = v.merge();
+	QCOMPARE(conflict.outcome, Outcome::Conflicts);
+	QCOMPARE(conflict.conflicts.size(), 1);
+	QCOMPARE(conflict.conflicts.front().id, point_id);
+	QCOMPARE(conflict.conflicts.front().kind, MapMergeConflict::Kind::BothChanged);
+	auto const resolved = v.merge({ { point_id, MapMergeSide::Remote } });
+	QVERIFY2(resolved.outcome == Outcome::Merged, qPrintable(resolved.reason));
+	{
+		auto merged = load(v.merged);
+		auto base = load(v.base);
+		QVERIFY(merged && base);
+		QCOMPARE(find(*merged, point_id)->getRawCoordinateVector().front().nativeY(),
+		         find(*base, point_id)->getRawCoordinateVector().front().nativeY() + 1000);
+		QVERIFY(!find(*merged, path_id)->equals(find(*base, path_id), false));
+	}
+
+	// 4. Genuine georeferencing and color edits are still detected accurately.
+	QVERIFY(v.edit(v.local, [](Map& map) { find(map, point_id)->move(500, 0); }));
+	QVERIFY(v.edit(v.remote, [](Map& map) {
+		auto georef = map.getGeoreferencing();
+		georef.setScaleDenominator(5000);
+		map.setGeoreferencing(georef);
+	}));
+	QVERIFY(reformatRemoteMetadataBlocks(v.remote));
+	QCOMPARE(v.merge().outcome, Outcome::NotMergeable);
+
+	QVERIFY(v.edit(v.local, [](Map& map) {
+		map.getMapColor(0)->setName(QStringLiteral("Local Black"));
+	}));
+	QVERIFY(v.edit(v.remote, [](Map& map) {
+		map.getMapColor(0)->setName(QStringLiteral("Remote Black"));
+	}));
+	QVERIFY(reformatRemoteMetadataBlocks(v.remote));
+	QCOMPARE(v.merge().outcome, Outcome::NotMergeable);
+}
+
+void MapMergeTest::partMoveCombinesWithDisjointEdits()
+{
+	Versions v;
+	const auto new_part_id = QStringLiteral("20000000-0000-4000-8000-000000000002");
+	QVERIFY(v.edit(v.local, [](Map& map) { find(map, point_id)->move(1000, 0); }));
+	QVERIFY(v.edit(v.remote, [&new_part_id](Map& map) {
+		auto* extra = new MapPart(QStringLiteral("Web Studio edits"), &map, new_part_id);
+		map.addPart(extra, std::size_t(map.getNumParts()));
+		auto* origin = map.getPart(0);
+		for (int i = 0; i < origin->getNumObjects(); ++i)
+		{
+			if (origin->getObject(i)->persistentId() == path_id)
+			{
+				auto* moved = origin->getObject(i)->duplicate();
+				moved->move(0, 1500);
+				origin->deleteObject(i);
+				extra->addObject(moved);
+				break;
+			}
+		}
+	}));
+	auto const result = v.merge();
+	QVERIFY2(result.outcome == Outcome::Merged, qPrintable(result.reason));
+	auto merged = load(v.merged);
+	auto base = load(v.base);
+	QVERIFY(merged && base);
+	QCOMPARE(merged->getNumParts(), 2);
+	QCOMPARE(merged->getPart(1)->persistentId(), new_part_id);
+	QCOMPARE(merged->getPart(1)->getNumObjects(), 1);
+	QCOMPARE(merged->getPart(1)->getObject(0)->persistentId(), path_id);
+	QCOMPARE(find(*merged, point_id)->getRawCoordinateVector().front().nativeX(),
+	         find(*base, point_id)->getRawCoordinateVector().front().nativeX() + 1000);
+	QCOMPARE(find(*merged, path_id)->getRawCoordinateVector().front().nativeY(),
+	         find(*base, path_id)->getRawCoordinateVector().front().nativeY() + 1500);
 }
 
 QTEST_MAIN(MapMergeTest)

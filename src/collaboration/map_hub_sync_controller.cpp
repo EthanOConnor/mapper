@@ -32,7 +32,7 @@ constexpr auto watch_interval_ms = 500;
 constexpr auto stage_idle_ms = 1500;
 constexpr auto retry_interval_ms = 5000;
 constexpr auto max_retry_interval_ms = 60000;
-constexpr auto poll_interval_ms = 15000;
+constexpr auto poll_interval_ms = 5000;
 
 bool retryable(const MapHubApiClient::Error &error) {
   return error.http_status == 0 || error.http_status == 408 ||
@@ -68,6 +68,21 @@ bool copyFileAtomically(const QString &source_path,
   return copied == expected_size && destination.commit();
 }
 
+bool ensureSnapshotCopy(const QString &source_path,
+                        const QString &destination_path) {
+  if (source_path.isEmpty() || destination_path.isEmpty())
+    return false;
+  const QFileInfo source_info(source_path);
+  if (!source_info.exists() || source_info.size() <= 0)
+    return false;
+  const QFileInfo dest_info(destination_path);
+  if (dest_info.exists() && dest_info.size() == source_info.size())
+    return true;
+  if (!QDir().mkpath(dest_info.absolutePath()))
+    return false;
+  return copyFileAtomically(source_path, destination_path, source_info.size());
+}
+
 } // namespace
 
 MapHubSyncController::MapHubSyncController(QObject *parent)
@@ -101,6 +116,9 @@ void MapHubSyncController::configure(const ManagedMapWorkspace &new_workspace,
       !new_snapshot_provider)
     return;
   workspace = new_workspace;
+  workspace.file_sha256 = workspace.file_sha256.toLower();
+  workspace.base_sha256 = workspace.base_sha256.toLower();
+  workspace.active_sha256 = workspace.active_sha256.toLower();
   map = new_map;
   revision_provider = std::move(new_revision_provider);
   snapshot_provider = std::move(new_snapshot_provider);
@@ -117,15 +135,18 @@ void MapHubSyncController::configure(const ManagedMapWorkspace &new_workspace,
   QString local_sha;
   const bool unsent = hasUnsentEdits(&local_sha);
   // The version this device last exchanged is the base for merging later
-  // edits from another device; a file opened from Map Studio is that version.
-  const auto base = baseSnapshotPath();
-  if (!unsent && !base.isEmpty() && !QFileInfo::exists(base) &&
-      QDir().mkpath(QFileInfo(base).absolutePath()))
-    QFile::copy(workspace.local_map_path, base);
+  // edits from Map Studio or another collaborator; a file opened from Map
+  // Studio (either an existing working file or its published base revision)
+  // is that version.
+  const bool matches_base_revision =
+      workspace.file_sha256.isEmpty() && !workspace.base_sha256.isEmpty() &&
+      local_sha == workspace.base_sha256;
+  if (!unsent || matches_base_revision)
+    ensureSnapshotCopy(workspace.local_map_path, baseSnapshotPath());
   if (unsent)
     setState(State::Watching, tr("Saved on this device"));
   else
-    setState(State::Synced, tr("Available on your other devices"));
+    setState(State::Synced, tr("Synced with Map Studio"));
   watch_timer->start();
   poll_timer->start();
   pollFileState();
@@ -274,7 +295,7 @@ void MapHubSyncController::stageAndUpload() {
     return;
   }
   if (workspace.file_sha256 == sha256 && !workspace.file_version_id.isEmpty()) {
-    setState(State::Synced, tr("Available on your other devices"));
+    setState(State::Synced, tr("Synced with Map Studio"));
     return;
   }
   uploadStagedFile(final_path, sha256, size_bytes, snapshot_revision);
@@ -293,8 +314,7 @@ void MapHubSyncController::uploadStagedFile(const QString &path,
   request_client =
       new MapHubApiClient(workspace.server_url, credential.token, this);
   upload_pending = true;
-  setState(State::Syncing,
-           tr("Making this map available on your other devices…"));
+  setState(State::Syncing, tr("Syncing changes with Map Studio…"));
   const auto expected_workspace_id = workspace.workspace_id;
   request_client->uploadWorkingFile(
       workspace.workspace_id, path, workspace.file_version_id,
@@ -311,8 +331,9 @@ void MapHubSyncController::uploadStagedFile(const QString &path,
           return;
         if (error) {
           if (error.code == QLatin1String("file_version_conflict")) {
-            // This device had unsent edits and another device saved first:
-            // the poll fetches that version and merges.
+            // This device had unsent edits and Map Studio moved ahead first:
+            // force an unconditional poll to fetch that version and merge.
+            workspace.file_etag.clear();
             pollFileState();
           } else if (retryable(error)) {
             setState(State::WaitingForNetwork,
@@ -351,7 +372,7 @@ void MapHubSyncController::uploadStagedFile(const QString &path,
         retry_attempt = 0;
         saveWorkspace();
         removeStaleSnapshots();
-        setState(State::Synced, tr("Available on your other devices"));
+        setState(State::Synced, tr("Synced with Map Studio"));
       });
 }
 
@@ -366,14 +387,23 @@ void MapHubSyncController::pollFileState() {
       new MapHubApiClient(workspace.server_url, credential.token, this);
   poll_pending = true;
   const auto expected_workspace_id = workspace.workspace_id;
+  const auto sent_etag = workspace.file_etag;
+  const auto poll_version_id = workspace.file_version_id;
+  const auto poll_generation = workspace.file_generation;
   client->workingFile(
       workspace.workspace_id, workspace.file_etag,
-      [this, client, expected_workspace_id](
+      [this, client, expected_workspace_id, sent_etag, poll_version_id,
+       poll_generation](
           const QJsonObject &response, const QString &etag, bool not_modified,
           const MapHubApiClient::Error &error) {
         poll_pending = false;
         client->deleteLater();
         if (workspace.workspace_id != expected_workspace_id)
+          return;
+        if (upload_pending || fast_forward_pending || reconcile_pending ||
+            stopped_for_conflict ||
+            workspace.file_version_id != poll_version_id ||
+            workspace.file_generation != poll_generation)
           return;
         if (error) {
           if (retryable(error))
@@ -383,17 +413,30 @@ void MapHubSyncController::pollFileState() {
             setState(State::ActionRequired, error.message);
           return;
         }
-        if (!etag.isEmpty())
-          workspace.file_etag = etag;
+        const bool etag_invalidated =
+            !sent_etag.isEmpty() && workspace.file_etag.isEmpty();
         if (not_modified) {
+          if (etag_invalidated) {
+            pollFileState();
+            return;
+          }
+          if (!etag.isEmpty())
+            workspace.file_etag = etag;
           saveWorkspace();
           return;
         }
         const auto current =
             response.value(QStringLiteral("working_file")).toObject();
         const auto remote_id = current.value(QStringLiteral("id")).toString();
+        const auto remote_generation =
+            current.value(QStringLiteral("generation")).toInteger();
+        if (remote_generation > 0 && workspace.file_generation > 0 &&
+            remote_generation < workspace.file_generation)
+          return;
         const auto remote_sha =
             current.value(QStringLiteral("sha256")).toString().toLower();
+        if (!etag.isEmpty())
+          workspace.file_etag = etag;
         if (remote_id.isEmpty()) {
           saveWorkspace();
           if (workspace.file_version_id.isEmpty())
@@ -401,19 +444,26 @@ void MapHubSyncController::pollFileState() {
           return;
         }
         if (remote_id == workspace.file_version_id) {
-          // A publish from another device keeps the version id and moves
-          // only its base.
+          // A publish from another device or Web Studio keeps the version id
+          // and moves only its base.
           adoptRemoteRecord(current);
           saveWorkspace();
+          if (etag_invalidated) {
+            workspace.file_etag.clear();
+            pollFileState();
+            return;
+          }
           if (!staged_sha256.isEmpty() && staged_sha256 != remote_sha)
             return; // An upload of newer edits is still to come.
           const auto editor_unchanged =
               !revision_provider || revision_provider() == staged_revision;
-          if (editor_unchanged && hasUnsentEdits()) {
+          if (!editor_unchanged)
+            return; // Unstaged edits are waiting for stage_timer.
+          if (hasUnsentEdits()) {
             stage_timer->start(0);
             return;
           }
-          setState(State::Synced, tr("Available on your other devices"));
+          setState(State::Synced, tr("Synced with Map Studio"));
           return;
         }
         QString local_sha;
@@ -421,8 +471,14 @@ void MapHubSyncController::pollFileState() {
         if (!local_sha.isEmpty() && local_sha == remote_sha) {
           adoptRemoteRecord(current);
           workspace.sync_problem.clear();
+          const auto base = baseSnapshotPath();
+          if (ensureSnapshotCopy(workspace.local_map_path, base)) {
+            staged_path = base;
+            staged_sha256 = remote_sha;
+          }
           saveWorkspace();
-          setState(State::Synced, tr("Available on your other devices"));
+          removeStaleSnapshots();
+          setState(State::Synced, tr("Synced with Map Studio"));
           return;
         }
         if (!unsent) {
@@ -471,11 +527,9 @@ void MapHubSyncController::adoptRemoteRecord(const QJsonObject &current) {
         if (error || workspace.workspace_id != expected_workspace_id ||
             workspace.base_revision_id != base_id)
           return;
-        for (const auto value :
-             response.value(QStringLiteral("revisions")).toArray()) {
-          const auto revision = value.toObject();
+        auto applyRevision = [&](const QJsonObject &revision) {
           if (revision.value(QStringLiteral("id")).toString() != base_id)
-            continue;
+            return false;
           workspace.base_revision_number =
               revision.value(QStringLiteral("number")).toInt();
           workspace.base_sha256 =
@@ -483,8 +537,21 @@ void MapHubSyncController::adoptRemoteRecord(const QJsonObject &current) {
           workspace.active_revision_number = workspace.base_revision_number;
           workspace.active_sha256 = workspace.base_sha256;
           saveWorkspace();
-          break;
+          return true;
+        };
+        bool applied = false;
+        for (const auto value :
+             response.value(QStringLiteral("revisions")).toArray()) {
+          if (applyRevision(value.toObject())) {
+            applied = true;
+            break;
+          }
         }
+        if (!applied)
+          applyRevision(response.value(QStringLiteral("map"))
+                            .toObject()
+                            .value(QStringLiteral("current_revision"))
+                            .toObject());
       });
 }
 
@@ -508,11 +575,11 @@ void MapHubSyncController::fastForward(const QJsonObject &current) {
   }
   auto device = current.value(QStringLiteral("device_name")).toString();
   if (device.isEmpty())
-    device = tr("your other device");
+    device = tr("Map Studio");
   auto *client =
       new MapHubApiClient(workspace.server_url, credential.token, this);
   fast_forward_pending = true;
-  setState(State::Syncing, tr("Getting your latest edits from %1…").arg(device));
+  setState(State::Syncing, tr("Getting latest edits from %1…").arg(device));
   const auto expected_workspace_id = workspace.workspace_id;
   client->downloadArtifact(
       url, remote_sha, remote_size, destination,
@@ -523,7 +590,8 @@ void MapHubSyncController::fastForward(const QJsonObject &current) {
           return;
         if (error) {
           fast_forward_pending = false;
-          // The next poll tries again.
+          // Clear the unapplied ETag so the next poll fetches and retries.
+          workspace.file_etag.clear();
           setState(retryable(error) ? State::WaitingForNetwork
                                     : State::ActionRequired,
                    retryable(error)
@@ -554,15 +622,16 @@ void MapHubSyncController::finishFastForward(const QJsonObject &current,
   }
   auto device = current.value(QStringLiteral("device_name")).toString();
   if (device.isEmpty())
-    device = tr("your other device");
+    device = tr("Map Studio");
   const auto remote_sha =
       current.value(QStringLiteral("sha256")).toString().toLower();
   const auto remote_size = current.value(QStringLiteral("size_bytes")).toInteger();
   QString commit_error;
   if (!commitWorkingCopy(path, remote_size, &commit_error)) {
+    workspace.file_etag.clear();
     setState(State::ActionRequired,
              commit_error.isEmpty()
-                 ? tr("Your latest edits from %1 are downloaded, but "
+                 ? tr("The latest edits from %1 are downloaded, but "
                       "Mapper could not open them.")
                        .arg(device)
                  : commit_error);
@@ -576,7 +645,7 @@ void MapHubSyncController::finishFastForward(const QJsonObject &current,
   staged_sha256 = remote_sha;
   removeStaleSnapshots();
   setState(State::Synced,
-           tr("Updated with your latest edits from %1").arg(device));
+           tr("Updated with latest edits from %1").arg(device));
   // Last: the window replaces its map and reconfigures this controller.
   if (working_copy_reloader)
     working_copy_reloader(path);
@@ -605,7 +674,9 @@ QString MapHubSyncController::snapshotPath(const QString &sha256) const {
 QString MapHubSyncController::baseSnapshotPath() const {
   if (!base_override.isEmpty())
     return base_override;
-  return snapshotPath(workspace.file_sha256);
+  if (!workspace.file_sha256.isEmpty())
+    return snapshotPath(workspace.file_sha256);
+  return snapshotPath(workspace.base_sha256);
 }
 
 void MapHubSyncController::reconcile(const QJsonObject &remote) {
@@ -634,7 +705,7 @@ void MapHubSyncController::reconcile(const QJsonObject &remote) {
   merge.remote = remote;
   merge.device = remote.value(QStringLiteral("device_name")).toString();
   if (merge.device.isEmpty())
-    merge.device = tr("your other device");
+    merge.device = tr("Map Studio");
   reconcile_pending = true;
   setState(State::Syncing,
            tr("Combining your edits with those from %1…").arg(merge.device));
@@ -649,7 +720,9 @@ void MapHubSyncController::reconcile(const QJsonObject &remote) {
         if (workspace.workspace_id != expected_workspace_id || !reconcile_pending)
           return;
         if (error) {
-          reconcile_pending = false; // the next poll tries again
+          reconcile_pending = false;
+          // Clear the unapplied ETag so the next poll fetches and retries.
+          workspace.file_etag.clear();
           setState(retryable(error) ? State::WaitingForNetwork
                                     : State::ActionRequired,
                    retryable(error)
@@ -670,6 +743,7 @@ void MapHubSyncController::reconcile(const QJsonObject &remote) {
         if (!QDir().mkpath(directory) || !QFile::copy(path, merge.remote_path) ||
             !snapshot_provider(merge.local_path, &merge.local_revision, &error_text)) {
           reconcile_pending = false;
+          workspace.file_etag.clear();
           setState(State::ActionRequired,
                    error_text.isEmpty()
                        ? tr("Your map is safe, but Mapper could not prepare "
@@ -741,8 +815,10 @@ void MapHubSyncController::uploadMerged() {
     return;
   }
   const auto remote_id = merge.remote.value(QStringLiteral("id")).toString();
-  const auto remote_base =
+  auto remote_base =
       merge.remote.value(QStringLiteral("base_revision_id")).toString();
+  if (remote_base.isEmpty())
+    remote_base = workspace.base_revision_id;
   request_client =
       new MapHubApiClient(workspace.server_url, credential.token, this);
   upload_pending = true;
@@ -763,9 +839,12 @@ void MapHubSyncController::uploadMerged() {
         if (error) {
           reconcile_pending = false;
           if (error.code == QLatin1String("file_version_conflict")) {
-            // The other device saved again meanwhile: merge with that.
+            // Map Studio moved ahead again meanwhile: force an unconditional
+            // poll to fetch that version and merge.
+            workspace.file_etag.clear();
             pollFileState();
           } else if (retryable(error)) {
+            workspace.file_etag.clear();
             setState(State::WaitingForNetwork,
                      tr("Saved on this device — waiting for connection"));
           } else {
@@ -784,8 +863,7 @@ void MapHubSyncController::uploadMerged() {
         }
         const auto final_path =
             snapshotPath(sha256);
-        if (!QFileInfo::exists(final_path))
-          QFile::copy(merge.merged_path, final_path);
+        ensureSnapshotCopy(merge.merged_path, final_path);
         // The record follows only once the open file holds the merged map
         // (finishMerge): until then a restart simply merges again.
         finishMerge(current, final_path);
@@ -866,8 +944,7 @@ void MapHubSyncController::removeStaleSnapshots() {
   // Map Studio, which is the base for merging another device's edits.
   const QDir directory(handoffDirectory());
   const auto keep_staged = QFileInfo(staged_path).fileName();
-  const auto keep_base = QFileInfo(snapshotPath(workspace.file_sha256))
-                             .fileName();
+  const auto keep_base = QFileInfo(baseSnapshotPath()).fileName();
   for (const auto &name :
        directory.entryList({QStringLiteral("snapshot-*.omap")}, QDir::Files)) {
     if (name != keep_staged && name != keep_base)

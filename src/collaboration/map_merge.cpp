@@ -6,12 +6,16 @@
 
 #include "map_merge.h"
 
+#include <algorithm>
+#include <functional>
 #include <memory>
 
 #include <QCoreApplication>
 #include <QFile>
-#include <QRegularExpression>
+#include <QPair>
 #include <QStringList>
+#include <QXmlStreamReader>
+#include <QXmlStreamWriter>
 
 #include "core/map.h"
 #include "core/map_part.h"
@@ -29,48 +33,125 @@ QString tr(const char *text) {
   return QCoreApplication::translate("OpenOrienteering::MapMerge", text);
 }
 
-/// The first <tag …/> or <tag …>…</tag> element of a native file, verbatim.
-QString element(const QString &text, const QString &tag) {
-  const QRegularExpression pattern(
-      QStringLiteral("<%1\\b[^>]*?(?:/>|>.*?</%1>)").arg(tag),
-      QRegularExpression::DotMatchesEverythingOption);
-  return pattern.match(text).captured(0);
+/// Writes the element currently opened on `reader` into `writer` in a
+/// canonical form: attributes sorted lexicographically (minus ignored ones),
+/// inter-element whitespace dropped, and empty elements normalized to `<tag/>`.
+void writeCanonicalElement(
+    QXmlStreamReader &reader, QXmlStreamWriter &writer,
+    const std::function<bool(QStringView, QStringView)> &ignore_attr) {
+  const auto tag = reader.qualifiedName().toString();
+  writer.writeStartElement(tag);
+  QVector<QPair<QString, QString>> attrs;
+  const auto raw_attrs = reader.attributes();
+  attrs.reserve(raw_attrs.size());
+  for (const auto &attr : raw_attrs) {
+    const auto name = attr.qualifiedName();
+    if (ignore_attr && ignore_attr(tag, name))
+      continue;
+    attrs.append({name.toString(), attr.value().toString()});
+  }
+  std::sort(attrs.begin(), attrs.end(),
+            [](const auto &a, const auto &b) { return a.first < b.first; });
+  for (const auto &[name, value] : std::as_const(attrs))
+    writer.writeAttribute(name, value);
+
+  QString pending_text;
+  auto flushText = [&] {
+    if (!pending_text.trimmed().isEmpty())
+      writer.writeCharacters(pending_text);
+    pending_text.clear();
+  };
+  while (!reader.atEnd()) {
+    const auto token = reader.readNext();
+    if (token == QXmlStreamReader::StartElement) {
+      flushText();
+      writeCanonicalElement(reader, writer, ignore_attr);
+    } else if (token == QXmlStreamReader::Characters) {
+      pending_text.append(reader.text());
+    } else if (token == QXmlStreamReader::EndElement) {
+      flushText();
+      break;
+    } else if (token == QXmlStreamReader::Invalid) {
+      break;
+    }
+  }
+  writer.writeEndElement();
+}
+
+QString canonicalElement(
+    QXmlStreamReader &reader,
+    const std::function<bool(QStringView, QStringView)> &ignore_attr = {}) {
+  QString out;
+  QXmlStreamWriter writer(&out);
+  writeCanonicalElement(reader, writer, ignore_attr);
+  return out;
 }
 
 struct Blocks {
+  bool valid = false;
   QString colors;
   QString symbols;
   QString georeferencing;
-  QHash<QString, QString> templates; ///< resource id → element
+  QHash<QString, QString> templates; ///< resource id → canonical element
 };
+
+void readMapBlocks(QXmlStreamReader &reader, Blocks &result, int &anonymous,
+                   bool &seen_templates) {
+  while (reader.readNextStartElement()) {
+    const auto name = reader.name();
+    if (name == QLatin1String("barrier")) {
+      readMapBlocks(reader, result, anonymous, seen_templates);
+    } else if (name == QLatin1String("colors") && result.colors.isEmpty()) {
+      result.colors = canonicalElement(reader);
+    } else if (name == QLatin1String("symbols") && result.symbols.isEmpty()) {
+      // Hiding or protecting a symbol is display state, not a map change.
+      result.symbols = canonicalElement(
+          reader, [](QStringView tag, QStringView attr) {
+            return tag == QLatin1String("symbol") &&
+                   (attr == QLatin1String("is_hidden") ||
+                    attr == QLatin1String("is_protected"));
+          });
+    } else if (name == QLatin1String("georeferencing") &&
+               result.georeferencing.isEmpty()) {
+      result.georeferencing = canonicalElement(reader);
+    } else if (name == QLatin1String("templates") && !seen_templates) {
+      seen_templates = true;
+      while (reader.readNextStartElement()) {
+        if (reader.name() == QLatin1String("template")) {
+          auto id = reader.attributes()
+                        .value(QLatin1String("resource_id"))
+                        .toString();
+          // Where each device keeps the file, and whether it is loaded, is
+          // local.
+          const auto comparable = canonicalElement(
+              reader, [](QStringView tag, QStringView attr) {
+                return tag == QLatin1String("template") &&
+                       (attr == QLatin1String("path") ||
+                        attr == QLatin1String("relpath") ||
+                        attr == QLatin1String("open"));
+              });
+          if (id.isEmpty())
+            id = QStringLiteral("#%1").arg(anonymous++);
+          result.templates.insert(id, comparable);
+        } else {
+          reader.skipCurrentElement();
+        }
+      }
+    } else {
+      reader.skipCurrentElement();
+    }
+  }
+}
 
 Blocks blocks(const QString &text) {
   Blocks result;
-  result.colors = element(text, QStringLiteral("colors"));
-  // Hiding or protecting a symbol is display state, not a map change.
-  static const QRegularExpression symbol_state(
-      QStringLiteral(" is_(?:hidden|protected)=\"[^\"]*\""));
-  result.symbols =
-      element(text, QStringLiteral("symbols")).remove(symbol_state);
-  result.georeferencing = element(text, QStringLiteral("georeferencing"));
-  static const QRegularExpression template_element(
-      QStringLiteral("<template\\b[^>]*?(?:/>|>.*?</template>)"),
-      QRegularExpression::DotMatchesEverythingOption);
-  static const QRegularExpression resource(
-      QStringLiteral("resource_id=\"([^\"]*)\""));
-  auto all = template_element.globalMatch(element(text, QStringLiteral("templates")));
+  QXmlStreamReader reader(text);
+  if (!reader.readNextStartElement() || reader.name() != QLatin1String("map"))
+    return result;
   int anonymous = 0;
-  while (all.hasNext()) {
-    const auto found = all.next().captured(0);
-    auto id = resource.match(found).captured(1);
-    // Where each device keeps the file, and whether it is loaded, is local.
-    static const QRegularExpression local_state(
-        QStringLiteral(" (?:path|relpath|open)=\"[^\"]*\""));
-    const auto comparable = QString(found).remove(local_state);
-    if (id.isEmpty())
-      id = QStringLiteral("#%1").arg(anonymous++);
-    result.templates.insert(id, comparable);
-  }
+  bool seen_templates = false;
+  readMapBlocks(reader, result, anonymous, seen_templates);
+  result.valid = !reader.hasError();
   return result;
 }
 
@@ -189,6 +270,8 @@ MapMergeResult MapMerge::merge(const QString &base_path,
   const auto base_blocks = blocks(base_text);
   const auto local_blocks = blocks(local_text);
   const auto remote_blocks = blocks(remote_text);
+  if (!base_blocks.valid || !local_blocks.valid || !remote_blocks.valid)
+    return notMergeable(tr("A version to compare could not be loaded."));
   auto settingsChanged = [&base_blocks](const Blocks &side) {
     return side.colors != base_blocks.colors ||
            side.symbols != base_blocks.symbols ||
@@ -277,6 +360,10 @@ MapMergeResult MapMerge::merge(const QString &base_path,
     if (in_other && !in_base) {
       if (!in_spine)
         change.action = Action::Add;
+      else if (!same(*s, *o)) {
+        change.action = Action::Replace;
+        change.conflict = true;
+      }
     } else if (in_base && !in_other) {
       if (in_spine && same(*s, *b))
         change.action = Action::Delete;
@@ -375,11 +462,11 @@ MapMergeResult MapMerge::merge(const QString &base_path,
       // After the object that precedes it on the other side, if present.
       const auto at = other_order.indexOf(change.id);
       for (int i = at - 1; i >= 0 && position < 0; --i) {
+        if (other_index[other_order[i]].part != o.part)
+          break;
         const auto [before_part, before_position] = locate(spine, other_order[i]);
         if (before_part == part)
           position = before_position + 1;
-        if (other_index[other_order[i]].part != o.part)
-          break;
       }
       if (position < 0)
         position = part->getNumObjects();

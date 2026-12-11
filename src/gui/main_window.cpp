@@ -2144,7 +2144,7 @@ void MainWindow::publishToMapStudio()
 		else
 			QMessageBox::information(
 			  this, tr("Map Studio is still saving"),
-			  tr("Your work is safe on this device. Wait for “Available on your other devices,” then try again."));
+			  tr("Your work is safe on this device. Wait for “Synced with Map Studio,” then try again."));
 		return;
 	}
 	auto const credential = MapHubCredentials::readToken(managed.server_url);

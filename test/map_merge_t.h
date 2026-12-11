@@ -26,6 +26,8 @@ private slots:
 	void symbolVisibilityIsNotAChange();
 	void partRenameTravels();
 	void templatePathsAreEachDevicesOwn();
+	void ignoresHarmlessXmlFormattingDifferencesAndMergesByUuid();
+	void partMoveCombinesWithDisjointEdits();
 };
 
 #endif
