@@ -47,9 +47,7 @@ private slots:
   void openSelectedProject();
   void createConnectedMap();
   void updateActions();
-  void browseFirstUseWorkspace();
   void beginPasskeyConnection();
-  void connectExistingAccount();
 
 private:
   void showFirstUse(const QString &problem = {});
@@ -98,20 +96,13 @@ private:
   QWidget *first_use_page;
   QWidget *library_page;
   QLabel *first_use_status;
-  QLineEdit *first_use_server;
-  QLineEdit *first_use_workspace;
-  QLineEdit *first_use_token;
-  QTabWidget *first_use_account_tabs;
-  QStackedWidget *first_use_flow = nullptr;
-  QWidget *passkey_page = nullptr;
+  QPushButton *sign_in_button = nullptr;
+  QWidget *passkey_waiting = nullptr;
   QLabel *passkey_code = nullptr;
   QLabel *passkey_status = nullptr;
-  QPushButton *passkey_start = nullptr;
   QPushButton *passkey_open_browser = nullptr;
+  QPushButton *passkey_cancel = nullptr;
   QPointer<MapHubDeviceAuthorization> passkey_connection;
-  QLabel *first_use_connection_summary = nullptr;
-  QPushButton *first_use_browse;
-  QPushButton *connect_button;
   QLabel *connection_label;
   QLabel *activity_label;
   QTabWidget *tabs;
