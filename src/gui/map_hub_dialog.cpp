@@ -396,13 +396,6 @@ MapHubDialog::MapHubDialog(MainWindow *window)
       pages(new QStackedWidget(this)), first_use_page(new QWidget(this)),
       library_page(new QWidget(this)),
       first_use_status(new QLabel(first_use_page)),
-      first_use_server(new QLineEdit(first_use_page)),
-      first_use_workspace(new QLineEdit(first_use_page)),
-      first_use_token(new QLineEdit(first_use_page)),
-      first_use_account_tabs(new QTabWidget(first_use_page)),
-      first_use_browse(new QPushButton(tr("Choose…"), first_use_page)),
-      connect_button(
-          new QPushButton(tr("Connect and open Map Studio"), first_use_page)),
       connection_label(new QLabel(this)), activity_label(new QLabel(this)),
       tabs(new QTabWidget(this)), my_work_list(new QTreeWidget(this)),
       map_list(new QTreeWidget(this)),
@@ -465,326 +458,105 @@ MapHubDialog::MapHubDialog(MainWindow *window)
   pages->setMinimumSize({});
   pages->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
 
-  auto *first_use_title =
-      new QLabel(tr("Connect to Map Studio"), first_use_page);
+  auto *first_use_title = new QLabel(tr("Map Studio"), first_use_page);
   auto title_font = first_use_title->font();
   title_font.setPointSizeF(title_font.pointSizeF() * 1.65);
   title_font.setBold(true);
   first_use_title->setFont(title_font);
   auto *first_use_intro = new QLabel(
-      tr("Sign in securely with your Map Studio passkey, or connect with a "
-         "token."),
+      tr("Sign in to open the club's maps. Your browser opens Map Studio, "
+         "where you sign in with your passkey; then Mapper continues by "
+         "itself."),
       first_use_page);
   first_use_intro->setWordWrap(true);
-  first_use_intro->setStyleSheet(
-      QStringLiteral("color: palette(window-text);"));
   first_use_status->setWordWrap(true);
 
-  first_use_server->setPlaceholderText(default_server_url);
-  auto *workspace_row = new QWidget(first_use_page);
-  auto *workspace_layout = new QHBoxLayout(workspace_row);
-  workspace_layout->setContentsMargins({});
-  workspace_layout->addWidget(first_use_workspace, 1);
-  workspace_layout->addWidget(first_use_browse);
-#if defined(MAPPER_MOBILE)
-  first_use_account_tabs->hide();
-  first_use_flow = new QStackedWidget(first_use_page);
+  sign_in_button = new QPushButton(tr("Sign In"), first_use_page);
+  sign_in_button->setObjectName(QStringLiteral("mapHubPrimary"));
+  sign_in_button->setDefault(true);
+  sign_in_button->setMinimumHeight(48);
 
-  auto make_back_button = [this](QWidget *parent) {
-    auto *back = new QToolButton(parent);
-    back->setText(tr("‹ Map Studio"));
-    back->setObjectName(QStringLiteral("mapHubBack"));
-    back->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    back->setAutoRaise(true);
-    connect(back, &QToolButton::clicked, this,
-            [this] { first_use_flow->setCurrentIndex(0); });
-    return back;
-  };
-  auto make_flow_title = [](const QString &text, QWidget *parent) {
-    auto *label = new QLabel(text, parent);
-    auto font = label->font();
-    font.setPointSizeF(font.pointSizeF() * 1.55);
-    font.setBold(true);
-    label->setFont(font);
-    return label;
-  };
-
-  auto *landing_page = new QWidget(first_use_flow);
-  auto *landing_layout = new QVBoxLayout(landing_page);
-  landing_layout->setContentsMargins(20, 18, 20, 18);
-  landing_layout->setSpacing(12);
-  landing_layout->addWidget(first_use_title);
-  landing_layout->addWidget(first_use_intro);
-  landing_layout->addSpacing(10);
-  auto *passkey_choice = new QCommandLinkButton(
-      tr("Sign in with passkey"),
-      tr("Open Map Studio in the browser, sign in, and approve this device."),
-      landing_page);
-  passkey_choice->setObjectName(QStringLiteral("mapHubChoice"));
-  auto choice_font = passkey_choice->font();
-  choice_font.setPointSizeF(18.0);
-  passkey_choice->setFont(choice_font);
-  passkey_choice->setIcon(ActionIcon::fromName(u"arrow-right"));
-  passkey_choice->setIconSize(QSize(24, 24));
-  passkey_choice->setMinimumHeight(80);
-  auto *token_choice = new QCommandLinkButton(
-      tr("Connect an existing account"),
-      tr("Paste a Mapper connection token from Map Studio."), landing_page);
-  token_choice->setObjectName(QStringLiteral("mapHubChoice"));
-  token_choice->setFont(choice_font);
-  token_choice->setIcon(ActionIcon::fromName(u"arrow-right"));
-  token_choice->setIconSize(QSize(24, 24));
-  token_choice->setMinimumHeight(80);
-  auto *choice_group = new QFrame(landing_page);
-  choice_group->setObjectName(QStringLiteral("mapHubChoiceGroup"));
-  auto *choice_layout = new QVBoxLayout(choice_group);
-  choice_layout->setContentsMargins({});
-  choice_layout->setSpacing(0);
-  choice_layout->addWidget(passkey_choice);
-  auto *choice_separator = new QFrame(choice_group);
-  choice_separator->setFrameShape(QFrame::NoFrame);
-  choice_separator->setFixedHeight(1);
-  choice_separator->setStyleSheet(
-      QStringLiteral("background: palette(midlight); border: 0;"));
-  choice_layout->addWidget(choice_separator);
-  choice_layout->addWidget(token_choice);
-  landing_layout->addWidget(choice_group);
-  landing_layout->addSpacing(6);
-
-  auto *connection_card = new QFrame(landing_page);
-  connection_card->setObjectName(QStringLiteral("mapHubConnectionCard"));
-  auto *connection_card_layout = new QVBoxLayout(connection_card);
-  connection_card_layout->setContentsMargins(2, 6, 2, 6);
-  connection_card_layout->setSpacing(4);
-  auto *connection_heading = new QLabel(tr("Connection"), landing_page);
-  auto connection_heading_font = connection_heading->font();
-  connection_heading_font.setBold(true);
-  connection_heading->setFont(connection_heading_font);
-  connection_card_layout->addWidget(connection_heading);
-  first_use_connection_summary = new QLabel(landing_page);
-  first_use_connection_summary->setWordWrap(true);
-  first_use_connection_summary->setStyleSheet(
-      QStringLiteral("color: palette(window-text);"));
-  connection_card_layout->addWidget(first_use_connection_summary);
-  auto *change_connection =
-      new QPushButton(tr("Change server or workspace"), landing_page);
-  change_connection->setObjectName(QStringLiteral("mapHubQuiet"));
-  connection_card_layout->addWidget(change_connection);
-  landing_layout->addWidget(connection_card);
-  landing_layout->addStretch();
-  first_use_flow->addWidget(landing_page);
-
-  auto *token_page = new QWidget(first_use_flow);
-  auto *token_layout = new QVBoxLayout(token_page);
-  token_layout->setContentsMargins(20, 12, 20, 18);
-  token_layout->setSpacing(12);
-  token_layout->addWidget(make_back_button(token_page));
-  token_layout->addWidget(make_flow_title(tr("Connect account"), token_page));
-  auto *token_help = new QLabel(
-      tr("Paste a Mapper connection token from Map Studio below. It is "
-         "stored securely on this device."),
-      token_page);
-  token_help->setWordWrap(true);
-  token_help->setStyleSheet(
-      QStringLiteral("color: palette(window-text);"));
-  token_layout->addWidget(token_help);
-  token_layout->addWidget(new QLabel(tr("Connection token"), token_page));
-  first_use_token->setEchoMode(QLineEdit::Password);
-  first_use_token->setPlaceholderText(tr("Mapper API token"));
-  first_use_token->setMinimumHeight(44);
-  token_layout->addWidget(first_use_token);
-  connect_button->setText(tr("Connect to Map Studio"));
-  connect_button->setMinimumHeight(48);
-  connect_button->setObjectName(QStringLiteral("mapHubPrimary"));
-  token_layout->addWidget(connect_button);
-  token_layout->addStretch();
-  first_use_flow->addWidget(token_page);
-
-  auto *connection_page = new QWidget(first_use_flow);
-  auto *connection_layout = new QVBoxLayout(connection_page);
-  connection_layout->setContentsMargins(20, 12, 20, 18);
-  connection_layout->setSpacing(12);
-  connection_layout->addWidget(make_back_button(connection_page));
-  connection_layout->addWidget(
-      make_flow_title(tr("Connection details"), connection_page));
-  auto *connection_help = new QLabel(
-      tr("Most people can keep these defaults. Change them only for another "
-         "Map Studio server or workspace location."),
-      connection_page);
-  connection_help->setWordWrap(true);
-  connection_help->setStyleSheet(
-      QStringLiteral("color: palette(window-text);"));
-  connection_layout->addWidget(connection_help);
-  auto *connection_form = new QFormLayout;
-  connection_form->setRowWrapPolicy(QFormLayout::WrapAllRows);
-  connection_form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-  connection_form->addRow(tr("Map Studio server"), first_use_server);
-  connection_form->addRow(tr("Local map workspaces"), workspace_row);
-  connection_layout->addLayout(connection_form);
-  auto *connection_done = new QPushButton(tr("Done"), connection_page);
-  connection_done->setMinimumHeight(48);
-  connection_done->setObjectName(QStringLiteral("mapHubPrimary"));
-  connection_layout->addWidget(connection_done);
-  connection_layout->addStretch();
-  first_use_flow->addWidget(connection_page);
-
-  passkey_page = new QWidget(first_use_flow);
-  auto *passkey_layout = new QVBoxLayout(passkey_page);
-  passkey_layout->setContentsMargins(20, 12, 20, 18);
-  passkey_layout->setSpacing(12);
-  auto *passkey_back = make_back_button(passkey_page);
-  passkey_layout->addWidget(passkey_back);
-  passkey_layout->addWidget(
-      make_flow_title(tr("Sign in with passkey"), passkey_page));
-  auto *passkey_help = new QLabel(
-      tr("The browser will open Map Studio. Sign in with your passkey, confirm "
-         "the matching code, then return to Mapper."),
-      passkey_page);
-  passkey_help->setWordWrap(true);
-  passkey_help->setStyleSheet(
-      QStringLiteral("color: palette(window-text);"));
-  passkey_layout->addWidget(passkey_help);
-  auto *code_heading = new QLabel(tr("Confirmation code"), passkey_page);
-  passkey_layout->addWidget(code_heading);
-  passkey_code = new QLabel(passkey_page);
-  auto code_font = passkey_code->font();
-  code_font.setPointSizeF(28.0);
-  code_font.setBold(true);
-  code_font.setLetterSpacing(QFont::AbsoluteSpacing, 3.0);
-  passkey_code->setFont(code_font);
-  passkey_layout->addWidget(passkey_code);
-  passkey_status = new QLabel(passkey_page);
+  // Shown while the browser sign-in is under way.
+  passkey_waiting = new QWidget(first_use_page);
+  auto *waiting_layout = new QVBoxLayout(passkey_waiting);
+  waiting_layout->setContentsMargins({});
+  waiting_layout->setSpacing(8);
+  passkey_status = new QLabel(passkey_waiting);
   passkey_status->setWordWrap(true);
-  passkey_layout->addWidget(passkey_status);
-  passkey_open_browser =
-      new QPushButton(tr("Open Map Studio in Browser"), passkey_page);
-  passkey_open_browser->setMinimumHeight(48);
-  passkey_open_browser->setObjectName(QStringLiteral("mapHubPrimary"));
-  passkey_open_browser->hide();
-  passkey_layout->addWidget(passkey_open_browser);
-  passkey_layout->addStretch();
-  first_use_flow->addWidget(passkey_page);
-
-  connect(passkey_choice, &QCommandLinkButton::clicked, this,
-          &MapHubDialog::beginPasskeyConnection);
-  connect(passkey_back, &QAbstractButton::clicked, this,
-          &MapHubDialog::clearPasskeyConnection);
-  connect(passkey_open_browser, &QAbstractButton::clicked, this, [this] {
-    if (!passkey_verification_url.isEmpty())
-      QDesktopServices::openUrl(passkey_verification_url);
-  });
-  connect(token_choice, &QCommandLinkButton::clicked, this,
-          [this, token_page] {
-            first_use_flow->setCurrentWidget(token_page);
-            first_use_token->setFocus();
-          });
-  connect(change_connection, &QAbstractButton::clicked, this,
-          [this, connection_page] {
-            first_use_flow->setCurrentWidget(connection_page);
-          });
-  connect(connection_done, &QAbstractButton::clicked, this, [this] {
-    first_use_connection_summary->setText(
-        tr("%1\nMaps stay in %2")
-            .arg(first_use_server->text(), first_use_workspace->text()));
-    first_use_flow->setCurrentIndex(0);
-  });
-#else
-  auto *connection_form = new QFormLayout;
-  connection_form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-  connection_form->addRow(tr("Map Studio server:"), first_use_server);
-  connection_form->addRow(tr("Local map workspaces:"), workspace_row);
-
-  passkey_page = new QWidget(first_use_account_tabs);
-  auto *passkey_layout = new QVBoxLayout(passkey_page);
-  auto *passkey_help = new QLabel(
-      tr("Sign in securely in your browser with a passkey. Confirm the "
-         "matching code there, then return to Mapper."),
-      passkey_page);
-  passkey_help->setWordWrap(true);
-  passkey_layout->addWidget(passkey_help);
-  passkey_start = new QPushButton(tr("Sign in with passkey…"), passkey_page);
-  passkey_layout->addWidget(passkey_start);
-  auto *code_heading = new QLabel(tr("Confirmation code:"), passkey_page);
-  passkey_layout->addWidget(code_heading);
-  passkey_code = new QLabel(passkey_page);
+  waiting_layout->addWidget(passkey_status);
+  auto *code_heading = new QLabel(
+      tr("Map Studio shows this code. Approve only if it matches:"),
+      passkey_waiting);
+  code_heading->setWordWrap(true);
+  waiting_layout->addWidget(code_heading);
+  passkey_code = new QLabel(passkey_waiting);
   auto code_font = passkey_code->font();
   code_font.setPointSizeF(code_font.pointSizeF() * 1.8);
   code_font.setBold(true);
   code_font.setLetterSpacing(QFont::AbsoluteSpacing, 2.0);
   passkey_code->setFont(code_font);
-  passkey_layout->addWidget(passkey_code);
-  passkey_status = new QLabel(passkey_page);
-  passkey_status->setWordWrap(true);
-  passkey_layout->addWidget(passkey_status);
+  passkey_code->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  waiting_layout->addWidget(passkey_code);
+  auto *waiting_buttons = new QHBoxLayout;
   passkey_open_browser =
-      new QPushButton(tr("Open Map Studio in browser"), passkey_page);
-  passkey_open_browser->hide();
-  passkey_layout->addWidget(passkey_open_browser);
-  passkey_layout->addStretch();
-  first_use_account_tabs->addTab(passkey_page, tr("Passkey"));
-  connect(passkey_start, &QAbstractButton::clicked, this,
+      new QPushButton(tr("Open the Browser Again"), passkey_waiting);
+  passkey_cancel = new QPushButton(tr("Cancel"), passkey_waiting);
+  waiting_buttons->addWidget(passkey_open_browser);
+  waiting_buttons->addWidget(passkey_cancel);
+  waiting_buttons->addStretch();
+  waiting_layout->addLayout(waiting_buttons);
+  passkey_waiting->hide();
+
+  connect(sign_in_button, &QAbstractButton::clicked, this,
           &MapHubDialog::beginPasskeyConnection);
   connect(passkey_open_browser, &QAbstractButton::clicked, this, [this] {
     if (!passkey_verification_url.isEmpty())
       QDesktopServices::openUrl(passkey_verification_url);
   });
-
-  auto *token_page = new QWidget(first_use_account_tabs);
-  auto *token_form = new QFormLayout(token_page);
-  token_form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-  first_use_token->setEchoMode(QLineEdit::Password);
-  first_use_token->setPlaceholderText(tr("Mapper API token"));
-  auto *token_help = new QLabel(
-      tr("Use this if a Map Studio administrator gave you an account token."),
-      token_page);
-  token_help->setWordWrap(true);
-  token_form->addRow(token_help);
-  token_form->addRow(tr("Account token:"), first_use_token);
-  token_form->addRow(connect_button);
-  first_use_account_tabs->addTab(token_page,
-                                 tr("Paste Mapper connection token"));
-#endif
+  connect(passkey_cancel, &QAbstractButton::clicked, this, [this] {
+    clearPasskeyConnection();
+    setFirstUseBusy(false);
+    sign_in_button->setFocus();
+  });
 
   auto *first_use_close = new QPushButton(tr("Not now"), first_use_page);
-#if defined(MAPPER_MOBILE)
-  first_use_close->setMinimumHeight(44);
-  first_use_close->setObjectName(QStringLiteral("mapHubQuiet"));
-  auto *first_use_page_layout = new QVBoxLayout(first_use_page);
-  first_use_page_layout->setContentsMargins({});
-  first_use_page_layout->setSpacing(0);
-  first_use_page_layout->addWidget(first_use_flow, 1);
-  auto *mobile_footer = new QWidget(first_use_page);
-  mobile_footer->setObjectName(QStringLiteral("mapHubFooter"));
-  auto *mobile_footer_layout = new QVBoxLayout(mobile_footer);
-  mobile_footer_layout->setContentsMargins(20, 8, 20, 14);
-  mobile_footer_layout->addWidget(first_use_status);
-  mobile_footer_layout->addWidget(first_use_close);
-  first_use_page_layout->addWidget(mobile_footer);
-#else
-  auto *first_use_buttons = new QHBoxLayout;
-  first_use_buttons->addStretch();
-  first_use_buttons->addWidget(first_use_close);
   auto *first_use_content = new QWidget(first_use_page);
   auto *first_use_layout = new QVBoxLayout(first_use_content);
+  first_use_layout->setSpacing(12);
+#if defined(MAPPER_MOBILE)
+  first_use_layout->setContentsMargins(20, 18, 20, 18);
+  first_use_close->setMinimumHeight(44);
+  first_use_close->setObjectName(QStringLiteral("mapHubQuiet"));
+#else
+  first_use_content->setMaximumWidth(460);
+#endif
   first_use_layout->addStretch();
   first_use_layout->addWidget(first_use_title);
   first_use_layout->addWidget(first_use_intro);
   first_use_layout->addSpacing(8);
-  first_use_layout->addLayout(connection_form);
-  first_use_layout->addWidget(first_use_account_tabs);
+  first_use_layout->addWidget(sign_in_button);
+  first_use_layout->addWidget(passkey_waiting);
   first_use_layout->addWidget(first_use_status);
-  first_use_layout->addLayout(first_use_buttons);
   first_use_layout->addStretch();
+  auto *first_use_buttons = new QHBoxLayout;
+#if !defined(MAPPER_MOBILE)
+  first_use_buttons->addStretch();
+#endif
+  first_use_buttons->addWidget(first_use_close);
+  first_use_layout->addLayout(first_use_buttons);
   auto *first_use_scroll = new QScrollArea(first_use_page);
   first_use_scroll->setWidgetResizable(true);
   first_use_scroll->setFrameShape(QFrame::NoFrame);
   first_use_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   QScroller::grabGesture(first_use_scroll, QScroller::TouchGesture);
-  first_use_scroll->setWidget(first_use_content);
+  auto *first_use_column = new QWidget(first_use_scroll);
+  auto *first_use_column_layout = new QHBoxLayout(first_use_column);
+  first_use_column_layout->setContentsMargins({});
+  first_use_column_layout->addWidget(first_use_content, 0, Qt::AlignHCenter);
+  first_use_scroll->setWidget(first_use_column);
   auto *first_use_page_layout = new QVBoxLayout(first_use_page);
   first_use_page_layout->setContentsMargins({});
   first_use_page_layout->addWidget(first_use_scroll);
-#endif
 
   connection_label->setWordWrap(true);
   activity_label->setWordWrap(true);
@@ -877,10 +649,6 @@ MapHubDialog::MapHubDialog(MainWindow *window)
   pages->addWidget(library_page);
   auto *layout = new QVBoxLayout(this);
   layout->addWidget(pages);
-  connect(first_use_browse, &QPushButton::clicked, this,
-          &MapHubDialog::browseFirstUseWorkspace);
-  connect(connect_button, &QPushButton::clicked, this,
-          &MapHubDialog::connectExistingAccount);
   connect(first_use_close, &QPushButton::clicked, this, &QDialog::reject);
   connect(refresh_button, &QPushButton::clicked, this, &MapHubDialog::refresh);
   connect(start_button, &QPushButton::clicked, this,
@@ -923,58 +691,16 @@ MapHubDialog::~MapHubDialog() = default;
 
 void MapHubDialog::showFirstUse(const QString &problem) {
   clearPasskeyConnection();
-  auto server =
-      Settings::getInstance().getSetting(Settings::MapHub_ServerUrl).toString();
-  // Map Hub users still have its URL saved. Map Studio replaced it, so offer
-  // the Map Studio server instead.
-  if (server.trimmed().isEmpty() ||
-      QUrl::fromUserInput(server).host().compare(
-          retired_map_hub_host, Qt::CaseInsensitive) == 0)
-    server = default_server_url;
-  first_use_server->setText(server);
-  auto workspace_root = Settings::getInstance()
-                            .getSetting(Settings::MapHub_WorkspaceRoot)
-                            .toString();
-  workspace_root = normalizedMapHubWorkspaceRoot(workspace_root);
-  Settings::getInstance().setSetting(Settings::MapHub_WorkspaceRoot,
-                                     workspace_root);
-  first_use_workspace->setText(workspace_root);
-  if (first_use_connection_summary) {
-    first_use_connection_summary->setText(
-        tr("%1\nMaps stay in %2").arg(server, workspace_root));
-  }
-  if (first_use_flow)
-    first_use_flow->setCurrentIndex(0);
-#if !defined(MAPPER_MOBILE)
-  first_use_account_tabs->setCurrentWidget(passkey_page);
-#endif
   first_use_status->setText(problem);
   pages->setCurrentWidget(first_use_page);
-#if !defined(MAPPER_MOBILE)
-  passkey_start->setFocus();
-#endif
+  sign_in_button->setFocus();
 }
 
 void MapHubDialog::showLibrary() { pages->setCurrentWidget(library_page); }
 
 void MapHubDialog::setFirstUseBusy(bool value, const QString &message) {
   first_use_status->setText(message);
-  first_use_server->setEnabled(!value);
-  first_use_workspace->setEnabled(!value);
-  first_use_browse->setEnabled(!value);
-  first_use_token->setEnabled(!value);
-  first_use_account_tabs->setEnabled(!value);
-  if (first_use_flow)
-    first_use_flow->setEnabled(!value);
-  connect_button->setEnabled(!value);
-}
-
-void MapHubDialog::browseFirstUseWorkspace() {
-  auto selected = QFileDialog::getExistingDirectory(
-      this, tr("Choose Map Studio workspace folder"),
-      first_use_workspace->text());
-  if (!selected.isEmpty())
-    first_use_workspace->setText(selected);
+  sign_in_button->setEnabled(!value);
 }
 
 void MapHubDialog::probeServer(const QString &server,
@@ -1028,19 +754,12 @@ void MapHubDialog::beginPasskeyConnection() {
             [this](const QUrl &url, const QString &user_code) {
               passkey_verification_url = url;
               passkey_code->setText(user_code);
-              passkey_status->setText(tr("Waiting for approval in browser…"));
-              passkey_open_browser->show();
-#if defined(MAPPER_MOBILE)
-              passkey_open_browser->setText(tr("Open Map Studio in Browser"));
-#else
-              passkey_open_browser->setText(tr("Open Map Studio in browser"));
-#endif
+              passkey_status->setText(
+                  tr("Finish signing in in your browser. Mapper continues "
+                     "by itself once you approve."));
               setFirstUseBusy(false);
-#if defined(MAPPER_MOBILE)
-              first_use_flow->setCurrentWidget(passkey_page);
-#else
-              first_use_account_tabs->setCurrentWidget(passkey_page);
-#endif
+              sign_in_button->hide();
+              passkey_waiting->show();
               if (!QDesktopServices::openUrl(passkey_verification_url))
                 passkey_status->setText(
                     tr("Mapper could not open the browser. Use the button "
@@ -1054,11 +773,13 @@ void MapHubDialog::beginPasskeyConnection() {
               if (connection)
                 connection->deleteLater();
               if (error) {
+                clearPasskeyConnection();
                 setFirstUseBusy(false, error.message);
-                if (passkey_status)
-                  passkey_status->setText(error.message);
                 return;
               }
+              // The browser has the focus: bring Mapper back.
+              raise();
+              activateWindow();
               const auto connected_server = passkey_server;
               const auto connected_workspace_root = passkey_workspace_root;
               clearPasskeyConnection();
@@ -1084,21 +805,34 @@ void MapHubDialog::clearPasskeyConnection() {
     passkey_code->clear();
   if (passkey_status)
     passkey_status->clear();
-  if (passkey_open_browser)
-    passkey_open_browser->hide();
+  if (passkey_waiting)
+    passkey_waiting->hide();
+  if (sign_in_button)
+    sign_in_button->show();
 }
 
 bool MapHubDialog::firstUseConnection(QString &server,
                                       QString &workspace_root) {
-  auto url = QUrl::fromUserInput(first_use_server->text().trimmed());
+  auto saved_server =
+      Settings::getInstance().getSetting(Settings::MapHub_ServerUrl).toString();
+  // Map Hub users still have its URL saved. Map Studio replaced it.
+  if (saved_server.trimmed().isEmpty() ||
+      QUrl::fromUserInput(saved_server).host().compare(
+          retired_map_hub_host, Qt::CaseInsensitive) == 0)
+    saved_server = default_server_url;
+  auto url = QUrl::fromUserInput(saved_server.trimmed());
   if (!MapHubApiClient::isAcceptableServerUrl(url)) {
     QMessageBox::warning(this, tr("Map Studio"),
-                         tr("Enter an HTTPS Map Studio URL. HTTP is allowed "
-                            "only for localhost development."));
+                         tr("The Map Studio server in Settings → Map Studio "
+                            "must be an HTTPS URL (HTTP only for localhost "
+                            "development)."));
     return false;
   }
   server = url.adjusted(QUrl::StripTrailingSlash).toString();
-  workspace_root = first_use_workspace->text().trimmed();
+  workspace_root = Settings::getInstance()
+                       .getSetting(Settings::MapHub_WorkspaceRoot)
+                       .toString()
+                       .trimmed();
   workspace_root = normalizedMapHubWorkspaceRoot(workspace_root);
   if (DocumentPath::isContentUri(workspace_root)) {
     QMessageBox::warning(
@@ -1170,26 +904,8 @@ void MapHubDialog::verifyAndSaveConnection(const QString &server,
       setFirstUseBusy(false, storage_error);
       return;
     }
-    first_use_token->clear();
     setFirstUseBusy(false);
     refresh();
-  });
-}
-
-void MapHubDialog::connectExistingAccount() {
-  QString server;
-  QString workspace_root;
-  if (!firstUseConnection(server, workspace_root))
-    return;
-  auto token = first_use_token->text().trimmed();
-  if (token.isEmpty()) {
-    QMessageBox::warning(this, tr("Map Studio"),
-                         tr("Enter the account token you were given."));
-    return;
-  }
-  setFirstUseBusy(true, tr("Checking the Map Studio server…"));
-  probeServer(server, [this, server, workspace_root, token] {
-    verifyAndSaveConnection(server, workspace_root, token);
   });
 }
 
